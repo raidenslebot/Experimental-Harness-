@@ -322,7 +322,7 @@
   "what": "How much a worker may hold before it is condensed.",
   "judge": "Some seats charge several times more for a request above a certain size; h price shows it once recorded. A worker that is condensed often had too large a task.",
   "limits": "The app accepts 100000 or more and starts condensing about 33000 below this number.",
-  "begin": { "value": 120000, "why": "the smallest seat charges five times more for a step that takes in over 100000, and this stays below it: calculated on 700 recorded long jobs, 77 to 80% cheaper than going on to the app's own limit" },
+  "begin": { "value": 100000, "why": "the smallest size the app accepts, so a worker is condensed as soon as the app will do it and a step never takes in more than that" },
   "app": true
  },
  "compact.artist": {

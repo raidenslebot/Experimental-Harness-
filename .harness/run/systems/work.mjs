@@ -13,6 +13,7 @@ import { count } from '../../lead/meter.mjs';
 import { write as journal, shown as journalShown } from '../../lead/journal.mjs';
 import { byId } from '../../lead/bank.mjs';
 import { noteAgent } from '../../lead/minds.mjs';
+import { asks } from '../../human/score.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { checkCommand, checkDoor, checkPath, touch } from '../../prove/guard.mjs';
 import { resume } from '../../prove/ledger.mjs';
@@ -134,8 +135,22 @@ export async function stop(e) {
   return null;
 }
 const KEPT = 'Write down what no file says: what is under way and the very next step; what was found out and what shows it; what was decided and why; what was tried and did not work; open problems, attempts, causes and guesses with their numbers; exact paths, names, commands and values that are still needed; what was checked, how, and what is still unchecked; who works on what, by name. Leave out file contents and command output that can be read again (h more, h show), and everything that is finished and recorded in the ledger.';
+// The human's words of a standing rule: the quote when there is one, otherwise the text as it was recorded.
+const ruleWords = (a) => String(a.quote || a.text || '').trim();
+// What the lead takes into the condensed memory: the handover, and every standing rule word for word. The rest of the
+// conversation stays on the record (h said, h recall me) and is not copied into the restart.
+export function carried() {
+  const rules = asks().filter((a) => a.t === 'rule' && a.state === 'open').map(ruleWords).filter(Boolean);
+  const hand = resume() || '';
+  return ['Carry the handover state and every standing rule word for word. Leave out the rest of the conversation.', hand, rules.length ? `Standing rules, word for word:\n${rules.join('\n')}` : ''].filter(Boolean).join('\n');
+}
 export async function condense(e) {
-  if (e.main) await quiet('journal', () => journal(e));
-  e.notes.push(e.main ? `${KEPT} Everything the human said comes back word for word right after this, from the record: name their requests and rules by their numbers (A-, M-) and copy none of them. What was agreed with them in between and stands in no message of theirs belongs in here, with every "not", "never" and "until" in it.` : `${KEPT} The task and every message that came later come back word for word from the record, with the list of what was changed and run: copy none of that.`);
+  if (e.main) {
+    await quiet('journal', () => journal(e));
+    e.notes.push(`${KEPT} Everything the human said comes back word for word right after this, from the record: name their requests and rules by their numbers (A-, M-) and copy none of them. What was agreed with them in between and stands in no message of theirs belongs in here, with every "not", "never" and "until" in it.`);
+    e.notes.push(await quiet('carry', () => carried()));
+    return null;
+  }
+  e.notes.push(`${KEPT} The task and every message that came later come back word for word from the record, with the list of what was changed and run: copy none of that.`);
   return null;
 }

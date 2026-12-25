@@ -17,7 +17,7 @@ test('some values begin where recordings of real work say it is best, and tier 1
   assert.match(`${p.ask('values compact.main')}`, /compact\.main = 150000  \(where it begins: calculated on 585 recorded conversations.*condensing about 33000 below this number/);
   p.put('.claude/settings.json', JSON.stringify({ autoCompactEnabled: false, autoCompactWindow: 1000000, idleCompaction: false })); assert.equal(p.h(['repair']).code, 0);
   assert.deepEqual([settings().autoCompactEnabled, settings().autoCompactWindow, settings().idleCompaction, settings().env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS], [true, 150000, true, '100000']);
-  assert.match(p.read('.claude/agents/worker.md'), /^autoCompactWindow: 120000$/m);
+  assert.match(p.read('.claude/agents/worker.md'), /^autoCompactWindow: 100000$/m);
   assert.equal(p.ask('values set', 'compact.main = 200000 | the plan needs more\ncompact.idle = 0 | never here').code, 0);
   assert.deepEqual([settings().autoCompactWindow, settings().idleCompaction, settings().env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS], [200000, false, undefined]);
 });

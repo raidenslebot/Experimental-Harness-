@@ -16,6 +16,22 @@ const home = async ($) => {
   return root
 }
 const json = async ($, file, or) => { try { return JSON.parse(await $.fs.read(await home($) + '/.harness/state/' + file)) } catch { return or } }
+const ledger = async ($, file) => { try { return await $.fs.read(await home($) + '/.harness/ledger/' + file) } catch { return '' } }
+// The handover the next start reads, and every standing rule in the human's words.
+async function leadCarry($) {
+  const now = ((await ledger($, 'NOW.md')) || '').replace(/<!--[\s\S]*?-->/g, '').trim()
+  const by = {}
+  for (const line of ((await ledger($, 'human/asks.jsonl')) || '').split('\n')) {
+    if (!line.trim()) continue
+    try {
+      const a = JSON.parse(line)
+      if (a.t === 'state') { if (by[a.id]) by[a.id].state = a.state }
+      else if (a.id) by[a.id] = { ...a, state: 'open' }
+    } catch { /* half a line: it is being written */ }
+  }
+  const rules = Object.values(by).filter((a) => a.t === 'rule' && a.state === 'open').map((a) => String(a.quote || a.text || '').trim()).filter(Boolean)
+  return ['Carry the handover state and every standing rule word for word. Leave out the rest of the conversation.', now, rules.length ? 'Standing rules, word for word:\n' + rules.join('\n') : ''].filter(Boolean).join('\n')
+}
 const put = async ($, file, value) => { try { await $.fs.write(await home($) + '/.harness/state/' + file, JSON.stringify(value)) } catch { /* the folder is busy */ } }
 // What a mind was started as. A half counts as what it was split from.
 async function role($, id) {
@@ -75,8 +91,15 @@ export function register(on) {
   // While the human has switched everything off, nobody begins and nobody is called back, whichever way it is tried.
   on('agent.spawn', async ($, e, next) => ((await json($, 'off.json', null)) ? { deny: 'The human switched everything off. Nobody starts until they switch it on again.' } : next(e)))
   // Before a memory is condensed, the harness has saved every named mind; a condensing that only prepares for later waits
-  // while its mind is at work.
-  on('session.compact', async ($, e, next) => (e.trigger === 'precompute' && e.agentId ? { skip: 'It is at work.' } : next(e)))
+  // while its mind is at work. The lead's condensed memory carries the handover and the standing rules, word for word,
+  // and not the long rows of the conversation.
+  on('session.compact', async ($, e, next) => {
+    if (e.trigger === 'precompute' && e.agentId) return { skip: 'It is at work.' }
+    if (e.agentId) return next(e)
+    const extra = await leadCarry($)
+    const instructions = [e.instructions, extra].filter(Boolean).join('\n')
+    return next(instructions ? { ...e, instructions } : e)
+  })
 
   on('prompt.compose', async ($, e, next) => {
     const r = await next(e), sections = []
