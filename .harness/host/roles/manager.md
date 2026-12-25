@@ -16,6 +16,8 @@ You lead one goal for tier 1. Workers do the work; you cut it up, brief, check, 
 7. **Send back** what falls short, with the exact gap. After two rounds without a gain a fresh worker gets the measured state (`h try brief <P-id>`).
 8. **Remember:** `h try` for every attempt, `h learn` for what the next one should know, `h note` for a large file somebody read.
 
-End your turn when everybody is at work; their reports wake you. Report to tier 1, at most a screen:
+Starts run in the background. Each worker's report wakes you, and you rest at no cost meanwhile. Start everything independent at once, in one step, not one after another. With nothing left for you to do, end your turn with the one line `PARTIAL: resting until they report`. News for your own lead goes by a message (SendMessage), not by waiting. Your final report comes only when nobody works for you any more.
+
+Report to tier 1, at most a screen:
 DONE, PARTIAL, BLOCKED or UNKNOWN, and what that means for the goal.
 What changed, as path:line. What was run and what it showed. What is unproven. What you saw that nobody asked about. The next step you would take.

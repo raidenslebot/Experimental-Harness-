@@ -229,6 +229,17 @@ function weekLine(p) {
 }
 
 const round = (n) => Math.round(n * 100) / 100;
+// Whether more may start: the 5-hour pace (ratio: how many times it may grow) and the even pace of the week must both allow it.
+// The week is compared per hour: what is left of it up to its goal, over the hours to the goal, against the measured rate.
+function weekRoom(p, ratio) {
+  const w = p.week, hours = w && !w.open && !w.done && w.cost ? (w.end - realNow()) / 36e5 : 0;
+  if (!(hours > 0)) return 'The weekly pace is unknown, so this does not say to start more.';
+  const even = Math.max(0, w.room) / hours, measured = Math.max(0, p.p) * w.cost.best * 60;
+  if (measured > even) return `The week runs ahead of its even pace: go down to ${Math.round((even / measured) * 100)}% of this pace.`;
+  if (ratio === Infinity) return 'Start managers and workers.';
+  const by = measured > 0 ? Math.min(ratio, even / measured) : ratio;
+  return `There is room for ${round(by)} times this pace: tell the managers to start more workers.`;
+}
 // One line to steer by, for the moments when tier 1 or a manager decides about starting more.
 export function line() {
   const p = plan(), fresh = value('usage.fresh');
@@ -239,7 +250,7 @@ export function line() {
   const age = (realNow() - p.l.at) / 6e4, old = fresh !== null && age > fresh ? ` The last reading is ${span(age)} old. ${ask}` : '';
   if (p.alone) return `5-hour limit ${p.l.used}% used: tier 1 works alone until ${showTime(p.l.resets)}.${old}`;
   if (p.needed === null) return `5-hour limit ${p.l.used}% used.${old}`;
-  const how = p.p === null ? '' : p.p <= 0 ? ' Nothing is being used right now.' : p.needed === 0 ? '' : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` Room for ${round(p.needed / p.p)} times this pace.`;
+  const how = p.p === null ? '' : p.p <= 0 ? ' Nothing is being used right now.' : p.needed === 0 ? '' : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` ${weekRoom(p, p.needed / p.p)}`;
   const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' Nobody new starts in this window; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now.';
   return `5-hour limit ${p.l.used}% used, goal ${whole(p.target)}% in ${span(p.minutes)}.${how}${more ? ` ${more}${slow}` : ''}${old}`;
 }
@@ -270,7 +281,7 @@ export function report({ detail = false } = {}) {
     else {
       out.push(`Goal: ${whole(p.target)}%${p.by === 'week' ? ` (not ${p.full}%, because of the week)` : ''} at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}.${p.needed > 0 ? ` That takes ${round(p.needed)}% per minute.` : ''}`);
       if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: nobody new starts in this window, whoever is at work goes on.` : 'That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.');
-      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : `There is room for ${round(p.needed / p.p)} times this pace: tell the managers to start more workers.`}` : 'Now: nothing is being used. Start managers and workers.');
+      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : weekRoom(p, p.needed / p.p)}` : `Now: nothing is being used. ${weekRoom(p, Infinity)}`);
     }
     if (detail) {
       const e = estimated(p.l);
