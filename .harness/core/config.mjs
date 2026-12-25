@@ -55,6 +55,8 @@ export const DEFAULTS = {
   later: ['Workflow', 'ReportFindings', 'ScheduleWakeup', 'ListAgents', 'PowerShell', 'Grep', 'Glob'],
   // This project's own standing orders per role (main, manager, worker, artist), given to every one of them at the start.
   orders: {},
+  // Lines of work the project declares as standing, by name. Watch says when one has nobody on it. Nothing declared, nothing said.
+  standing: [],
   // Numbers and choices are not here. Tier 1 decides them, with reasons: h values
 };
 
