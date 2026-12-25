@@ -1,0 +1,20 @@
+# Minds outside the conversation
+
+`keeper.mjs` is one process that owns every mind as a process of its own. A stop, or the end of the leading conversation, reaches none of them. The off switch reaches all of them at once, also when the keeper hangs.
+
+| | |
+|---|---|
+| `node keeper.mjs hand <folder> <name> "<work>" --role <role>` | gives work and starts whatever is not running yet |
+| `node keeper.mjs list <folder>` | who there is, what they do, what waits and why |
+| `node keeper.mjs news <folder> --wait <seconds>` | ends as soon as a report comes; run it in the background to be woken by it |
+| `node keeper.mjs stop <folder> <name>` | ends one mind and keeps what it knows |
+| `node keeper.mjs off <folder>`, or `off.cmd` | ends everything; nothing starts again until `on` |
+
+- `<folder>/config.json` decides every number. A missing one is named, never guessed.
+- A crashed mind comes back with all it knew and is told to look at what is already done. After the allowed tries it stays down and says so.
+- A keeper that breaks is started again. After the computer was off, nobody goes on alone: interrupted work is reported.
+- `pace` in the config names a file `{"run": 3, "why": "...", "until": <milliseconds or null>}`. It limits new starts only. If it can't be read, nobody starts.
+- Only the holder of the key in `door.json` gets in. Every program of the same user can read that file, minds included, so keep them away from it.
+- No mind works without permission checks. `HARNESS_MIND` and `HARNESS_ROLE` mark each one.
+
+`node --test keeper.test.mjs` runs the real program against a scripted model (Linux and macOS). `node live.mjs <program>` runs everything once against the real service, on any system.
