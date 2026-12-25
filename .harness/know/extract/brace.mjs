@@ -141,6 +141,14 @@ function assignAt(s) {
   }
   return -1;
 }
+// What ends a raw string that starts with the quote at i, or nothing: r#"..."# in Rust, R"x(...)x" in C++. Quotes and braces inside are text.
+const rawEnd = (lang, text, i) => {
+  const before = text.slice(Math.max(0, i - 20), i);
+  if (lang === 'rust') { const m = /(?:^|\W)[bc]?r(#*)$/.exec(before); return m ? `"${m[1]}` : ''; }
+  const m = lang === 'c' && /(?:^|\W)(?:u8|[uUL])?R$/.test(before) && /^"([^\s()\\]{0,16})\(/.exec(text.slice(i, i + 20));
+  return m ? `)${m[1]}"` : '';
+};
+const TRIPLE = new Set(['cs', 'java', 'kt', 'scala', 'swift']), MANY_LINES = new Set(['rust', 'php']);
 const noGenerics = (s) => { let t = s, u; do { u = t; t = t.replace(/<[^<>]*>/g, ''); } while (t !== u); return t; };
 
 export function extractBraces(text, ext) {
@@ -236,8 +244,9 @@ export function extractBraces(text, ext) {
     if (c === 34 || c === 39 || c === 96) {
       if (c === 39 && (lang === 'rust' || lang === 'scala') && !/^'(?:\\.[^']*|[^\\'])'/.test(text.slice(i, i + 12))) continue; // a lifetime
       if (c === 96 && (lang === 'c' || lang === 'cs' || lang === 'java' || lang === 'php' || lang === 'rust')) continue;
-      let k = i + 1;
-      if (c === 34 && text.startsWith('"""', i)) { // raw or multi-line string
+      if (c === 39 && lang === 'c' && /(?:^|[^\w'])\d[\w.']*$/.test(text.slice(Math.max(0, i - 24), i))) continue; // 1'000'000
+      let k = i + 1; const close = c === 34 ? rawEnd(lang, text, i) : '';
+      if (close) { k = text.indexOf(close, i + 1); k = k < 0 ? n : k + close.length - 1; } else if (c === 34 && TRIPLE.has(lang) && text.startsWith('"""', i)) { // raw or multi-line string
         let q = 3; while (text.charCodeAt(i + q) === 34) q += 1;
         k = text.indexOf('"'.repeat(q), i + q); k = k < 0 ? n : k + q - 1;
       } else {
@@ -251,7 +260,7 @@ export function extractBraces(text, ext) {
           if (interp && depth === 0 && ch === 123 && (c !== 96 || text.charCodeAt(k - 1) === 36)) { if (c === 34 && text.charCodeAt(k + 1) === 123) { k += 1; continue; } depth = 1; continue; }
           if (interp && depth > 0) { if (ch === 123) depth += 1; else if (ch === 125) depth -= 1; else if (ch === 34 || (ch === 39 && c === 96)) { let z = k + 1; while (z < n && text.charCodeAt(z) !== ch && text.charCodeAt(z) !== 10) { if (text.charCodeAt(z) === 92) z += 1; z += 1; } if (text.charCodeAt(z) === ch) k = z; } continue; }
           if (ch === c) { if (verbatim && text.charCodeAt(k + 1) === 34) { k += 1; continue; } break; }
-          if (ch === 10 && c !== 96 && !verbatim) { k -= 1; break; } // unterminated
+          if (ch === 10 && c !== 96 && !verbatim && !MANY_LINES.has(lang)) { k -= 1; break; } // unterminated
         }
       }
       for (let z = text.indexOf('\n', i); z >= 0 && z <= k && z < n; z = text.indexOf('\n', z + 1)) line += 1;

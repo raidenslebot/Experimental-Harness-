@@ -22,3 +22,7 @@ test('a word that is special in one language is a plain name in the others', () 
   has('.go', 'package a\n\nfunc init() {\n}\n\nfunc (b *Box) lock() {\n}\n', 'function init 3-4'); has('.ts', 'class Task {\n  set(a: number) { }\n  catch(f: Handler) { }\n}\n', 'method Task.set 2-2', 'method Task.catch 3-3');
   assert.deepEqual(all('.cs', 'class Box { int Size { get { return 1; } set { } } }\n'), ['class Box 1-1', 'property Box.Size 1-1']);
 });
+test('quotes and braces inside a text of any kind move nothing', () => {
+  has('.rs', 'fn a() {\n  let s = r#"{"key": "{"#;\n}\nfn b() {\n  let s = "one {\n  two";\n}\nfn c() { }\n', 'function a 1-3', 'function b 4-7', 'function c 8-8');
+  has('.cpp', 'void a() {\n  auto s = R"x({"key": ")x";\n  int n = 1\'000;\n}\nvoid b() { }\n', 'function a 1-4', 'function b 5-5');
+});
