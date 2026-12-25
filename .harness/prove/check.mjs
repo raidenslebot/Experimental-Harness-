@@ -68,6 +68,8 @@ function locate(db, ref, cwd) {
   if (!db) return null;
   const tail = raw.replaceAll('\\', '/').replace(/^\.{0,2}\//, '');
   const rows = db.prepare('SELECT path FROM files WHERE base=? LIMIT 200').all(path.posix.basename(tail).toLowerCase()).filter((f) => `/${f.path}`.toLowerCase().endsWith(`/${tail.toLowerCase()}`));
+  // Several files with that name and no folder named: which one is meant is not known, so nothing is judged.
+  if (rows.length > 1 && !ref.hasSlash) return undefined;
   return rows.length ? abs(rows[0].path) : null;
 }
 
