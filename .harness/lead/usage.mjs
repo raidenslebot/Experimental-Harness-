@@ -17,6 +17,8 @@ const LIMITS = { five_hour: '5-hour limit', seven_day: 'weekly limit', spend_lim
 
 // The real time, in ms: the computer's clock corrected by what a server's clock said.
 export const realNow = () => Date.now() + (keptJson(CLOCK, null)?.offMs || 0);
+// How far the computer's clock is ahead of the real time, in ms, or null while nobody has compared it.
+export const clockAhead = () => { const c = keptJson(CLOCK, null); return c ? -c.offMs || 0 : null; };
 export async function checkClock(hosts = ['https://api.anthropic.com', 'https://www.google.com', 'https://github.com']) {
   for (const h of hosts) try {
     const before = Date.now();
