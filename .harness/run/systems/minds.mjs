@@ -1,5 +1,5 @@
 // Starts, names, slots, reports: how minds come to life, are told who they are, and hand over what they did.
-import { config } from '../../core/config.mjs';
+import { config, human } from '../../core/config.mjs';
 import { agentFile, agentMeta, follow } from '../../core/transcript.mjs';
 import { appendLine, readLines, short, STATE, plural } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
@@ -10,6 +10,7 @@ import { relevant } from '../../prove/lessons.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { pack } from '../../know/search.mjs';
 import { packet } from '../../human/review.mjs';
+import { about } from '../../human/said.mjs';
 import { line as voice } from '../../human/voice.mjs';
 import { once, post, quiet, times } from '../memo.mjs';
 import path from 'node:path';
@@ -19,7 +20,10 @@ const EXPECTED = path.join(STATE, 'births.jsonl');
 const who = (e) => ({ id: e.agent_id, session: e.session_id, transcript: e.transcript_path });
 const nameIn = (d) => { const n = /^([^:]{2,40}):/.exec(d || '')?.[1]; return n ? [...bank.named().values()].find((m) => m.name.toLowerCase() === n.trim().toLowerCase() && !['deleted', 'merged'].includes(m.state)) : null; };
 
-export async function start(e) { e.notes.push(await quiet('rearm', () => bank.rearm(who(e)))); return null; }
+export async function start(e) {
+  e.notes.push(await quiet('rearm', () => bank.rearm(who(e))));
+  return null;
+}
 export async function said(e) { e.notes.unshift(await quiet('stopped', () => bank.stoppedByHand(who(e)))); return null; }
 
 export async function before(e) {
@@ -86,11 +90,13 @@ async function settle(e) {
 export async function first(e) {
   if (e.main || !OURS.includes(e.role)) return null;
   await quiet('who', () => settle(e));
+  const file = agentFile(e.transcript_path, e.agent_id), f = follow(file);
   if (!once(e.agent_id, 'lessons')) return null;
-  const task = follow(agentFile(e.transcript_path, e.agent_id)).prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [];
-  if (!found.length) return null;
-  count('lessons', { n: found.length });
-  e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${found.map((f) => f.text).join('\n')}`);
+  const task = f.prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [], lessons = found.map((l) => l.text).join('\n');
+  if (found.length) { count('lessons', { n: found.length }); e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${lessons}`); }
+  // What the human once said about just this, in case the brief forgot it.
+  const words = task ? await quiet('about', () => about(`${task}\n${lessons}`, value('lessons.size'))) : '';
+  if (words) e.notes.push(`Said by ${human()} about things like this, word for word:\n${words}`);
   return null;
 }
 export async function report(e) {

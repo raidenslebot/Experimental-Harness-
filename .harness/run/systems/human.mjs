@@ -1,34 +1,23 @@
 // Everything the human says or does passes here first.
 import fs from 'node:fs';
 import { events, textOf } from '../../core/transcript.mjs';
-import { cost, now, read, sha, write } from '../../core/util.mjs';
+import { now, read, sha, write } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
+import { carry } from '../../human/carry.mjs';
 import * as record from '../../human/record.mjs';
 import { judged as readScores, packet, sheet } from '../../human/review.mjs';
-import { asks, lastReview, readingDue, score } from '../../human/score.mjs';
+import { lastReview, readingDue, score } from '../../human/score.mjs';
 import { line as voice } from '../../human/voice.mjs';
 import { meet } from '../../human/takeover.mjs';
 import { fit } from '../host.mjs';
 import { ERRORS, forget, mail, once, post, quiet, seen, times } from '../memo.mjs';
 
-// What the human asked for and has not got yet, and the rules that hold: a conversation that starts, or forgot, needs both.
-// Each has a room of its own, so that neither can hide the other, and a long one is told by its beginning.
-function wishes() {
-  const all = asks().filter((a) => a.state === 'open'), room = (value('answer.size') ?? Infinity) / 2, out = [];
-  const brief = (t) => { const most = room / 4; return cost(t) <= most ? t : `${t.slice(0, Math.floor(t.length * most / cost(t)))}...`; };
-  for (const [t, title, more] of [['rule', 'Rules of the human that hold', 'h human'], ['ask', 'Open requests of the human, newest first', 'h asks']]) {
-    let used = 0;
-    const rows = all.filter((a) => a.t === t).reverse().map((a) => `${a.id} ${brief(a.text)}`), shown = rows.filter((r) => used + cost(r) <= room && (used += cost(r)));
-    if (rows.length) out.push(`${title}: ${shown.join('; ')}${shown.length < rows.length ? `${shown.length ? '; ' : ''}${rows.length - shown.length} more: ${more}` : ''}`);
-  }
-  return out.join('\n');
-}
-export function start(e) {
-  // After a start or a condensing the conversation no longer holds what was said once.
-  for (const key of ['form', 'orders']) forget(e.session_id, key);
-  if (!fs.existsSync(seen(e.session_id, 'scan'))) { let size = 0; try { size = fs.statSync(e.transcript_path).size; } catch { /* a new conversation */ } write(seen(e.session_id, 'scan'), String(size)); }
+export async function start(e) {
+  // After a start or a condensing the conversation no longer holds what was said once. One that is only opened again does.
+  for (const key of ['form', 'orders', ...(e.source === 'resume' ? [] : ['carry'])]) forget(e.session_id, key);
+  if (!fs.existsSync(seen(e.session_id, 'scan'))) { let size = 0; try { size = fs.statSync(e.transcript_path).size; } catch { /* a new conversation */ } write(seen(e.session_id, 'scan'), String(size)); } else await quiet('missed', () => missed(e));
   const waiting = record.pending(), old = waiting.filter((p) => p.old), now_ = waiting.filter((p) => !p.old);
-  e.notes.push(meet(e.caller, true), voice('start', e.session_id), wishes(), now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : '');
+  e.notes.push(meet(e.caller, true), voice('start', e.session_id), once(e.session_id, 'carry') ? await quiet('carry', () => carry(e.session_id)) : '', now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : '');
 }
 export function said(e) {
   const text = e.prompt || '';
@@ -78,18 +67,24 @@ function missed(e) {
   write(file, String(place.next));
   return out;
 }
+// What stands in the answer to a step can be the human too: what they chose or wrote when tier 1 asked them something, and
+// what they said when they refused a step.
+const SAID = /\bthe user said:\s*\n([\s\S]+)$/;
+const chosen = (r) => (r && typeof r === 'object' && r.answers && typeof r.answers === 'object' ? Object.entries(r.answers).filter(([, a]) => String(a || '').trim()).map(([q, a]) => `Asked "${q.trim()}" they answered: ${String(a).trim()}`).join('\n') : '');
 // What the human typed, if this line of the app's own record holds something they typed.
 export function typed(x, session = '') {
   if (x.isSidechain || x.isMeta || x.isCompactSummary) return null;
-  let t = '';
-  if (x.type === 'user' && !(Array.isArray(x.message?.content) && x.message.content.some((b) => b.type === 'tool_result'))) t = textOf(x.message?.content);
+  let t = '', source;
+  const step = x.type === 'user' && Array.isArray(x.message?.content) && x.message.content.filter((b) => b.type === 'tool_result');
+  if (step?.length) { t = chosen(x.toolUseResult); if (t) source = 'answer'; else t = step.filter((b) => b.is_error).map((b) => SAID.exec(textOf([b]))?.[1] || '').join('\n'); } else if (x.type === 'user') t = textOf(x.message?.content);
   else if (x.type === 'attachment' && x.attachment?.type === 'queued_command' && x.attachment.commandMode !== 'task-notification') t = textOf(x.attachment.prompt);
   t = (t || '').trim();
   if (!t || record.isAutomatic(t) || /^\/[\w:-]+$/.test(t) || /^<(?:command|local)/.test(t)) return null;
-  return { text: t, at: `${(x.timestamp || now()).slice(0, 19)}Z`, line: x.uuid || `${session} ${x.timestamp} ${sha(t)}`, typed: x.type === 'user' };
+  return { text: t, at: `${(x.timestamp || now()).slice(0, 19)}Z`, line: x.uuid || `${session} ${x.timestamp} ${sha(t)}`, typed: x.type === 'user', ...(source ? { source } : {}) };
 }
 export async function stop(e) {
-  const late = await quiet('missed', () => missed(e), []);
+  // Their answer to a question of tier 1 is on record, and tier 1 has read it already.
+  const late = (await quiet('missed', () => missed(e), [])).filter((r) => r.message.source !== 'answer');
   if (late.length) return { kind: 'missed', block: fit(late.map((r) => sheet(r, { full: once(e.session_id, 'form') })).join('\n\n')) };
   const open = record.pending().filter((p) => p.session === e.session_id);
   if (open.length && times(e.session_id, `open ${open[0].id}`) <= 2) return { kind: 'review-first', block: `The human's message ${open.map((p) => p.id).join(', ')} still waits for its review: h review ${open[0].id}` };
@@ -97,4 +92,6 @@ export async function stop(e) {
   return null;
 }
 export function answered(e) { record.around(() => ({ answeredAt: now(), answer: e.last_assistant_message || '' })); return null; }
+// Before the memory of this conversation is condensed, everything they typed until now has to be on record.
+export async function condense(e) { if (e.main) await quiet('missed', () => missed(e)); return null; }
 export function interrupt(e) { if (e.source === 'user') record.around((c) => ({ interrupts: [...(c.interrupts || []), { at: now(), reason: e.reason || 'stopped' }] })); return null; }

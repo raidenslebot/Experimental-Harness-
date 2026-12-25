@@ -98,8 +98,9 @@ export async function stop(e) {
   background();
   return null;
 }
+const KEPT = 'Write down what no file says: what is under way and the very next step; what was found out and what shows it; what was decided and why; what was tried and did not work; open problems, attempts, causes and guesses with their numbers; exact paths, names, commands and values that are still needed; what was checked, how, and what is still unchecked; who works on what, by name. Leave out file contents and command output that can be read again (h more, h show), and everything that is finished and recorded in the ledger.';
 export async function condense(e) {
   if (e.main) await quiet('journal', () => journal(e));
-  e.notes.push('Keep word for word: every request, rule, complaint and decision of the human with its M- and A- number; every exclusion ("not", "never", "until"); open problems, attempts, causes and guesses with their numbers; exact paths, names, commands and values that are still needed; what was checked, how, and what is still unchecked; who works on what, by name. Say what is under way and the next step. Leave out file contents and command output that can be read again (h more, h show), and everything that is finished and recorded in the ledger.');
+  e.notes.push(e.main ? `${KEPT} Everything the human said comes back word for word right after this, from the record: name their requests and rules by their numbers (A-, M-) and copy none of them. What was agreed with them in between and stands in no message of theirs belongs in here, with every "not", "never" and "until" in it.` : `${KEPT} The task and every message that came later come back word for word from the record, with the list of what was changed and run: copy none of that.`);
   return null;
 }

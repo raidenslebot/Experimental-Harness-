@@ -52,6 +52,7 @@ export const commands = {
   // Listening
   review: { use: 'review <M-id>  prints a message and the review form; with the review as the text, checks and stores it', run: async (a) => { tier1(); return (await part('review')).review(a._[0], given()); } },
   human: { use: 'human  what they praise, complain about, asked for and decided, how well they are foreseen, how the score moved | human facts <M-id> | human import <file>', run: async (a) => { const k = await part('knowing'); return a._[0] === 'facts' ? k.facts(a._[1]) : a._[0] === 'import' ? (await part('record')).importMessages(abs(a._[1] || '')) : k.profile(); } },
+  said: { use: 'said "<words>"  everything the human ever said about it, word for word, newest first | said <M-id>  one message whole | said  the newest', run: async (a) => (await part('said')).said(said(a), a) },
   asks: { use: 'asks  open requests | asks done <A-id> "<proof>" | asks dropped <A-id> "<their words>"', run: async (a) => { const s = await part('score'); if (a._[0]) { tier1(); return s.settle(a._[1], a._[0] === 'done' ? 'done' : 'dropped', said(a, 2)); } return s.openAsks().map((x) => `${x.id} ${x.text} ("${x.quote}")`).join('\n') || 'No open requests.'; } },
   voice: { use: 'voice  the lines | voice add <id> "<line>" --for human,worker | voice retire <id>', run: async (a) => (await part('voice')).voice(a._[0], a._[1], said(a, 2), a) },
   // Leading
@@ -62,7 +63,7 @@ export const commands = {
   bank: { use: 'bank  who is there | bank <Name>  puts a primed mind away whole', run: async (a) => { const b = await part('bank'); if (!a._.length) return b.list(); tier1(); return b.bank(said(a), a.why); } },
   merge: { use: 'merge <Name> <into Name>  two become one; what both knew stays findable. The text may say what is carried over', run: async (a) => { tier1(); return (await part('bank')).merge(a._[0], a._[1], given()); } },
   delete: { use: 'delete <Name> "<why>"  takes the least valuable out of a full bank', run: async (a) => { tier1(); return (await part('bank')).remove(a._[0], said(a, 1)); } },
-  recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them', run: async (a) => (await part('bank')).recall(a._[0], said(a, 1), a) },
+  recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them | recall me "<words>"  the same out of your own past, also what was condensed away', run: async (a) => (a._[0] === 'me' ? mine(said(a, 1), a) : (await part('bank')).recall(a._[0], said(a, 1), a)) },
   rest: { use: 'rest <Name or id> "<why>"  they finish the step they are in, report and stay primed. Nobody is ever ended', run: async (a) => (await part('bank')).rest(a._[0], said(a, 1), readJson(path.join(STATE, 'done.json'), {}).ok) },
   heat: { use: 'heat  who is still warm, how full they are, and what cold starts have cost', run: async () => (await part('heat')).heat(caller()) },
   watch: { use: 'watch  speaks only when somebody is stuck or the pace leaves the plan; run it with the Monitor tool: node .harness/h.mjs watch', shell: true, run: async () => { await (await part('usage')).checkClock(); return (await part('minds')).watch((t) => fs.writeSync(1, `${t}\n`)); } },
@@ -102,6 +103,12 @@ export async function help(name) {
   const more = await extra().catch(() => new Map()), c = name && (commands[name] || more.get(name));
   if (c) return `h ${c.use}`;
   return `${[...Object.values(commands), ...more.values()].filter((c) => !c.hidden).map((c) => c.use).join('\n')}\nEvery answer keeps to the size tier 1 decided; --budget <tokens> changes that for one call.`;
+}
+async function mine(query, a) {
+  const w = caller(), { agentFile } = await part('transcript');
+  if (!w.transcript) throw new Problem('This looks through the conversation that asks, and this call came from outside of one.');
+  if (!query) throw new Problem('Write: h recall me "<words>"');
+  return (await part('recall')).look([w.id ? agentFile(w.transcript, w.id) : w.transcript], query, a);
 }
 async function attempt(a) {
   const l = await part('ledger'), id = a._[1];

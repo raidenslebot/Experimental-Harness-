@@ -4,6 +4,7 @@ import { alike, bag } from '../prove/lessons.mjs';
 import { plural } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { measured, message, messages } from './record.mjs';
+import { parts } from './said.mjs';
 import { asks, charter, openAsks, readings, reviews, score } from './score.mjs';
 import { compare } from './signals.mjs';
 
@@ -15,7 +16,8 @@ export function related(m, own) {
   if (least === null) return [];
   const mine = bag(own), rows = [];
   for (const a of asks()) { if (a.t === 'meaning') continue; const b = bag(`${a.text} ${a.quote}`), covered = [...b].filter((w) => mine.has(w)).length / (b.size || 1); rows.push({ s: Math.max(alike(mine, b), covered), text: `${a.id} [${a.t === 'rule' ? 'standing rule' : a.state}] ${a.text}` }); }
-  for (const o of messages()) if (o.id !== m.id && o.at <= m.at) rows.push({ s: alike(mine, o.text), text: `${o.id} (${o.at.slice(0, 10)}) "${o.text}"` });
+  // Sentence by sentence: one that fits would drown in a long message.
+  for (const o of messages()) if (o.id !== m.id && o.at <= m.at) for (const p of parts(o)) rows.push({ s: alike(mine, p.text), text: `${o.id} (${o.at.slice(0, 10)}) "${p.text}"` });
   return rows.filter((r) => r.s >= least).sort((a, b) => b.s - a.s).map((r) => r.text);
 }
 // Words of theirs whose meaning was worked out before and that occur again.

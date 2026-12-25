@@ -21,7 +21,7 @@ const ORDER = {
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
   Interrupt: ['human.interrupt'],
   StopFailure: ['pace.limit'],
-  PreCompact: ['minds.condense', 'work.condense'],
+  PreCompact: ['human.condense', 'minds.condense', 'work.condense'],
 };
 const loaded = new Map();
 // The project's own part in an event comes after the harness's, by the same rules.

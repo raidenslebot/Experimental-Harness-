@@ -5,8 +5,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { agentFile, agentMeta, follow } from '../core/transcript.mjs';
-import { appendLine, cost, escapeRe, HOME, now, plural, Problem, read, readJson, readLines, short, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
-import { need, value } from '../core/values.mjs';
+import { appendLine, cost, HOME, now, plural, Problem, read, readJson, readLines, short, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
+import { value } from '../core/values.mjs';
+import { look } from './recall.mjs';
 
 export const TIERS = { manager: 2, worker: 3, artist: 3, dreamer: 3 };
 const DIR = path.join(process.env.HARNESS_LEDGER || path.join(HOME, 'ledger'), 'minds'), LOG = path.join(DIR, 'minds.jsonl');
@@ -181,22 +182,11 @@ export function remove(name, why) {
 }
 // Word for word out of everything a mind ever read, did and said, without waking it.
 export function recall(name, query, { budget } = {}) {
-  const m = mind(name), most = need('answer.size', budget), dirs = [vault(m.name)];
+  const m = mind(name), dirs = [vault(m.name)];
   if (m.state === 'awake' && m.transcript) keep(m.name, m.transcript, m.id);
   const under = path.join(vault(m.name), 'merged'); if (fs.existsSync(under)) for (const d of fs.readdirSync(under)) dirs.push(path.join(under, d));
-  const want = words(query), out = []; let hits = 0, used = 0;
-  if (!want.length) return `${m.name}, ${m.tier}, ${m.field}. ${plural(m.reports.length, 'report')}:\n${m.reports.map((r) => `${r.at} ${r.status || ''} ${r.text}`).join('\n')}`;
-  const rows = [];
-  for (const d of dirs) for (const e of readLines(path.join(d, 'record.jsonl'))) {
-    for (const b of Array.isArray(e.message?.content) ? e.message.content : [{ type: 'text', text: e.message?.content }]) {
-      const text = b.type === 'text' ? b.text : b.type === 'tool_use' ? JSON.stringify(b.input) : b.type === 'tool_result' ? (typeof b.content === 'string' ? b.content : (b.content || []).map((c) => c.text || '').join('\n')) : '';
-      for (const line of String(text || '').split('\n')) { const n = want.filter((w) => new RegExp(`(?<![\\p{L}\\d])${escapeRe(w)}`, 'iu').test(line)).length; if (n) rows.push({ n, line: line.trim(), at: (e.timestamp || '').slice(0, 16) }); }
-    }
-  }
-  rows.sort((a, b) => b.n - a.n || b.at.localeCompare(a.at));
-  const seen = new Set();
-  for (const r of rows) { if (seen.has(r.line)) continue; seen.add(r.line); hits += 1; const t = `${r.at} ${r.line.slice(0, value('answer.line') || 300)}`; used += cost(t); if (used > most) break; out.push(t); }
-  return out.length ? `${out.join('\n')}${hits > out.length ? `\nINCOMPLETE: ${out.length} shown, more match. Add a word, or raise --budget.` : ''}` : `${m.name} never came across that.`;
+  if (!words(query).length) return `${m.name}, ${m.tier}, ${m.field}. ${plural(m.reports.length, 'report')}:\n${m.reports.map((r) => `${r.at} ${r.status || ''} ${r.text}`).join('\n')}`;
+  return look(dirs.map((d) => path.join(d, 'record.jsonl')), query, { budget, nothing: `${m.name} never came across that.` });
 }
 
 // Holding somebody without ending them: they finish the step they are in, report, and stay primed.

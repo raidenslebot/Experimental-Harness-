@@ -4,6 +4,7 @@ import { add as addLesson } from '../prove/lessons.mjs';
 import { appendLine, cost, newId, now, plural, Problem, readLines, STATE, withLock, words, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { dictionary, inTune, norm, related } from './knowing.mjs';
+import { unquoted } from './said.mjs';
 import { measured, message as find, messages, pending, show } from './record.mjs';
 import { ASKS, charter, doneCount, guidance, lastReview, openAsks, readingDue, REVIEWS, reviews, score, settle, unread } from './score.mjs';
 import { compare, MEANING, WARNINGS } from './signals.mjs';
@@ -143,6 +144,8 @@ export function review(messageId, text) {
   if (!text?.trim()) return `${message.after ? `Your last answer before it:\n${message.after}\n\n` : ''}${message.id} (${message.at}): "${message.text}"\n\n${sheet({ message, measured: measured(message) })}`;
   const { r, problems } = parseReview(message, text);
   if (problems.length) throw new Problem(`Not saved. Fix these and send the whole review again:\n- ${problems.join('\n- ')}`);
+  // What the review calls a request or a rule and quotes in none is kept as it was said.
+  r.items.push(...unquoted(message, r));
   const old = score(), notes = [];
   withLock('human', () => {
     if (reviews().some((x) => x.id === message.id)) throw new Problem(`${message.id} is already reviewed.`);
@@ -152,7 +155,7 @@ export function review(messageId, text) {
   });
   // A standing rule becomes a trusted lesson, so every mind whose task it touches gets it.
   const oneLine = (t) => t.replace(/([.!?])\s+(?=\S)/g, '; ');
-  for (const x of r.items.filter((i) => i.t === 'rule')) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
+  for (const x of r.items.filter((i) => i.t === 'rule' && i.name)) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
   for (const x of r.learned) try { const l = addLesson(oneLine(x.text), { id: `${x.scope === 'everywhere' ? 'user-' : ''}${words(x.text).slice(0, 4).join('-')}`, when: x.when, proof: `the review of ${message.id}`, scope: { here: 'project', everywhere: 'user', harness: 'agnostic' }[x.scope] }); notes.push(`Learned (${x.scope}): ${l.id}`); } catch (e) { notes.push(`Learned: ${e.message}`); }
   for (const x of r.settled) try { settle(x.id, 'done', x.proof); } catch (e) { notes.push(e.message); }
   const n = doneCount(), need = value('done.times');
