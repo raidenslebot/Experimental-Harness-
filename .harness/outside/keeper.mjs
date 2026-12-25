@@ -59,8 +59,30 @@ export function began(pid) {
   } catch { return null; }
 }
 const same = (p) => Boolean(p?.pid && p.began && alive(p.pid) && began(p.pid) === p.began);
-function endTree(pid) {
-  if (WINDOWS) { try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* already gone */ } } else for (const p of [-pid, pid]) try { process.kill(p, 'SIGKILL'); } catch { /* already gone */ }
+// Ends processes with everything they started, and nobody else. On Windows a child keeps the number of its parent after the parent
+// is gone, and Windows gives numbers out again. So a process counts as a child only if it began after its parent, every one is held
+// by its handle while its beginning is compared, and only then ended. `taskkill /T` checks none of that.
+export const WINDOWS_END = `$ErrorActionPreference = 'Stop'
+$all = @(Get-CimInstance -ClassName Win32_Process -Property ProcessId, ParentProcessId, CreationDate | Where-Object { $_.CreationDate })
+$list = New-Object System.Collections.ArrayList
+foreach ($one in ($env:KEEPER_END -split ' ')) {
+  $id, $began = $one -split ':'
+  try { $p = Get-Process -Id ([int]$id); $null = $p.Handle; if ($p.StartTime.ToFileTimeUtc() -ne [long]$began) { continue } } catch { continue }
+  $null = $list.Add(@{ id = [int]$id; at = $p.StartTime; held = $p })
+}
+for ($i = 0; $i -lt $list.Count; $i++) {
+  foreach ($c in $all) {
+    if ([int]$c.ParentProcessId -ne $list[$i].id -or $c.CreationDate -lt $list[$i].at.AddMilliseconds(-1) -or @($list | Where-Object { $_.id -eq [int]$c.ProcessId }).Count) { continue }
+    try { $p = Get-Process -Id ([int]$c.ProcessId); $null = $p.Handle; if ([math]::Abs(($p.StartTime - $c.CreationDate).TotalMilliseconds) -gt 1) { continue } } catch { continue }
+    $null = $list.Add(@{ id = [int]$c.ProcessId; at = $p.StartTime; held = $p })
+  }
+}
+foreach ($x in $list) { try { $x.held.Kill() } catch { } }`;
+export function endTrees(list) {
+  const sure = list.filter(same); if (!sure.length) return;
+  if (!WINDOWS) { for (const { pid } of sure) for (const p of [-pid, pid]) try { process.kill(p, 'SIGKILL'); } catch { /* already gone */ } return; }
+  try { execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_END], { env: { ...process.env, KEEPER_END: sure.map((p) => `${p.pid}:${p.began}`).join(' ') }, windowsHide: true, stdio: 'ignore', timeout: 20000 }); } catch { /* the check below decides */ }
+  for (const p of sure) if (same(p)) try { process.kill(p.pid, 'SIGKILL'); } catch { /* already gone */ }
 }
 
 export function configOf(dir) {
@@ -182,13 +204,19 @@ class Keeper {
     if (e.type === 'user' && e.isReplay && e.uuid === l.nudge) l.nudged = true;
     if (e.type === 'user' && e.isReplay) { const j = m.jobs.find((x) => x.id === e.uuid); if (j && !j.taken) { j.taken = true; m.born = true; if (m.state !== 'working') m.state = 'working'; this.save(); } }
     if (e.type === 'rate_limit_event') writeWhole(this.at('limits.json'), JSON.stringify({ at: Date.now(), ...e.rate_limit_info }));
+    if (e.type === 'system' && e.subtype === 'background_tasks_changed') { l.helpers = (e.tasks || []).filter((t) => t.task_type === 'local_agent').length; m.helpers = l.helpers; this.save(); }
     if (e.type !== 'result') return;
+    // A mind that waits for helpers of its own ends its turn and gets a new one when they answer. Its report is the last of these turns.
+    const u = e.usage || {}, sum = l.sum ||= { fresh: 0, written: 0, read: 0, out: 0, turns: 0, denied: [] };
+    sum.fresh += u.input_tokens || 0; sum.written += u.cache_creation_input_tokens || 0; sum.read += u.cache_read_input_tokens || 0; sum.out += u.output_tokens || 0; sum.turns += e.num_turns || 0; sum.denied.push(...(e.permission_denials || []).map((p) => p.tool_name));
+    if (l.helpers && !e.is_error) { m.spent = this.spend(m, l, e); m.last = Date.now(); this.save(); return; }
+    l.sum = null;
     // Work that arrived during this turn is part of it; work the program has not taken yet brings a turn of its own.
     const done = m.jobs.filter((j) => j.taken); m.jobs = m.jobs.filter((j) => !j.taken); m.crashes = 0;
     m.state = m.jobs.some((j) => j.sent) ? 'working' : 'primed'; m.last = Date.now();
     m.spent = this.spend(m, l, e); this.save();
-    const only = l.nudged && !done.length; l.nudged = false; if (only) { this.pump(); return; } // an answer to nothing but "Go on."
-    this.tell(name, e.is_error ? 'failed' : 'report', String(e.result ?? e.errors?.join('\n') ?? ''), { role: m.role, jobs: done.map((j) => j.id), turns: e.num_turns, ...(e.permission_denials?.length ? { denied: e.permission_denials.map((p) => p.tool_name) } : {}), usage: e.usage && { fresh: e.usage.input_tokens, written: e.usage.cache_creation_input_tokens, read: e.usage.cache_read_input_tokens, out: e.usage.output_tokens }, cost: e.total_cost_usd });
+    const only = l.nudged && !done.length; l.nudged = false; if (only || (!done.length && !e.is_error && !String(e.result ?? '').trim())) { this.pump(); return; } // an answer to nothing but "Go on."
+    this.tell(name, e.is_error ? 'failed' : 'report', String(e.result ?? e.errors?.join('\n') ?? ''), { role: m.role, jobs: done.map((j) => j.id), turns: sum.turns, ...(sum.denied.length ? { denied: sum.denied } : {}), usage: { fresh: sum.fresh, written: sum.written, read: sum.read, out: sum.out }, cost: e.total_cost_usd });
     if (m.state === 'primed' && this.config.rest) l.rest = setTimeout(() => { if (m.state === 'primed') this.end(name, 'banked'); }, this.config.rest * 6e4);
     this.pump();
   }
@@ -200,7 +228,7 @@ class Keeper {
   }
   gone(name, m, l, how) {
     if (this.live.get(name) !== l) return;
-    this.live.delete(name); clearTimeout(l.rest); clearTimeout(l.kill); m.pid = m.began = null;
+    this.live.delete(name); clearTimeout(l.rest); clearTimeout(l.kill); m.pid = m.began = null; m.helpers = 0;
     if (l.ending) { m.state = l.ending; this.save(); this.pump(); return; }
     if (m.state === 'primed') { m.state = 'banked'; this.save(); this.pump(); return; }
     m.crashes = (m.crashes || 0) + 1;
@@ -217,9 +245,9 @@ class Keeper {
   }
   end(name, state) {
     const l = this.live.get(name), m = this.minds[name];
-    if (!l) { if (m) { if (m.state === 'orphan' && same(m)) endTree(m.pid); m.state = state; m.pid = m.began = null; this.save(); } return; }
-    l.ending = state; if (state === 'stopped') { endTree(l.child.pid); return; }
-    l.child.stdin.end(); l.kill = setTimeout(() => endTree(l.child.pid), this.config.grace * 1000);
+    if (!l) { if (m) { if (m.state === 'orphan') endTrees([m]); m.state = state; m.pid = m.began = null; this.save(); } return; }
+    l.ending = state; const it = { pid: m.pid, began: m.began }; if (state === 'stopped') { endTrees([it]); return; }
+    l.child.stdin.end(); l.kill = setTimeout(() => endTrees([it]), this.config.grace * 1000);
   }
   stop(name) {
     const m = this.minds[name]; if (!m) throw new Trouble(`Nobody is called ${name}. There are: ${Object.keys(this.minds).join(', ') || 'none'}.`);
@@ -244,7 +272,7 @@ class Keeper {
     const until = Date.now() + this.config.grace * 1000;
     while (m.state === 'orphan' && same(m) && Date.now() < until) await nap(200);
     if (m.state !== 'orphan') return;
-    if (same(m)) endTree(m.pid);
+    endTrees([m]);
     m.pid = m.began = null; if (busy) this.goOn(m); m.state = 'banked'; this.save(); this.pump();
   }
   list() {
@@ -324,10 +352,10 @@ function closeFolder(dir) {
 // The switch asks nobody. It marks the folder first, so nothing can start again, and then ends what runs.
 export async function off(dir, why = 'the off switch') {
   writeWhole(path.join(dir, 'off.json'), JSON.stringify({ at: new Date().toISOString(), why }));
-  const ended = new Set(), sweep = () => { for (const [name, m] of Object.entries(readJson(path.join(dir, 'minds.json'), {}))) if (same(m)) { endTree(m.pid); ended.add(name); } };
+  const ended = new Set(), sweep = () => { const on = Object.entries(readJson(path.join(dir, 'minds.json'), {})).filter(([, m]) => same(m)); endTrees(on.map(([, m]) => m)); for (const [name] of on) ended.add(name); };
   sweep(); const lock = path.join(dir, 'keeper.lock');
   for (let i = 0; i < 30 && fs.existsSync(lock) && same(readJson(lock, null)); i++) await nap(100);
-  const k = readJson(lock, null); if (same(k)) { endTree(k.pid); fs.rmSync(lock, { force: true }); }
+  const k = readJson(lock, null); if (same(k)) { endTrees([k]); fs.rmSync(lock, { force: true }); }
   sweep();
   const file = path.join(dir, 'minds.json'), all = readJson(file, {}); for (const m of Object.values(all)) if (m.state !== 'banked') Object.assign(m, { state: m.jobs.length ? 'stopped' : 'banked', pid: null, began: null });
   if (Object.keys(all).length) writeWhole(file, JSON.stringify(all, null, 1));

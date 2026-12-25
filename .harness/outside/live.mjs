@@ -1,12 +1,12 @@
 // Runs the keeper against the real service, on the machine where it will work: node live.mjs <claude program> [model] [stay-down]
 // It works in a new temporary folder, ends every process it started, and prints one JSON object per check.
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { execFileSync, spawn } from 'node:child_process'; import { fileURLToPath } from 'node:url';
-import { call, off, began } from './keeper.mjs';
+import { call, off, began, endTrees } from './keeper.mjs';
 const [program, model = 'claude-haiku-5-5', down] = process.argv.slice(2), WINDOWS = process.platform === 'win32', here = path.dirname(fileURLToPath(import.meta.url));
 const top = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper live ')), dir = path.join(top, 'keeper'), project = path.join(top, 'project'); fs.mkdirSync(dir); fs.mkdirSync(project);
 const nap = (ms) => new Promise((r) => { setTimeout(r, ms); }), say = (check, o) => console.log(JSON.stringify({ check, ...o })), alive = (p) => Boolean(began(p));
 const until = async (f, what, s = 120) => { const end = Date.now() + s * 1000; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`waited in vain: ${what}`); await nap(200); } };
-const kill = (pid, tree) => { if (WINDOWS) execFileSync('taskkill', ['/PID', String(pid), '/F', ...(tree ? ['/T'] : [])], { stdio: 'ignore' }); else process.kill(tree ? -pid : pid, 'SIGKILL'); };
+const kill = (pid, tree) => { if (WINDOWS && tree) endTrees([{ pid, began: began(pid) }]); else process.kill(tree ? -pid : pid, 'SIGKILL'); };
 fs.writeFileSync(path.join(project, 'step.mjs'), "import fs from 'node:fs'; const [n, i] = process.argv.slice(2); fs.appendFileSync(n + '.txt', i + '\\n'); setTimeout(() => console.log('step ' + i + ' done'), 3000);\n");
 fs.writeFileSync(path.join(project, 'facts.md'), Array.from({ length: 600 }, (_, i) => `Shelf ${i} holds ${(i * 7919) % 1000} jars, painted ${['red', 'green', 'blue', 'white'][(i * 31) % 4]}.`).join('\n'));
 const lean = (tools) => ['--model', model, '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--tools', tools];

@@ -5,9 +5,9 @@ const KEEPER = fileURLToPath(new URL('./keeper.mjs', import.meta.url)), PROGRAM 
 const nap = (ms) => new Promise((r) => { setTimeout(r, ms); }), used = [];
 const until = async (f, what, ms = 25000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`waited in vain: ${what}`); await nap(50); } };
 const flat = (b) => JSON.stringify(b.messages), alive = (p) => Boolean(began(p));
-async function house(steps = 6, change = {}) {
+async function house(steps = 6, change = {}, scenario = null) {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper-')), dir = path.join(top, 'keeper'), project = path.join(top, 'project'), log = path.join(top, 'log.jsonl'); fs.mkdirSync(dir); fs.mkdirSync(project);
-  const slow = (i) => ({ tool: 'Bash', input: { command: `sleep 0.4; echo step ${i}` } }), mock = await startMock({ scenario: { roles: { mind: 'MIND' }, mind: [...Array.from({ length: steps }, (_, i) => slow(i)), { say: 'FINISHED' }] }, logFile: log, project });
+  const slow = (i) => ({ tool: 'Bash', input: { command: `sleep 0.4; echo step ${i}` } }), mock = await startMock({ scenario: scenario || { roles: { mind: 'MIND' }, mind: [...Array.from({ length: steps }, (_, i) => slow(i)), { say: 'FINISHED' }] }, logFile: log, project });
   const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, back: true, trail: 3, letter: 64, ceiling: 'leader.json', effort: { worker: 'medium', odd: 'low' }, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
   const set = (o) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(Object.assign(config, o))); set({}); const leader = (effort) => fs.writeFileSync(path.join(dir, 'leader.json'), JSON.stringify({ effort })); leader('high');
   const h = { top, dir, set, leader, ask: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.role === 'mind') : []), hand: (name, text = 'MIND long job', role = 'worker') => call(dir, { do: 'hand', name, text, role }), who: async (n) => (await call(dir, { do: 'list' })).minds.find((m) => m.name === n), news: (wait = 25) => call(dir, { do: 'news', wait }), file: (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) };
@@ -26,6 +26,13 @@ describe('keeper', { concurrency: 4 }, () => {
   test('a message during work reaches the next step, and one report closes both', async () => {
     const h = await house(6); await h.hand('Ada'); await h.at('MIND', 2); await h.hand('Ada', 'STEER left'); const [r] = await h.news(); assert.equal(r.jobs.length, 2);
     const i = h.ask().findIndex((q) => flat(q.body).includes('STEER left')); assert.ok(i > 0 && i < 6, `seen in request ${i}`); assert.equal((await h.who('Ada')).open, 0);
+  });
+  test('a mind that waits for helpers of its own reports only once they have answered', async () => {
+    const help = (n, s) => ({ tool: 'Agent', input: { description: n, prompt: `KID ${n}: sleep ${s}`, subagent_type: 'general-purpose', run_in_background: true } });
+    const h = await house(0, {}, { roles: { mind: 'MIND', kid: 'KID' }, mind: [{ tools: [help('one', 1), help('two', 3)] }, { say: 'both are at work' }, { say: 'one is here' }, { say: 'FINISHED' }], kid: [{ tool: 'Bash', input: { command: 'sleep 2' } }, { say: 'kid done' }] });
+    const role = ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash,Agent', '--allowedTools', 'Bash,Agent']; h.set({ roles: { worker: role } });
+    await h.hand('Ada'); await until(() => h.file('minds.json').Ada?.helpers === 2, 'two helpers'); assert.equal((await h.who('Ada')).state, 'working');
+    const [r, ...more] = await h.news(); assert.notEqual(r.text, 'both are at work'); assert.equal(r.jobs.length, 1); assert.ok(r.usage.out > 0); assert.equal(more.length, 0); await nap(500); const a = h.file('minds.json').Ada; assert.equal(a.helpers, 0); assert.equal(a.state, 'primed');
   });
   test('a crashed mind comes back with all it knew and finishes', async () => {
     const h = await house(8); await h.hand('Ada'); await h.at('MIND', 4); const { pid } = await h.who('Ada'), old = h.ask().at(-1).body.messages.length; process.kill(-pid, 'SIGKILL');
