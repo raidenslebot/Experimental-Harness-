@@ -54,14 +54,17 @@ export function match(db, query, options = {}) {
   if (!/\s/.test(name)) {
     take(owned(db.prepare(`${SELECT} WHERE s.name=?`).all(name)), 0);
     if (owner && !out.length) take(db.prepare(`${SELECT} WHERE s.name=?`).all(q), 0);
-    if (!out.length || !options.exact) take(owned(db.prepare(`${SELECT} WHERE s.name LIKE ? ESCAPE '!'`).all(`${name.replace(/[!%_]/g, '!$&')}%`)), 1);
+    // Whoever wants only the exact name must not wait for everything that is merely like it: that can be half the project.
+    if (!options.exact) take(owned(db.prepare(`${SELECT} WHERE s.name LIKE ? ESCAPE '!'`).all(`${name.replace(/[!%_]/g, '!$&')}%`)), 1);
   }
-  const w = words(q);
-  if (w.length && !(options.exact && out.length)) {
-    const terms = w.map((x) => `"${x}"*`);
-    const run = (expr) => db.prepare(`${SELECT} JOIN (SELECT rowid FROM names WHERE names MATCH ?) n ON n.rowid=s.id`).all(expr);
-    take(run(terms.join(' AND ')), 2);
-    if (!out.length && terms.length > 1) take(run(terms.join(' OR ')).map((s) => { const own = words(s.name); return { ...s, hits: w.filter((x) => own.some((y) => y.startsWith(x))).length }; }), 3);
+  const w = [...new Set(words(q))];
+  if (w.length && !options.exact) {
+    const by = (w_) => JSON.parse(db.prepare('SELECT json_group_array(rowid) l FROM names WHERE names MATCH ?').get(`"${w_}"*`).l), rows = (ids) => db.prepare(`${SELECT} WHERE s.id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
+    const lists = w.map(by), hits = new Map(); for (const l of lists) for (const id of l) hits.set(id, (hits.get(id) || 0) + 1);
+    const most = hits.size ? [...hits.values()].reduce((x, y) => Math.max(x, y)) : 0, best = (n) => [...hits].filter((h) => h[1] === n).map((h) => h[0]);
+    if (most === w.length) take(rows(best(most)), 2);
+    // Nothing holds them all: those that hold the most of them, among what the caller lets through.
+    for (let n = Math.min(most, w.length - 1); !out.length && n > 0; n -= 1) take(rows(best(n)).map((x) => ({ ...x, hits: n })), 3);
   }
   // Written exactly like this comes before another case, code before documents, the thing itself before its tests and copies.
   const order = (s) => (s.name === name || s.name === q ? 0 : 1), copy = new Map(), isCopy = (p) => { if (!copy.has(p)) copy.set(p, COPY.test(p) ? 1 : 0); return copy.get(p); };
@@ -102,19 +105,19 @@ export async function find(query, options = {}) {
   const budget = need('answer.size', options.budget);
   const db = await needIndex();
   try {
-    const hits = match(db, query, options);
+    // Exact matches answer the question. Weaker ones are only counted, and only gathered where the caller narrows them down.
+    const sure = options.kind || options.in || /[.:#\s]/.test(query.trim()) ? [] : match(db, query, { exact: true }), hits = sure.length ? sure : match(db, query, options);
     if (!hits.length) {
       const hint = pathHint(db, query);
       const n = countWord(db, query);
       return [`No declaration matches "${query}".`, hint ? `A file with a similar name: ${hint}` : '', n ? `The word is used in ${plural(n, 'file')}: h uses "${query}"` : 'The word is in no indexed file either.', scope(db)].filter(Boolean).join('\n');
     }
     const top = hits[0].tier;
-    // Exact matches answer the question. Weaker ones are only counted.
     const rows = hits.filter((s) => s.tier === top && (top < 3 || s.hits === hits[0].hits));
     const head = top === 3 ? `No declaration matches all of "${query}". ${scope(db)} Closest:\n` : '';
     const r = fill(rows.map(row), budget);
-    const weaker = hits.length - rows.length;
-    return head + r.text + (weaker && top === 0 ? `\n(${plural(weaker, 'other name')} start with or contain it: h find "${words(query).join(' ')}")` : '');
+    const parts = words(query), weaker = !sure.length ? hits.length - rows.length : parts.length ? db.prepare('SELECT count(*) n FROM names WHERE names MATCH ?').get(parts.map((x) => `"${x}"*`).join(' AND ')).n - sure.length : 0;
+    return head + r.text + (weaker > 0 && top === 0 ? `\n(${plural(weaker, 'other name')} start with or contain it: h find "${words(query).join(' ')}")` : '');
   } finally { db.close(); }
 }
 
@@ -241,7 +244,7 @@ export async function show(target, options = {}) {
     } else {
       const hash = /^(.+?)#(.+)$/.exec(target);
       let hits;
-      if (hash) { const f = resolveFile(db, hash[1]); hits = match(db, hash[2], { exact: true }).filter((s) => s.path === f); } else hits = match(db, target, { ...options, exact: true }).filter((s) => s.tier === 0);
+      if (hash) { const f = resolveFile(db, hash[1]); hits = match(db, hash[2], { exact: true }).filter((s) => s.path === f); if (!hits.length) hits = match(db, hash[2]).filter((s) => s.path === f); } else hits = match(db, target, { ...options, exact: true });
       if (!hits.length) {
         if (!hash && /[\\/]|\.\w+$/.test(target)) {
           let f = ''; try { f = resolveFile(db, target); } catch (e) { if (/[\\/]/.test(target)) throw e; }
@@ -373,7 +376,7 @@ export async function pack(task, options = {}) {
     const rows = [];
     for (const n of names) {
       if (/[\\/]|\.\w+$/.test(n)) { try { const f = resolveFile(db, n.replace(/:\d+.*$/, '')); rows.push(`file ${f}`); const t = noteText(f); if (t) rows.push(`  ${t}`); continue; } catch { /* not a file */ } }
-      const hits = match(db, n, { exact: true }).filter((s) => s.tier === 0);
+      const hits = match(db, n, { exact: true });
       if (hits.length) for (const h of hits) rows.push(row(h)); else rows.push(`${n}: ${countWord(db, n) ? 'not declared here, but used' : 'found nowhere'}`);
     }
     // Where the work probably is: files by how rare the task's words are in them. Exact names come first.
