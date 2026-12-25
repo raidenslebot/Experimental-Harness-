@@ -13,5 +13,12 @@ function live() {
     return /^[0-9a-z]+$/.test(id) && fs.existsSync(path.join(dir, 'run', 'main.mjs')) ? dir : home;
   } catch { return home; }
 }
-const { main } = await import(pathToFileURL(path.join(live(), 'run', 'main.mjs')).href);
-process.exitCode = await main(process.argv.slice(2));
+const hook = process.argv[2] === 'hook', input = hook ? fs.readFileSync(0, 'utf8') : '';
+try {
+  const { main } = await import(pathToFileURL(path.join(live(), 'run', 'main.mjs')).href);
+  process.exitCode = await main(process.argv.slice(2), input);
+} catch (e) {
+  if (!hook) throw e;
+  // Nobody could look at this event (run/blind.mjs). If not even that can be said, the app is told to stop here.
+  try { const { blind } = await import(pathToFileURL(path.join(home, 'run', 'blind.mjs')).href); process.stdout.write(JSON.stringify(blind(JSON.parse(input.replace(/^\uFEFF/, '')), e))); } catch { process.stderr.write(`The harness failed: ${e?.message || e}`); process.exitCode = 2; }
+}

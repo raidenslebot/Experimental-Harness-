@@ -4,6 +4,7 @@ import { count } from '../lead/meter.mjs';
 import { within } from '../core/call.mjs';
 import { adapters } from '../know/index.mjs';
 import { asked, isOff } from '../off.mjs';
+import { acts, unchecked } from './blind.mjs';
 import { answer, understand } from './host.mjs';
 import { logError, once } from './memo.mjs';
 import { met } from './open.mjs';
@@ -27,6 +28,9 @@ const OWN = { SessionStart: 'start', UserPromptSubmit: 'said', PreToolUse: 'befo
 const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await import(`./systems/${name}.mjs`)); return loaded.get(name); };
 
 // What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
+// The steps that keep damage away. When one of them fails, whatever could change something waits; looking around goes on, and
+// so do the harness's own commands, which say what is wrong and mend it.
+const PACING = /^(?:human|pace|minds|reads)\./, guards = (step) => !PACING.test(step);
 const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
 const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });
 export async function handle(input) {
@@ -40,7 +44,7 @@ export async function handle(input) {
     if (e.main && /^(?:SessionStart|UserPromptSubmit)$/.test(e.name)) try { if (met(e)) (await import('../grow/host.mjs')).generate(); } catch (error) { logError(error, 'open conversations'); }
     let result = null, system_ = '';
     const steps = ORDER[e.name].map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
-    if (OWN[e.name]) try { for (const a of await adapters()) if (a.events?.[OWN[e.name]]) steps.push({ step: `${a.name}.${OWN[e.name]}`, file: a.name, run: () => a.events[OWN[e.name]](e) }); } catch (error) { logError(error, `${e.name} adapters`); }
+    if (OWN[e.name]) try { for (const a of await adapters()) if (a.events?.[OWN[e.name]]) steps.push({ step: `${a.name}.${OWN[e.name]}`, file: a.name, run: () => a.events[OWN[e.name]](e) }); } catch (error) { logError(error, `${e.name} adapters`); if (!e.own && acts(e)) return answer(e, { deny: unchecked('the adapters', error) }); }
     for (const { step, file, run } of steps) {
       try {
         const r = await run();
@@ -53,7 +57,7 @@ export async function handle(input) {
         if (r.end) break;
       } catch (error) {
         logError(error, `${e.name} ${step}`);
-        if (file === 'force' && e.name === 'PreToolUse') { result = { deny: `The guard over living minds failed (${error?.message || error}), so this step does not run. h doctor says what is wrong.` }; break; }
+        if (e.name === 'PreToolUse' && (file === 'force' || (guards(step) && !e.own && acts(e)))) { result = { deny: unchecked(step, error) }; break; }
         if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
       }
     }
