@@ -4,7 +4,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { abs, globRe, HOME, isInside, LEDGER, LESSONS, now, rel, ROOT, samePath, slash, STATE, write } from '../core/util.mjs';
+import { BRIEFS, byHand, DELETES as DEL, door, folder, KEPT, kept, PROGRAM } from './kept.mjs';
 import { calls } from './shell.mjs';
+
+export { BRIEFS };
 
 // Splits a command into quoted and unquoted parts, so that text inside quotes is never taken for an operator.
 function bare(cmd) {
@@ -30,7 +33,6 @@ export function isHarnessCommand(full, { stdin = false } = {}) {
   return /^node(?:\.exe)?\s+["']?(?:[^"'\s]*[\\/])?\.harness[\\/]h\.mjs["']?(?:\s|$)/.test(cmd) || /^node(?:\.exe)?\s+"[^"]*[\\/]\.harness[\\/]h\.mjs"(?:\s|$)/.test(cmd);
 }
 
-export const BRIEFS = path.join(STATE, 'briefs');
 const SNAP = path.join(STATE, 'snap.txt'), EDITED = path.join(STATE, 'edited.txt');
 const stamp = (file) => { try { return fs.statSync(file).mtimeMs; } catch { return 0; } };
 export const touch = (which) => write(which === 'snap' ? SNAP : EDITED, now());
@@ -58,7 +60,7 @@ function discards({ name, args }) {
   return { reset: () => is('--hard'), clean: () => (has(rest, 'f', 'e') || is('--force')) && !has(rest, 'n', 'e') && !is('--dry-run'), checkout: () => all || has(rest, 'f', 'bB') || is('--force'), switch: () => has(rest, 'f', 'cC') || is('--force', '--discard-changes'),
     restore: () => all && (!(is('--staged') || has(rest, 'S', 's')) || is('--worktree') || has(rest, 'W', 's')), stash: () => ['drop', 'clear'].includes(rest[0]), branch: () => has(rest, 'D') || ((is('--delete') || has(rest, 'd')) && (is('--force') || has(rest, 'f'))), worktree: () => rest[0] === 'remove' && (is('--force') || has(rest, 'f')) }[what]?.() || false;
 }
-const DEL = /^(?:rm|remove-item|ri|del|erase|rd|rmdir)$/, OLD = /^(?:del|erase|rd|rmdir)$/;
+const OLD = /^(?:del|erase|rd|rmdir)$/;
 const WHOLE = 'This deletes a whole drive, home or project folder. Name the exact files.';
 // Why deleting this would take too much with it. cwd: where the command runs, or null when nobody can say.
 function wipes(target, cwd) {
@@ -108,7 +110,7 @@ const temporary = (target) => target.split(',').every((t) => {
   const p = real(abs(t)), top = real(ROOT);
   return temps().some((d) => isInside(p, d) && !samePath(p, d)) && !isInside(p, top) && !isInside(top, p);
 });
-const PROGRAM = /^(?:python[\d.]*|py|node|deno|bun|ruby|perl|php)$/, INSIDE = /\b(?:rmtree|remove_tree|Directory\.Delete)\s*\(|\bFileUtils\.(?:rm_rf?|rmtree|remove_dir|remove_entry\w*)\b|\brm(?:dir)?(?:Sync)?\s*\([^;]*?\brecursive\b|\brimraf\b/;
+const INSIDE = /\b(?:rmtree|remove_tree|Directory\.Delete)\s*\(|\bFileUtils\.(?:rm_rf?|rmtree|remove_dir|remove_entry\w*)\b|\brm(?:dir)?(?:Sync)?\s*\([^;]*?\brecursive\b|\brimraf\b/;
 const LISTS = /\b(?:listdir|scandir|walk|i?r?glob|iterdir|readdir(?:Sync)?)\b/, ONE = /\b(?:os\.(?:remove|unlink|rmdir)|(?:unlink|rm|rmdir)(?:Sync)?)\s*\(/;
 const FOUND = 'deletes whatever another command finds', FOLDERS = 'deletes whole folders';
 // Every usual way to delete many things at once: what the command at this place does, or nothing when it names single files.
@@ -144,9 +146,12 @@ function wide(list, i) {
 }
 const RUNS = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd|python[\d.]*|py|node|deno|bun|ruby|perl|php)$/;
 
+// What holds for the harness's own commands too.
+export function checkDoor(cmd) { const why = door(cmd); return why ? { deny: why } : null; }
 export function checkCommand(cmd, role = '', cwd = ROOT) {
-  const g = config().guard;
+  const g = config().guard, shut = checkDoor(cmd);
   if (g.harnessOnly.includes(role) && !isHarnessCommand(cmd)) return { deny: `A ${role} runs nothing but h. Give this command to a worker.` };
+  if (shut) return shut;
   const list = calls(cmd); let told = cmd;
   // A text that is only written somewhere may speak about anything. One that a program runs is part of the command.
   list.forEach((c, i) => { const by = c.name ? c : list[i + 1]; if (by && (!RUNS.test(by.name) || /h\.mjs$/.test(by.args[0] || ''))) for (const t of c.texts) told = told.replace(t, () => ''); });
@@ -157,14 +162,16 @@ export function checkCommand(cmd, role = '', cwd = ROOT) {
     if (r.ask) return { ask: r.ask };
     if (r.note) return { note: r.note };
   }
-  let at = cwd;
-  for (const c of list) {
-    if (/^(?:cd|chdir|pushd|popd|set-location|sl)$/.test(c.name)) { const to = c.args.find((a) => !a.startsWith('-')); at = at === null || !to || /[$%~]/.test(to) ? null : path.resolve(at, to); continue; }
+  let at = cwd, forged = false;
+  for (const [i, c] of list.entries()) {
+    if (/^(?:cd|chdir|pushd|popd|set-location|sl)$/.test(c.name)) { at = folder(c.args.find((a) => !a.startsWith('-')), at); continue; }
     const why = never(c, at);
     if (why) return { deny: why };
+    forged ||= byHand(list, i, at);
   }
   const many = list.map((_, i) => wide(list, i)).find(Boolean);
   if (many) return { deny: `This ${many}, and nothing brings that back. Move away exactly what has to go, which can be taken back: h away <exact names>.${temps().length ? ` Only folders below ${slash(temps()[0])} may be deleted, each by its full path, without variables or patterns.` : ''}` };
+  if (forged) return { deny: KEPT };
   if (list.some(discards) && !snapped()) return { deny: 'This throws work away. First measure how close it came and keep a copy: h snap "<what this state is>". Then run the command again. If the state is an attempt at a problem, log it with "h try log" and take back only what made it worse.' };
   return null;
 }
@@ -178,5 +185,5 @@ export function checkPath(p, role = '') {
     if (rule.ask) return { ask: rule.ask };
     if (rule.note) return { note: rule.note };
   }
-  return null;
+  return p && kept(path.resolve(ROOT, p)) ? { deny: KEPT } : null;
 }

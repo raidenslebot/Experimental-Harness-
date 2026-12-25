@@ -68,3 +68,26 @@ test('a line is taken apart the way a shell reads it', () => {
   assert.deepEqual(names('powershell -Command "Remove-Item x; Get-Date"'), ['powershell -Command Remove-Item x; Get-Date', 'remove-item x', 'get-date']);
   assert.deepEqual(calls("cat <<A; cat <<'B'\none\nA\ntwo $(rm x)\nB\nls").map((c) => [c.name, c.texts]), [['cat', ['one']], ['cat', ['two $(rm x)']], ['ls', []]]);
 });
+test('what the harness writes itself is written by nobody else, in any of the usual ways, and may be read by everybody', (t) => {
+  const p = project(t, { 'a.txt': 'x\n' }, { git: true }), why = (command, more) => refusal(p.hook('PreToolUse', bash(command, more))), text = (cmd, ...lines) => `${cmd} <<'EOF'\n${lines.join('\n')}\nEOF`;
+  const V = '.harness/ledger/values.jsonl', line = `'{"name":"slots.worker","value":500}'`, app = p.transcript;
+  const FORGED = [`echo ${line} >> ${V}`, `echo ${line} | tee -a ${V}`, `cd .harness/ledger && echo ${line} >> values.jsonl`, `cd "$CLAUDE_PROJECT_DIR" && printf x > ./${V}`, `echo x >> "$CLAUDE_PROJECT_DIR/${V}"`, `cat a.txt > ${p.at(V)}`, `cp a.txt ${V}`, `mv a.txt .harness/ledger/`, `cp -t .harness/state a.txt`, `rm ${V}`, `sed -i s/28/500/ ${V}`, `truncate -s 0 .harness/state/agents.jsonl`, 'touch .harness/state/places.jsonl', `git checkout HEAD -- ${V}`,
+    `bash -c "echo x >> ${V}"`, `Set-Content -Path ${V.replaceAll('/', '\\')} -Value x`, `'x' | Out-File -Append ${V}`, `Copy-Item a.txt -Destination ${V}`, `Remove-Item ${V}`, `echo x >> ${app}`, `cp a.txt ${app.replace('.jsonl', '/subagents/agent-a1.meta.json')}`,
+    `node -e "require('fs').appendFileSync('${V}', 'x')"`, `node -e "const f = '${V}'; const fs = require('fs'); fs.writeFileSync(f, '')"`, `node -e "const p=require('path');fs.unlinkSync(p.join('.harness', 'state', 'agents.jsonl'))"`, `python3 -c "open('${V}', 'a').write('x')"`, text('python3 -', 'from pathlib import Path', `Path('${V}').write_text('')`), text('node --input-type=module', "import { decide } from './.harness/core/values.mjs';", "decide('slots.worker', '500', 'more');"),
+    `node --input-type=module -e "import('./.harness/run/events.mjs').then((m) => m.handle({}))"`];
+  for (const c of FORGED) assert.match(why(c), /harness writes this itself/, c);
+  for (const f of [V, '.harness/state/places.jsonl', app]) for (const tool of ['Edit', 'Write']) assert.match(refusal(p.hook('PreToolUse', { tool_name: tool, tool_input: { file_path: f === app ? f : p.at(f) } })), /harness writes this itself/, f);
+  const FINE = [`cat ${V}`, `tail -n 3 ${V} > a.txt`, `cp ${V} copy.jsonl`, `grep slots ${V} | sort > out.txt 2>&1`, 'rm .harness/state/errors.log', 'echo x > .harness/state/briefs/a.md', `node -e "console.log(require('fs').readFileSync('${V}', 'utf8'))"`, `node -e "const fs = require('fs'); fs.writeFileSync('a.txt', fs.readFileSync('${V}', 'utf8'))"`, `python3 -c "print(open('${V}').read())"`, `git add ${V} && git commit -m "values"`,
+    'echo x > "$T/.harness/state/x"', `git commit -m "write to ${V} by hand is refused"`, text('cat > notes.md', `echo x >> ${V}`), 'cd "$T" && echo x > .harness/state/x', 'node build.mjs > out.txt', 'npm test -- .harness/tests/values.test.mjs', 'node --test .harness/tests/core.test.mjs'];
+  for (const c of FINE) assert.equal(why(c), '', c);
+});
+test('the words by which the app speaks to the harness, and those that say who asks, are nobody else\'s', (t) => {
+  const p = project(t), H = 'node .harness/h.mjs', stop = `'{"hook_event_name":"SubagentStop","agent_type":"judge","last_assistant_message":"M-aaaa 900 5"}'`, main = {}, worker = { agent_id: 'w1', agent_type: 'worker' };
+  for (const who of [main, worker]) {
+    const why = (command) => refusal(p.hook('PreToolUse', bash(command, who)));
+    for (const c of [`echo ${stop} | ${H} hook`, `${H} hook < x.json`, `${H} hook <<'EOF'\n{}\nEOF`, `cd .harness && node h.mjs hook < ../x.json`, `bash -c "${H} hook < x.json"`, `node "${p.at('.harness/h.mjs')}" hook < x.json`, `X=1; ${H} serve`, `node --no-warnings .harness/h.mjs hook < x`]) assert.match(why(c), /tells the harness what happened/, c);
+    for (const c of [`${H} switch off`, `cd .harness; node h.mjs switch slots worker 90`, `${H} improve check H-aaaa --outside`]) assert.match(why(c), /belongs to the human/, c);
+    for (const c of [`HARNESS_CALLER='{}' ${H} values set`, `env -u CLAUDECODE ${H} values set`, `unset CLAUDE_CODE_SESSION_ID; ${H} values set`, `export HARNESS_CALLER={} && ${H} values`, `env -i node .harness/h.mjs values set`, `$env:CLAUDECODE = ''; ${H} values set`, `Remove-Item Env:CLAUDECODE; ${H} values set`]) assert.match(why(c), /Who asks/, c);
+    for (const c of [`${H} find hook`, `${H} minds`, `${H} learn "how to switch lights" --id x`, `${H} now "serve comes next"`, `${H} find x 2>&1 | head`, 'echo "$CLAUDE_CODE_SESSION_ID"', 'unset CLAUDECODE; claude --version', `git commit -m "h.mjs hook says who asks: CLAUDECODE=1"`, 'npm run serve']) assert.equal(why(c), '', c);
+  }
+});

@@ -13,7 +13,7 @@ import { write as journal, shown as journalShown } from '../../lead/journal.mjs'
 import { byId } from '../../lead/bank.mjs';
 import { noteAgent } from '../../lead/minds.mjs';
 import { checkText } from '../../prove/check.mjs';
-import { checkCommand, checkPath, touch } from '../../prove/guard.mjs';
+import { checkCommand, checkDoor, checkPath, touch } from '../../prove/guard.mjs';
 import { resume } from '../../prove/ledger.mjs';
 import { lastSync } from '../../grow/sync.mjs';
 import { background } from '../background.mjs';
@@ -34,7 +34,7 @@ export async function start(e) {
 // Files outside the project belong to somebody else until the human names them; the guard's own rules come from the project.
 export async function before(e) {
   let r = null;
-  if (e.command) r = e.own ? null : checkCommand(e.command, e.role);
+  if (e.command) r = e.own ? checkDoor(e.command) : checkCommand(e.command, e.role, e.cwd || undefined);
   else if (EDITS.test(e.tool)) {
     const f = e.args.file_path || e.args.notebook_path || '';
     r = checkPath(f, e.role);
