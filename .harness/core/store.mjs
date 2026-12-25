@@ -80,13 +80,13 @@ export function readLines(file) {
 }
 const all = (l) => (l.last ? [...l.rows, l.last] : l.rows.slice());
 // After a line that was cut off in the middle the next one starts on a line of its own, or both would be lost.
-export function appendLine(file, value) {
+export function appendLine(file, ...values) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const fd = fs.openSync(file, 'a+');
   try {
     const { size } = fs.fstatSync(fd), last = Buffer.alloc(1);
     const cut = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
-    fs.appendFileSync(fd, `${cut ? '\n' : ''}${JSON.stringify(value)}\n`);
+    fs.appendFileSync(fd, `${cut ? '\n' : ''}${values.map((v) => `${JSON.stringify(v)}\n`).join('')}`);
   } finally { fs.closeSync(fd); }
 }
 

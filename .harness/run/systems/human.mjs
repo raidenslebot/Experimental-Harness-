@@ -1,6 +1,6 @@
 // Everything the human says or does passes here first.
 import fs from 'node:fs';
-import { tail, textOf } from '../../core/transcript.mjs';
+import { events, textOf } from '../../core/transcript.mjs';
 import { cost, now, read, sha, write } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import * as record from '../../human/record.mjs';
@@ -71,26 +71,22 @@ export function judged(e) {
 }
 // What the human wrote while tier 1 was working can reach the conversation without passing the entrance.
 function missed(e) {
-  const file = seen(e.session_id, 'scan'), { text, next } = tail(e.transcript_path || '', Number(read(file) || 0));
-  const out = record.hear(fromTranscript(text, e.session_id), { session: e.session_id, whileWorking: true });
+  const file = seen(e.session_id, 'scan'), place = { from: Number(read(file) || 0) }, said = [];
+  for (const line of events(e.transcript_path || '', place)) { const x = typed(line, e.session_id); if (x) said.push(x); }
+  const out = record.hear(said, { session: e.session_id, whileWorking: true });
   // Noted only now: if this is cut off in the middle, the next time reads the same part again.
-  write(file, String(next));
+  write(file, String(place.next));
   return out;
 }
-// Everything the human typed into a conversation, out of the app's own record of it.
-export function fromTranscript(text, session = '') {
-  const out = [];
-  for (const line of text.split('\n')) {
-    let x; try { x = JSON.parse(line); } catch { continue; }
-    if (x.isSidechain || x.isMeta || x.isCompactSummary) continue;
-    let t = '';
-    if (x.type === 'user' && !(Array.isArray(x.message?.content) && x.message.content.some((b) => b.type === 'tool_result'))) t = textOf(x.message?.content);
-    else if (x.type === 'attachment' && x.attachment?.type === 'queued_command' && x.attachment.commandMode !== 'task-notification') t = textOf(x.attachment.prompt);
-    t = (t || '').trim();
-    if (!t || record.isAutomatic(t) || /^\/[\w:-]+$/.test(t) || /^<(?:command|local)/.test(t)) continue;
-    out.push({ text: t, at: `${(x.timestamp || now()).slice(0, 19)}Z`, line: x.uuid || `${session} ${x.timestamp} ${sha(t)}`, typed: x.type === 'user' });
-  }
-  return out;
+// What the human typed, if this line of the app's own record holds something they typed.
+export function typed(x, session = '') {
+  if (x.isSidechain || x.isMeta || x.isCompactSummary) return null;
+  let t = '';
+  if (x.type === 'user' && !(Array.isArray(x.message?.content) && x.message.content.some((b) => b.type === 'tool_result'))) t = textOf(x.message?.content);
+  else if (x.type === 'attachment' && x.attachment?.type === 'queued_command' && x.attachment.commandMode !== 'task-notification') t = textOf(x.attachment.prompt);
+  t = (t || '').trim();
+  if (!t || record.isAutomatic(t) || /^\/[\w:-]+$/.test(t) || /^<(?:command|local)/.test(t)) return null;
+  return { text: t, at: `${(x.timestamp || now()).slice(0, 19)}Z`, line: x.uuid || `${session} ${x.timestamp} ${sha(t)}`, typed: x.type === 'user' };
 }
 export async function stop(e) {
   const late = await quiet('missed', () => missed(e), []);

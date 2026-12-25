@@ -29,9 +29,8 @@ const target = (b) => { const x = b.input || {}; const v = x.file_path || x.note
 // The last thing an agent did, from the end of its transcript.
 function lastStep(a) {
   const file = agentFile(a.transcript, a.id);
-  let st; try { st = fs.statSync(file); } catch { return { at: a.started, text: 'no step yet' }; }
   let text = 'no step yet', at = a.started;
-  for (const e of parseLines(tail(file, Math.max(0, st.size - 2 ** 17)).text)) {
+  for (const e of parseLines(tail(file, 2 ** 17))) {
     if (e.timestamp) at = Date.parse(e.timestamp) || at;
     if (e.type !== 'assistant') continue;
     for (const b of Array.isArray(e.message?.content) ? e.message.content : []) { if (b.type === 'tool_use') text = `${b.name} ${target(b)}`.trim(); else if (b.type === 'text' && b.text.trim()) text = `says: ${textOf([b]).trim().split('\n')[0]}`; }

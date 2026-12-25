@@ -67,7 +67,7 @@ export function install(target, { name, private: secret, force, library: withLib
 // The app's version, as the newest record it wrote has it.
 function appVersion() {
   const [f] = transcriptDirs().flatMap((d) => [...transcripts(d)]).map((file) => ({ file, ...fs.statSync(file) })).sort((a, b) => b.mtimeMs - a.mtimeMs);
-  return f ? [...tail(f.file, Math.max(0, f.size - 65536)).text.matchAll(/"version":"([\d.]+)"/g)].at(-1)?.[1] || '' : '';
+  return f ? tail(f.file, 65536).map((l) => /"version":"([\d.]+)"/.exec(l)?.[1]).findLast(Boolean) || '' : '';
 }
 // Checks the installation and says what to do about each finding.
 export function doctor() {

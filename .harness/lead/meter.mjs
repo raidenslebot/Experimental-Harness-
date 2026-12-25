@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { caller } from '../core/call.mjs';
-import { agentFile, events, follow, isAgentFile, textOf, usageOf } from '../core/transcript.mjs';
+import { addUse, agentFile, events, follow, isAgentFile, placeOf, textOf } from '../core/transcript.mjs';
 import { appendLine, HOME, now, plural, Problem, readLines, ROOT, short, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 
@@ -67,22 +67,22 @@ export function measure({ since = 0, session } = {}) {
   const m = { transcripts: 0, agents: 0, compactions: 0, calls: 0, failed: 0, wrongPath: 0, dollars: 0 };
   for (const dir of transcriptDirs()) for (const file of transcripts(dir)) {
     if (fs.statSync(file).mtimeMs < since || (session && !file.includes(session))) continue;
-    const agent = isAgentFile(file), names = new Map(), mine = [];
+    const agent = isAgentFile(file), names = new Map(), mine = new Map();
     m.transcripts += 1;
     if (agent) m.agents += 1;
-    for (const e of events(file)) {
+    for (const e of events(file, { from: placeOf(file, since) })) {
       if (Date.parse(e.timestamp) < since) continue;
       if (e.type === 'system' && e.subtype === 'compact_boundary') m.compactions += 1;
-      if (e.type === 'assistant' && e.message?.usage) mine.push(e);
+      addUse(mine, e);
       for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
-        if (b.type === 'tool_use') { m.calls += 1; names.set(b.id, b); tools.set(b.name, (tools.get(b.name) || 0) + 1); }
+        if (b.type === 'tool_use') { m.calls += 1; if (b.name === 'Read') names.set(b.id, b); tools.set(b.name, (tools.get(b.name) || 0) + 1); }
         if (b.type !== 'tool_result') continue;
         const c = names.get(b.tool_use_id);
         if (b.is_error) { m.failed += 1; if (WRONG_PATH.test(textOf(b.content))) m.wrongPath += 1; }
         if (c?.name === 'Read' && !b.is_error) { const r = reads.get(c.input.file_path) || { by: new Set(), size: 0 }; r.by.add(file); r.size += JSON.stringify(b.content || '').length; reads.set(c.input.file_path, r); }
       }
     }
-    for (const [id, u] of usageOf(mine)) {
+    for (const [id, u] of mine) {
       if (seen.has(id)) continue;
       seen.add(id);
       const key = `${agent ? 'others' : 'tier 1'} ${named(u.model)}`;
@@ -159,13 +159,17 @@ export function opened({ session } = {}) {
   const add = (p, who) => { const key = path.resolve(ROOT, p).replaceAll('\\', '/').toLowerCase(); by.set(key, (by.get(key) || new Set()).add(who)); };
   for (const dir of transcriptDirs()) for (const file of transcripts(dir)) {
     if (session && !file.includes(session)) continue;
-    const answers = new Map(), calls = [];
-    for (const e of events(file)) for (const b of Array.isArray(e.message?.content) ? e.message.content : []) { if (b.type === 'tool_use') calls.push(b); if (b.type === 'tool_result' && !b.is_error) answers.set(b.tool_use_id, b.content); }
-    for (const c of calls) {
-      if (!answers.has(c.id)) continue;
-      const asked = c.name === 'mcp__h__h' ? c.input?.q || '' : /h\.mjs/.test(c.input?.command || '') ? c.input.command : '';
-      if (c.name === 'Read') add(c.input.file_path || '', file);
-      else if (/(?:^|\s)show\s/.test(asked)) for (const m of textOf(answers.get(c.id)).matchAll(SHOWN)) add(m[1], file);
+    // Only what was asked and not answered yet is held, never what the answers said.
+    const waiting = new Map();
+    for (const e of events(file)) for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+      if (b.type === 'tool_use') {
+        const asked = b.name === 'mcp__h__h' ? b.input?.q || '' : /h\.mjs/.test(b.input?.command || '') ? b.input.command : '';
+        if (b.name === 'Read') waiting.set(b.id, b.input?.file_path || ''); else if (/(?:^|\s)show\s/.test(asked)) waiting.set(b.id, null);
+      }
+      if (b.type !== 'tool_result' || !waiting.has(b.tool_use_id)) continue;
+      const read = waiting.get(b.tool_use_id); waiting.delete(b.tool_use_id);
+      if (b.is_error) continue;
+      if (read !== null) add(read, file); else for (const m of textOf(b.content).matchAll(SHOWN)) add(m[1], file);
     }
   }
   return by;

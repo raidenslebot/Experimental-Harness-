@@ -3,8 +3,10 @@
 import { count } from '../lead/meter.mjs';
 import { within } from '../core/call.mjs';
 import { adapters } from '../know/index.mjs';
+import { asked, isOff } from '../off.mjs';
 import { answer, understand } from './host.mjs';
 import { logError, once } from './memo.mjs';
+import { met } from './open.mjs';
 
 const ORDER = {
   SessionStart: ['human.start', 'minds.start', 'work.start'],
@@ -30,8 +32,12 @@ const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_
 export async function handle(input) {
   const e = understand(input);
   // "plain" minds run without the harness, so that both ways can be compared in one conversation.
-  if (e.role === 'plain' || process.env.HARNESS_OFF || !ORDER[e.name]) return null;
+  if (e.role === 'plain' || process.env.HARNESS_OFF || isOff() || !ORDER[e.name]) return null;
+  // The switches answer for themselves; there is nothing in them to record or to review.
+  if (e.name === 'UserPromptSubmit' && asked(e.prompt)) return null;
   return within(e.caller, async () => {
+    // Before anything else: how this conversation can be reached from now on.
+    if (e.main && /^(?:SessionStart|UserPromptSubmit)$/.test(e.name)) try { if (met(e)) (await import('../grow/host.mjs')).generate(); } catch (error) { logError(error, 'open conversations'); }
     let result = null, system_ = '';
     const steps = ORDER[e.name].map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
     if (OWN[e.name]) try { for (const a of await adapters()) if (a.events?.[OWN[e.name]]) steps.push({ step: `${a.name}.${OWN[e.name]}`, file: a.name, run: () => a.events[OWN[e.name]](e) }); } catch (error) { logError(error, `${e.name} adapters`); }

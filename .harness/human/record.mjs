@@ -49,14 +49,16 @@ export function hear(list, { session = '', ...how } = {}) {
   const out = [], used = new Set();
   // In handfuls, so that nobody waits long for the lock and an interruption costs nothing.
   for (let i = 0; i < list.length; i += HANDFUL) withLock('human', () => {
-    const known = lines(), taken = new Set([...used, ...(list[i].line ? known.values() : [])]), rows = new Map();
-    for (const m of messages()) { const k = m.text.trim(); if (rows.has(k)) rows.get(k).push(m); else rows.set(k, [m]); }
+    const known = lines(), taken = new Set([...used, ...(list[i].line ? known.values() : [])]), rows = new Map(), ids = new Set(), fresh = [], heard = [];
+    for (const m of messages()) { const k = m.text.trim(); ids.add(m.id); if (rows.has(k)) rows.get(k).push(m); else rows.set(k, [m]); }
     for (const x of list.slice(i, i + HANDFUL)) {
       if (x.line && known.has(x.line)) continue;
-      const there = same(rows.get(x.text.trim()) || [], x, session, taken), r = there ? null : add(x.text, { ...how, session, at: x.at });
+      const there = same(rows.get(x.text.trim()) || [], x, session, taken), r = there ? null : row(x.text, { ...how, session, at: x.at }, ids);
       const { id } = there || r.message;
-      taken.add(id); used.add(id); if (x.line) appendLine(HEARD, { line: x.line, id }); if (r) out.push(r);
+      taken.add(id); used.add(id); if (x.line) heard.push({ line: x.line, id }); if (r) { fresh.push(r.message); out.push(r); }
     }
+    // The messages first: a line whose message is there is found again, a message that was never written is not.
+    if (fresh.length) appendLine(MESSAGES, ...fresh); if (heard.length) appendLine(HEARD, ...heard);
     show();
   });
   return out;
@@ -66,17 +68,16 @@ export function record(text, how = {}) {
   return withLock('human', () => {
     const at = how.at || now(), twin = messages().find((m) => m.text === text && m.session === (how.session || '') && m.at === at && !m.context.whileWorking);
     if (twin) return { message: twin, known: true, measured: measured(twin) };
-    const r = add(text, { ...how, at }); show(); return r;
+    const r = row(text, { ...how, at }, new Set(messages().map((x) => x.id))); appendLine(MESSAGES, r.message); show(); return r;
   });
 }
-function add(text, { session = '', at = now(), source = 'live', attachments = [], whileWorking = false }) {
+function row(text, { session = '', at = now(), source = 'live', attachments = [], whileWorking = false }, ids) {
   const live = source !== 'import', c = live ? readJson(AROUND, {}) : {};
   const context = { gapMinutes: c.answeredAt ? Math.round((Date.parse(at) - Date.parse(c.answeredAt)) / 6e4) : undefined, interrupts: c.interrupts || [], attachments, whileWorking };
-  const m = measure(text, context);
-  const row = { id: newId('M', messages().map((x) => x.id)), at, session, source, text, context, answered: !!c.answeredAt, after: c.answer || '', signals: Object.fromEntries(m.signals.map((s) => [s.id, s.value])) };
-  appendLine(MESSAGES, row);
+  const m = measure(text, context), id = newId('M', ids), message = { id, at, session, source, text, context, answered: !!c.answeredAt, after: c.answer || '', signals: Object.fromEntries(m.signals.map((s) => [s.id, s.value])) };
+  ids.add(id);
   if (live) writeJson(AROUND, { ...c, interrupts: [], answeredAt: '', answer: '' });
-  return { message: row, measured: m };
+  return { message, measured: m };
 }
 // Messages from before the harness existed, one JSON object per line: { "at": "...", "text": "..." }.
 export function importMessages(file) {

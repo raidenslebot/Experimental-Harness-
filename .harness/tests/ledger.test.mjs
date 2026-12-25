@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 import { project } from './helper.mjs';
 
@@ -52,6 +53,13 @@ test('lessons need proof, reach the mind whose task they fit, and are withheld w
   assert.equal(start('a3', 'Write a script for copying the database file to the backup folder.'), '', 'its evidence changed');
   const own = project(t, {}, { own: { privateTerms: ['Zebra'] } });
   assert.match(`${own.h(['learn', 'Zebra needs a restart', '--id', 'zebra', '--when', 'after an update', '--proof', 'log', '--scope', 'agnostic'])}`, /names Zebra/);
+});
+test('a change is kept even when the file stays as long and as old as it was', (t) => {
+  const p = project(t, { 'a.js': 'one\n' }, { git: true }), age = Math.floor(Date.now() / 1000) - 60, old = (f) => fs.utimesSync(p.at(f), age, age);
+  p.run('git', ['config', 'core.trustctime', 'false']); old('a.js'); p.run('git', ['update-index', '--refresh']); old('.git/index');
+  p.put('a.js', 'two\n'); old('a.js');
+  assert.equal(p.h(['snap', 'x']).code, 0); const name = p.run('git', ['for-each-ref', '--format=%(refname)', 'refs/harness/']).trim().split('\n').at(-1);
+  assert.equal(p.run('git', ['show', `${name}:a.js`]), 'two\n');
 });
 test('an edit right after a commit is kept too, also when the size stays the same', (t) => {
   const p = project(t, { 'a.js': 'v0\n' }, { git: true });

@@ -10,7 +10,7 @@ export const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}m
 export const today = () => new Date().toISOString().slice(0, 10);
 // A number nobody has yet: a double would hide one of the two for good.
 export function newId(kind, taken = []) {
-  const there = new Set(taken); let id;
+  const there = taken instanceof Set ? taken : new Set(taken); let id;
   do id = `${kind}-${Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0')}`; while (there.has(id));
   return id;
 }

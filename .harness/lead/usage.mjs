@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { costOf, prices, transcriptDirs, transcripts } from './meter.mjs';
-import { isAgentFile, parseLines, tail } from '../core/transcript.mjs';
+import { events, isAgentFile, placeOf } from '../core/transcript.mjs';
 import { appendLine, keptJson, Problem, readJson, readLines, short, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 
@@ -134,10 +134,9 @@ export function counted(ms) {
     let st; try { st = fs.statSync(f); } catch { continue; }
     if (st.mtimeMs + offset < m.from) continue;
     const x = m.files[f] || (m.files[f] = { next: 0, agent: isAgentFile(f), id: '', size: 0, cost: 0, sum: 0 });
-    const { text, next } = tail(f, x.next);
-    if (next === x.next) continue;
-    x.next = next;
-    for (const e of parseLines(text)) {
+    if (st.size === x.next) continue;
+    const place = { from: x.next || placeOf(f, m.from - offset) };
+    for (const e of events(f, place)) {
       const u = e.type === 'assistant' && e.message?.usage, at = Date.parse(e.timestamp) + offset;
       if (!u || !(at >= m.from)) continue;
       const v = { input: u.input_tokens || 0, read: u.cache_read_input_tokens || 0, write: u.cache_creation_input_tokens || 0, output: u.output_tokens || 0 };
@@ -150,6 +149,7 @@ export function counted(ms) {
       if (c === null) b.unpriced += t; else b.cost += c;
       Object.assign(x, { id: e.message.id, size: Math.max(now.size, old.size), cost: Math.max(now.cost || 0, old.cost || 0) });
     }
+    x.next = place.next;
   }
   // Minutes before the oldest moment anyone still asks about are of no use.
   const l = limit(), begin = l?.resets ? Math.min(ms, l.resets - 5 * 36e5) : ms;
