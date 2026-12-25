@@ -189,11 +189,13 @@ guard('events', 'Every step passes through the harness', (say) => {
   const heard = last(every.flatMap((c) => Object.values(c.heard)), panel ? time(panel.at) : 0, sign), past = after.filter((s) => s.t > heard + 5000)
   if (passed.length || steps.length) {
     if (past.length >= look.loopTimes) return say('wrong', 'It heard nothing of the last ' + past.length + ' steps.', ['The last sign of it: ' + ago(heard), ...past.slice(-4).map((s) => s.name + ' ' + s.what)], heard)
-    if (heard) return say('works', 'It heard the newest step, ' + ago(last(steps.map((x) => x.done)) || heard) + '. ' + many(steps.length, 'step') + ' in the last ' + look.proofHours + ' hours.', [...(every.some((c) => c.cut) ? ['Counted in the newest ' + look.tailMegabytes + ' MB of each chat.'] : []), many(passed.length, 'step') + ' carry its own mark in the app’s record, because it had something to say there. The others it let pass in silence.'], heard)
+    if (heard && passed.length) return say('works', 'It heard the newest step, ' + ago(last(steps.map((x) => x.done)) || heard) + '. ' + many(steps.length, 'step') + ' in the last ' + look.proofHours + ' hours.', [...(every.some((c) => c.cut) ? ['Counted in the newest ' + look.tailMegabytes + ' MB of each chat.'] : []), many(passed.length, 'step') + ' carry its own mark in the app’s record, because it had something to say there. The others it let pass in silence.'], heard)
+    // Heard, but none of the steps passed through it: seen, not working. Nothing is claimed for a step that did not pass.
+    if (heard) return say('quiet', 'Seen, but no step has passed through it yet. ' + many(steps.length, 'step') + ' in the last ' + look.proofHours + ' hours.', [], heard)
   }
   if (!sign) return say(appAt ? 'off' : 'quiet', appAt ? 'Connected, but it has never heard anything from the app.' : 'Connected. No chat has been open here yet.')
   if (appAt - touched > look.lagMinutes * MIN) return say('wrong', 'The app worked ' + ago(appAt) + ', but the harness last heard something ' + ago(touched) + '.', [], touched)
-  return say('works', 'Connected, last heard something ' + ago(touched) + '.', steps.length ? [many(steps.length, 'step') + ' in the app’s records carry no mark of having passed, so this rests on the harness’s own files.'] : [], touched)
+  return say(steps.length && !passed.length ? 'quiet' : 'works', 'Connected, last heard something ' + ago(touched) + '.', steps.length ? [many(steps.length, 'step') + ' in the app’s records carry no mark of having passed, so this rests on the harness’s own files.'] : [], touched)
 })
 guard('process', 'The process that stays', (say) => {
   const at = time(beat?.at)
