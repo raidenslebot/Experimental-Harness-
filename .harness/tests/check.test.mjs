@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { asked, project, result, step } from './helper.mjs';
 
@@ -36,4 +37,18 @@ test('coverage counts what was really opened, through the app or through h', (t)
   p.lines(p.transcript, [asked('go'), call('1', 'Read', { file_path: p.at('a.js') }), result('1', '1\tx'), call('2', 'mcp__h__h', { q: 'find c\nshow b' }), result('2', '## find c\nconst c  c.js:1  export const c = 1\n## show b\nb.js:1-1  const b\n1\texport const b = 1;'),
     call('3', 'Read', { file_path: p.at('d.js') }), result('3', 'refused', true), call('4', 'Bash', { command: 'node .harness/h.mjs find d' }), result('4', 'const d  d.js:1-1  export const d = 1')]);
   assert.match(`${p.ask('coverage "*.js"')}`, /^2 of 4 files were opened\. Not opened:\nc\.js\nd\.js$/);
+});
+// A name that stands at a cited line of a real file outside the index is not invented; a cited line without it excuses nothing.
+test('a name that stands at a cited line of a file outside the index is not called invented', (t) => {
+  const p = project(t, { 'src/sub/a.js': 'export const alpha = 1;\n' }, ELSEWHERE);
+  p.h(['index']);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'check-outside-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'lib.js').split(path.sep).join('/'); fs.writeFileSync(path.join(dir, 'lib.js'), 'const x = 1;\nexport function fireTurret() { return x; }\n');
+  const bad = (text) => { const r = `${p.ask('check -', text)}`; return /^Nothing in it/.test(r) ? '' : r; };
+  assert.equal(bad(`\`fireTurret\` is the turret call, see ${file}:2.`), '', 'a name at the cited line is real');
+  assert.equal(bad(`\`fireTurret\` is the turret call, see \`${file}:2\`.`), '', 'the same with the citation in backticks');
+  assert.match(bad(`\`fireTurret\` is the turret call, see ${file}:1.`), /`fireTurret` appears nowhere/, 'a cited line without the name excuses nothing');
+  assert.match(bad('`fireTurret` is the turret call.'), /`fireTurret` appears nowhere/);
+  const kept = path.join(dir, '.harness', 'ledger', 'human', 'lib.js'); fs.mkdirSync(path.dirname(kept), { recursive: true }); fs.writeFileSync(kept, 'export function fireTurret() { return 1; }\n');
+  assert.match(bad(`\`fireTurret\` is the turret call, see ${kept.split(path.sep).join('/')}:1.`), /`fireTurret` appears nowhere/, 'a file the guard protects is not read, so it excuses nothing');
 });

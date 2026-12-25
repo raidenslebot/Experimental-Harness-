@@ -8,6 +8,7 @@ import { config } from '../core/config.mjs';
 import { isText, openIndex } from '../know/index.mjs';
 import { known, pathHint } from '../know/search.mjs';
 import { abs, read, rel } from '../core/util.mjs';
+import { checkPath } from './guard.mjs';
 
 const BINARY = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.dds', '.tga', '.psd', '.wav', '.ogg', '.mp3', '.dll', '.exe', '.pdb', '.zip', '.pdf', '.ttf', '.db', '.bin', '.rws', '.asset', '.unity', '.prefab', '.mat', '.fbx', '.obj', '.blend']);
 const isPathExt = (e) => isText(e) || BINARY.has(e);
@@ -29,7 +30,7 @@ export function references(text) {
     const clean = l.replace(/https?:\/\/[^\s)>\]]+/g, (u) => ' '.repeat(u.length));
     for (const m of clean.matchAll(/`([^`]+)`/g)) spans.push({ s: m[1], i: m.index, end: m.index + m[0].length, code: true });
     const bare = clean.replace(/`[^`]*`/g, (u) => ' '.repeat(u.length));
-    for (const m of bare.matchAll(/(?<![\w.@+$\\/%~-])(?:%\w+%[\\/]|\$env:\w+[\\/]|[A-Za-z]:[\\/]|~[\\/]|\.{0,2}[\\/])?[\w.@+$-]+(?:[\\/][\w.@+$()-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?:-\d+)?)?/g)) spans.push({ s: m[0], i: m.index, end: m.index + m[0].length });
+    for (const m of bare.matchAll(/(?<![\w.@+$\\/%~-])(?:%\w+%[\\/]|\$env:\w+[\\/]|[A-Za-z]:[\\/]|~[\\/]|\.{0,2}[\\/])?[\w.@+$~-]+(?:[\\/][\w.@+$()~-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?:-\d+)?)?/g)) spans.push({ s: m[0], i: m.index, end: m.index + m[0].length });
     for (const sp of spans) {
       const m = /^(.*?\.([A-Za-z][A-Za-z0-9]{0,7}))(?::(\d+)(?:\s*[-–]\s*(\d+))?)?$/.exec(sp.s.trim().replace(/[.,;]$/, ''));
       if (!m || !isPathExt(`.${m[2].toLowerCase()}`) || /[*?<>|{}"]|\$\{/.test(m[1])) continue;
@@ -73,6 +74,7 @@ function locate(db, ref, cwd) {
 export async function checkText(text, { cwd = '', calls = null, names = true, hedges = true, status = false } = {}) {
   const problems = [];
   if (status && !/\b(?:DONE|PARTIAL|BLOCKED|UNKNOWN)\b/.test(text)) problems.push('The report has no status. Start it with DONE, PARTIAL (say what is missing), BLOCKED (say by what) or UNKNOWN (say what would settle it). BLOCKED is a good answer; a guess handed over as done is not.');
+  const cited = [];
   const db = await openIndex();
   try {
     const done = new Set();
@@ -90,9 +92,12 @@ export async function checkText(text, { cwd = '', calls = null, names = true, he
         continue;
       }
       if (!ref.line) continue;
+      const guard = checkPath(file);
+      if (guard?.deny || guard?.ask) continue; // a citation must not let a check read what the guard rules protect
       const src = read(file);
       if (src === null) continue;
       const lines = src.split(/\r?\n/);
+      cited.push(...lines.slice(ref.line - 1, ref.to || ref.line));
       if (ref.line > lines.length || ref.to > lines.length) { problems.push(`${ref.raw}:${ref.to || ref.line} does not exist: the file has ${lines.length} lines.`); continue; }
       const squash = (s) => s.replace(/\s+/g, '');
       if (/\w\W+\w/.test(ref.quote) && /[\s(=.<]/.test(ref.quote) && !/\b(?:should|change|replace|instead|becomes|now|fix)\b/i.test(ref.context) && !squash(src).includes(squash(ref.quote.replace(/\.{3}|…/g, '')))) problems.push(`${ref.raw}:${ref.line} does not contain \`${ref.quote}\`. Line ${ref.line} reads: ${lines[ref.line - 1].trim() || '(empty)'}`);
@@ -111,7 +116,8 @@ export async function checkText(text, { cwd = '', calls = null, names = true, he
       }
     }
     const found = wanted.size ? await known([...wanted.keys()]) : null;
-    if (found) for (const [id, ok] of found) if (!ok) problems.push(`\`${id}\` appears nowhere in the indexed code. Check the name, or say that it is new or a guess.`);
+    const holds = (id) => cited.some((l) => new RegExp(`(?<![\\w$])${id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w$])`).test(l));
+    if (found) for (const [id, ok] of found) if (!ok && !holds(id)) problems.push(`\`${id}\` appears nowhere in the indexed code. Check the name, or say that it is new or a guess.`);
   }
 
   if (calls) {
