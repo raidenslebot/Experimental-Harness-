@@ -23,7 +23,7 @@ const TASK = { main: 'MAIN-TASK', worker: 'ONE-TASK', second: 'TWO-TASK', manage
 const REVIEW = 'cover: 1 ask\ncore: run the scenario\nintent: they want it done\nask: run the scenario | "run the scenario"\nbias: none\nscore: 1 | a new request, nothing delivered yet\nshare: 95 | below 200\nnext: harness: go on';
 const bash = (command) => ({ tool: 'Bash', input: { command, description: 'x' } }), h = (q, text) => ({ tool: 'mcp__h__h', input: { q, ...(text ? { text } : {}) } }), say = (text) => ({ say: text });
 const said = (b) => b.messages.map((m) => flat(m.content)).join('\n'), review = (b) => h(`focus harness "the proof"\nreview ${[...said(b).matchAll(/h review (M-\w{4}), with/g)].at(-1)?.[1]}`, REVIEW);
-const start = (role, task = TASK[role]) => ({ tool: 'Agent', input: { subagent_type: role, description: `${role}: the proof`, prompt: `${task} Look at \`src/engine/parser.js\`.`, run_in_background: true } });
+const start = (role, task = TASK[role]) => ({ tool: 'Agent', input: { subagent_type: role, description: `${role}: the proof`, prompt: `${task} Look at \`src/engine/parser.js\`.\nChanges: nothing`, run_in_background: true } });
 
 export async function prove() {
   const last = [], p = project({ after: (f) => last.push(f) }, FILES, { git: true, name: 'h app ' }), log = p.at('between.jsonl'), checks = [], check = (name, ok, more = '') => checks.push({ name, ok: !!ok, more });

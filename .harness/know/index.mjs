@@ -137,6 +137,13 @@ function defaultExtract(text, ext) {
   return { symbols: [] };
 }
 
+// The declarations of one text, for whoever needs them before the index does, or for a copy that the index doesn't cover.
+export async function declarations(p, text) {
+  const ext = path.extname(p).toLowerCase(); if (!isText(ext)) return [];
+  for (const a of await adapters()) { const r = a.extract?.(p, ext, text, defaultExtract); if (r) return r.symbols || []; }
+  return defaultExtract(text, ext).symbols;
+}
+
 function writer(db, plugs) {
   const q = {
     delSym: db.prepare('SELECT id FROM symbols WHERE file=?'), delName: db.prepare('DELETE FROM names WHERE rowid=?'), delSyms: db.prepare('DELETE FROM symbols WHERE file=?'),

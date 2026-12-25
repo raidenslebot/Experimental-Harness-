@@ -56,6 +56,7 @@ export const commands = {
   voice: { use: 'voice  the lines | voice add <id> "<line>" --for human,worker | voice retire <id>', run: async (a) => (await part('voice')).voice(a._[0], a._[1], said(a, 2), a) },
   // Leading
   minds: { use: 'minds  slots, the bank and who is doing what, one line each. --all with those who are finished', flags: ['all'], run: async (a) => `${(await part('bank')).list()}\n${(await part('minds')).agents(a)}` },
+  ground: { use: 'ground  who may change what right now, and who has changed what in a copy | ground <file, file#Name, src/ui/**>  whether that is free', run: async (a) => { const g = await part('ground'), w = caller(), names = g.claimed(`Changes: ${said(a)}`); if (!names.length) return g.listing(w.session); const { places, unclear } = await g.places(names), { same, near } = g.met(places, { session: w.session, giver: w.id }); return [...unclear, ...(same.length ? ['Not free:', ...g.told(same)] : ['Free.']), ...(near.length ? ['In the same files, in other parts:', ...g.told(near)] : [])].join('\n'); } },
   summon: { use: 'summon "<Name>" --tier manager|worker|artist|dreamer --field "<what they are for>"  calls somebody into being; the character is the text', run: async (a) => (await part('bank')).summon(said(a), a, given()) },
   adopt: { use: 'adopt <id> "<Name>" --tier <tier> --field "<what they know>"  gives a name to a mind that has none; the character is the text', run: async (a) => { const b = await part('bank'), w = caller(); const out = b.summon(said(a, 1), a, given()); if (/^Who would/.test(out)) return out; b.born(said(a, 1), { id: a._[0], session: w.session, transcript: w.transcript }); b.keep(said(a, 1), w.transcript, a._[0]); return `${said(a, 1)} keeps everything ${a._[0]} learned.`; } },
   arm: { use: 'arm <Name>  wakes somebody from the bank with all they know. --light  character only, the rest through recall', flags: ['light'], run: async (a) => { tier1(); return (await part('bank')).arm(said(a), a, caller()); } },
@@ -154,6 +155,7 @@ async function background() {
   await step('sync', async () => { const s = await part('sync'); if (s.outOfStep()) await s.sync(); });
   await step('project', async () => { for (const a of await adapters()) if (a.background) await step(`adapter ${a.name}`, () => a.background()); });
   await step('panel', async () => (await import('../lead/panel.mjs')).refresh(true));
+  await step('ground', async () => (await part('ground')).tidy());
   // What was remembered about conversations whose record is gone is of no use to anyone.
   await step('cleaning', async () => { const { transcriptDirs, transcripts } = await part('meter'), times = transcriptDirs().flatMap((d) => [...transcripts(d)]).map((f) => fs.statSync(f).mtimeMs), oldest = times.reduce((m, t) => Math.min(m, t), Infinity); for (const dir of ['seen', 'followed'].map((d) => path.join(STATE, d))) if (times.length && fs.existsSync(dir)) for (const d of fs.readdirSync(dir)) if (fs.statSync(path.join(dir, d)).mtimeMs < oldest) fs.rmSync(path.join(dir, d), { recursive: true, force: true }); });
   return '';

@@ -7,15 +7,17 @@ import { undecided, value } from '../../core/values.mjs';
 import { openIndex, updateFiles } from '../../know/index.mjs';
 import { pathHint } from '../../know/search.mjs';
 import { trim } from '../../know/trim.mjs';
+import { step, told } from '../../lead/ground.mjs';
 import { count } from '../../lead/meter.mjs';
 import { write as journal, shown as journalShown } from '../../lead/journal.mjs';
+import { byId } from '../../lead/bank.mjs';
 import { noteAgent } from '../../lead/minds.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { checkCommand, checkPath, touch } from '../../prove/guard.mjs';
 import { resume } from '../../prove/ledger.mjs';
 import { lastSync } from '../../grow/sync.mjs';
 import { background } from '../background.mjs';
-import { ERRORS, once, quiet, times } from '../memo.mjs';
+import { ERRORS, once, post, quiet, times } from '../memo.mjs';
 
 // Other servers bring tools of their own that change files.
 const EDITS = /^(?:Edit|Write|NotebookEdit)$/, FOREIGN = /^mcp__.*(?:write|edit|create|update|append|replace|move|rename|copy|delete|remove)/i, PLACES = ['file_path', 'path', 'filename', 'filePath', 'destination', 'source', 'new_path', 'old_path'], READS = path.join(STATE, 'reads.jsonl');
@@ -53,6 +55,7 @@ export async function after(e) {
   if (EDITS.test(e.tool)) {
     const f = a.file_path || a.notebook_path;
     await changed([f]); seenFile(e, f, true);
+    if (!e.main) await quiet('ground', () => drift(e, f, res));
     // A typing error found in the same step costs nothing; found later it costs a run, a report and a round.
     const wrong = await quiet('syntax', () => brace(path.resolve(f)));
     if (wrong) { count('syntax'); e.notes.push(`${rel(f)} does not parse: ${wrong}`); }
@@ -68,6 +71,19 @@ export async function after(e) {
     if (Object.keys(next).length) return { output: { ...res, ...next } };
   }
   return null;
+}
+// Two copies of one declaration that drift apart cost least on the day they do. Whoever leads hears it once, and so does whoever
+// made the change; it stops nobody.
+async function drift(e, f, res) {
+  const me = byId(e.agent_id)?.name || e.agent_id, whole = { newStart: 1, newLines: (read(abs(f)) || '').split('\n').length };
+  for (const x of await step(e, f, res?.structuredPatch?.length ? res.structuredPatch : [whole], res?.originalFile)) {
+    const on = x.on.join(', '), other = told([x])[0];
+    if (!once(e.agent_id, `ground ${x.kind} ${x.who.id} ${on}`)) continue;
+    count(`ground-${x.kind}`);
+    if (x.kind === 'theirs') { e.notes.push(`This part was given to somebody else: ${other}. If your task needs it changed, say in your report what and why.`); continue; }
+    e.notes.push(`Somebody else is changing the same in another copy: ${other}. Name it in your report, so that the second of you takes in the first one's change and tests again.`);
+    if (once(e.session_id, `ground both ${[e.agent_id, x.who.id].sort()} ${on}`)) post(`${me} and ${x.who.name || x.who.id} are both changing ${on}, each in a copy. Decide whose change comes first: the other one takes it in and tests again before it is merged.`);
+  }
 }
 export async function failed(e) {
   const error = String(e.error || '');

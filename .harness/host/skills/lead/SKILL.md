@@ -16,6 +16,8 @@ description: How tier 1 runs many minds at once - names, slots, bank, splitting,
 
 **Splitting.** Several tasks on the same ground: one worker learns the ground and splits itself. Never split from the main conversation or from a manager; their seats are expensive.
 
+**Side by side.** Cut by declarations, not by files: two in one file, each in its own part, hardly ever collide; two in the same declaration do. `h ground` shows who may change what and who has changed what; `h ground <file#Name, src/ui/**>` says whether that is free before you write the brief. Work that changes the same behaviour goes to one mind, or one after the other. Messages between two don't make up for a bad cut.
+
 **Slots** are how much runs at once: `h values set` with `slots.manager = <n> | <why>`. The baseline is seven leads with three workers each and a shared rest. More when the pace has room, fewer when it runs hot. Fewer slots never end anybody: whoever works finishes and rests primed.
 
 **Circle.** Managers first, then their workers: `h minds`. Silence, repeated errors and drift get a message now. Run `node .harness/h.mjs watch` with the Monitor tool, and it calls you when something is wrong instead of you asking.

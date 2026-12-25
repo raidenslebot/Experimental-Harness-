@@ -47,13 +47,13 @@ test('two minds started at the same moment each learn their own name, lead and t
   const p = project(t, { 'a.txt': 'x\n' }), CHARACTER = ['who', 'drive', 'sees', 'decides', 'refuses', 'craft', 'speaks', 'stuck'].map((k) => `${k}: what ${k} says here`).join('\n');
   const ask = (use, description, prompt, by = {}) => p.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: use, tool_input: { subagent_type: 'manager', description, prompt }, ...by });
   for (const n of ['Vulcan', 'Portunus']) p.ask(`summon "${n}" --tier manager --field "field of ${n}"`, CHARACTER);
-  ask('u1', 'Vulcan: the path', 'One.'); ask('u2', 'Portunus: the doors', 'Two.');
+  ask('u1', 'Vulcan: the path', 'One.\nChanges: nothing'); ask('u2', 'Portunus: the doors', 'Two.\nChanges: nothing');
   const told = ['m2', 'm1'].map((id) => context(p.pipe('SubagentStart', { agent_id: id, agent_type: 'manager' })));
   for (const x of told) { assert.doesNotMatch(x, /Vulcan|Portunus/); assert.match(x, /comes with your first step/); }
   p.meta('m1', { agentType: 'manager', toolUseId: 'u1', description: 'Vulcan: the path' }); p.meta('m2', { agentType: 'manager', toolUseId: 'u2', description: 'Portunus: the doors' });
   const step = (id, role = 'manager') => context(p.pipe('PreToolUse', { agent_id: id, agent_type: role, tool_name: 'Read', tool_use_id: `r${id}`, tool_input: { file_path: p.at('a.txt') } }));
   assert.match(step('m2'), /You are reached as "Portunus"/); assert.match(step('m1'), /You are reached as "Vulcan"/); assert.doesNotMatch(step('m1'), /You are reached as/, 'said once');
-  for (const [id, by] of [['w1', 'm1'], ['w2', 'm2']]) p.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: `u${id}`, tool_input: { subagent_type: 'worker', description: 'help', prompt: 'Do it.' }, agent_id: by, agent_type: 'manager' });
+  for (const [id, by] of [['w1', 'm1'], ['w2', 'm2']]) p.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: `u${id}`, tool_input: { subagent_type: 'worker', description: 'help', prompt: 'Do it.\nChanges: nothing' }, agent_id: by, agent_type: 'manager' });
   for (const id of ['w1', 'w2']) p.pipe('SubagentStart', { agent_id: id, agent_type: 'worker' });
   for (const [id, by] of [['w1', 'm1'], ['w2', 'm2']]) p.meta(id, { agentType: 'worker', toolUseId: `u${id}`, description: 'help', parentAgentId: by });
   assert.match(step('w2', 'worker'), /Your lead is Portunus/); assert.match(step('w1', 'worker'), /Your lead is Vulcan/);
