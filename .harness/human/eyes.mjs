@@ -7,6 +7,7 @@ import { appendLine, LEDGER, now, readJson, readLines, rel, ROOT, sha, STATE } f
 import { PROJECT_FILE } from '../core/config.mjs';
 
 export const DIR = path.join(LEDGER, 'eyes'), SHOWN = path.join(STATE, 'eyes');
+const PLACED = path.join(DIR, 'placed');
 const RETURNED = path.join(DIR, 'returned.jsonl'), MARKS = path.join(DIR, 'marks.jsonl'), VERDICTS = path.join(DIR, 'verdicts.jsonl'), ASKS = path.join(DIR, 'asks');
 const PICTURE = /\.(png|jpe?g|gif|webp|svg|html?)$/i;
 export const isPicture = (f) => PICTURE.test(String(f));
@@ -18,6 +19,17 @@ export const passing = () => { const v = readLines(VERDICTS), noKeys = new Set(v
 export const markShas = () => new Set(marks().map((m) => m.sha));
 export const fileSha = (f) => sha(fs.readFileSync(f));
 const at = (f) => path.resolve(ROOT, String(f));
+// A made-up or sample picture is known by its name, by a name the project declares, or by a record beside it that says so. It never counts.
+const SAMPLE = /(^|[\\/_.\-])(sample|samples|example|mock|fake|dummy|placeholder|demo)([\\/_.\-]|$)/i;
+export const isSample = (f) => {
+  const p = at(f), named = settings().sample ? new RegExp(settings().sample, 'i') : null;
+  return SAMPLE.test(String(f)) || !!(named && named.test(String(f))) || !!readJson(`${p}.record.json`, null)?.sample;
+};
+// When the project declares records folders, a picture counts only from inside one of them. Nothing declared means silence.
+export const outsideRecords = (f) => {
+  const dirs = settings().records || [];
+  return dirs.length > 0 && !dirs.some((d) => { const r = path.relative(path.resolve(ROOT, String(d)), at(f)); return r !== '' && !r.startsWith('..') && !path.isAbsolute(r); });
+};
 const sameSet = (a, b) => a.length === b.length && a.every((x) => b.includes(x));
 
 // The human marks a picture: tier 1 only, append only.
@@ -26,12 +38,17 @@ export function mark(file, score, note = '') {
   if (!Number.isInteger(s) || s < 0 || s > 10) return 'The score is a whole number from 0 to 10.';
   const f = path.resolve(ROOT, file);
   if (!fs.existsSync(f)) return `${file} is not there.`;
+  if (isSample(file)) return `${file} is made up or a sample, so it does not count as a mark.`;
   const h = fileSha(f);
   fs.mkdirSync(DIR, { recursive: true });
   fs.copyFileSync(f, path.join(DIR, `${h}${path.extname(f)}`));
   appendLine(MARKS, { sha: h, file: rel(f), score: s, note, at: now() });
   return `Marked ${rel(f)} ${s} (${h}).`;
 }
+
+// The last placed version: the pictures of the latest passing verdict, kept by their bytes. A new one must not be ranked below it.
+const placedStates = () => readLines(VERDICTS).filter((x) => x.pass).pop()?.states || {};
+const placedFile = (h) => { const f = fs.existsSync(PLACED) && fs.readdirSync(PLACED).find((x) => x.startsWith(`${h}.`)); return f ? path.join(PLACED, f) : null; };
 
 // A new version for every state. Returns the judge's brief, or the reason it is refused.
 export function ask(news, of) {
@@ -42,6 +59,11 @@ export function ask(news, of) {
   if (missing.length) return { refuse: `Every state must be there: missing ${missing.join(', ')}. Ask again with --new for each.` };
   if (extra.length) return { refuse: `Not a state of this project: ${extra.join(', ')}.` };
   for (const s of states) if (!fs.existsSync(at(news[s])) || !isPicture(news[s])) return { refuse: `${news[s]} is not a picture of ${s}.` };
+  for (const s of states) {
+    const f = news[s];
+    if (isSample(f)) return { refuse: `${f} is made up or a sample, so it does not count for ${s}. Ask with a picture taken from a real record.` };
+    if (outsideRecords(f)) return { refuse: `${f} is not from a real record of ${s}: it lies outside the records folders of this project.` };
+  }
   for (const f of of) if (!fs.existsSync(at(f))) return { refuse: `${f} is not there.` };
   const newest = Math.max(0, ...of.map((f) => fs.statSync(at(f)).mtimeMs));
   const stale = states.find((s) => fs.statSync(at(news[s])).mtimeMs < newest);
@@ -56,7 +78,8 @@ export function ask(news, of) {
   const copy = (src, role, extra = {}) => { const h = fileSha(src), f = `${name()}${path.extname(src).toLowerCase()}`; fs.copyFileSync(src, path.join(folder, f)); return { name: f, sha: h, role, ...extra }; };
   const lines = [], shownFiles = {};
   for (const s of states) {
-    const files = [copy(at(news[s]), 'new'), ...marks().map((m) => copy(path.join(DIR, `${m.sha}${path.extname(m.file)}`), 'mark', { score: m.score }))];
+    const last = placedFile(placedStates()[s]?.new);
+    const files = [copy(at(news[s]), 'new'), ...marks().map((m) => copy(path.join(DIR, `${m.sha}${path.extname(m.file)}`), 'mark', { score: m.score })), ...(last ? [copy(last, 'placed')] : [])];
     shownFiles[s] = files.map(({ name: n, sha: h, role, score }) => ({ name: n, sha: h, role, score }));
     lines.push(`${s}: ${files.map((x) => x.name).join(', ')}`);
   }
@@ -94,9 +117,15 @@ export function judge(report, first) {
     const best = Math.min(...marked.map((x) => pos(s, x.name))), fresh = files.find((x) => x.role === 'new');
     const above = pos(s, fresh.name) < best;
     info[s] = { above, new: fresh.sha, best: marked.length ? marked.find((x) => pos(s, x.name) === best)?.sha : null };
-    if (!above) pass = false;
+    const placed = files.find((x) => x.role === 'placed');
+    if (!above || (placed && pos(s, fresh.name) > pos(s, placed.name))) pass = false;
   }
   if (void_) return { void: 'The marks stand in another order than their scores.' };
+  if (pass) {
+    const dir = path.resolve(ROOT, /^Folder: (.+)$/m.exec(a.brief)[1]);
+    fs.mkdirSync(PLACED, { recursive: true });
+    for (const s of states) { const f = a.states[s].find((x) => x.role === 'new'), dst = path.join(PLACED, `${f.sha}${path.extname(f.name)}`); if (!fs.existsSync(dst)) fs.copyFileSync(path.join(dir, f.name), dst); }
+  }
   const shas = [...a.of, ...a.news];
   const rec = { id: a.id, key: a.key, of: a.of, news: a.news, shas, pass, states: info, at: now() };
   appendLine(VERDICTS, rec);
