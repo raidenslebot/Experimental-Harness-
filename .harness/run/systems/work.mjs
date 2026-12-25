@@ -17,6 +17,8 @@ import { lastSync } from '../../grow/sync.mjs';
 import { background } from '../background.mjs';
 import { ERRORS, once, quiet, times } from '../memo.mjs';
 
+// The human's own switch, and the way around the guards of the gate.
+const HUMANS = /h\.mjs["']?\s+(?:switch\b|improve\s+check\b.*\s--outside\b)/;
 const EDITS = /^(?:Edit|Write|NotebookEdit)$/, READS = path.join(STATE, 'reads.jsonl');
 export async function start(e) {
   appendLine(path.join(STATE, 'transcripts.jsonl'), { dir: path.dirname(e.transcript_path || ''), session: e.session_id, at: new Date().toISOString(), source: e.source });
@@ -31,6 +33,7 @@ export async function start(e) {
 // Files outside the project belong to somebody else until the human names them; the guard's own rules come from the project.
 export async function before(e) {
   let r = null;
+  if (e.shell && e.own && HUMANS.test(e.args.command || '')) return { deny: 'That one belongs to the human and nobody runs it for them. Tell them what it would do and why.' };
   if (e.shell && !e.own) r = checkCommand(e.args.command || '', e.role);
   else if (EDITS.test(e.tool)) {
     const f = e.args.file_path || e.args.notebook_path || '';
