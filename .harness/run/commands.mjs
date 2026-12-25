@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { caller, within } from '../core/call.mjs';
 import { count } from '../lead/meter.mjs';
-import { abs, cost, HOME, now, parseArgs, plural, Problem, read, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
+import { abs, cost, HOME, now, parseArgs, plural, Problem, read, readJson, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { logError } from './memo.mjs';
 import { part } from './parts.mjs';
@@ -60,7 +60,7 @@ export const commands = {
   merge: { use: 'merge <Name> <into Name>  two become one; what both knew stays findable. The text may say what is carried over', run: async (a) => { tier1(); return (await part('bank')).merge(a._[0], a._[1], given()); } },
   delete: { use: 'delete <Name> "<why>"  takes the least valuable out of a full bank', run: async (a) => { tier1(); return (await part('bank')).remove(a._[0], said(a, 1)); } },
   recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them', run: async (a) => (await part('bank')).recall(a._[0], said(a, 1), a) },
-  rest: { use: 'rest <Name or id> "<why>"  they finish the step they are in, report and stay primed. Nobody is ever ended', run: async (a) => (await part('bank')).rest(a._[0], said(a, 1), JSON.parse(read(path.join(STATE, 'done.json')) || '{}').ok) },
+  rest: { use: 'rest <Name or id> "<why>"  they finish the step they are in, report and stay primed. Nobody is ever ended', run: async (a) => (await part('bank')).rest(a._[0], said(a, 1), readJson(path.join(STATE, 'done.json'), {}).ok) },
   heat: { use: 'heat  who is still warm, how full they are, and what cold starts have cost', run: async () => (await part('heat')).heat(caller()) },
   watch: { use: 'watch  speaks only when somebody is stuck or the pace leaves the plan; run it with the Monitor tool: node .harness/h.mjs watch', shell: true, run: async () => { await (await part('usage')).checkClock(); return (await part('minds')).watch((t) => fs.writeSync(1, `${t}\n`)); } },
   // Steering

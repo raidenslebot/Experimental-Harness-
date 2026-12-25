@@ -10,10 +10,11 @@ import { decide, resume, setNow, start as openProblem } from '../prove/ledger.mj
 import { add as addLesson } from '../prove/lessons.mjs';
 import { noteAgent } from '../lead/minds.mjs';
 import { fromTranscript } from '../run/systems/human.mjs';
-import { record } from './record.mjs';
+import { hear } from './record.mjs';
 
 const mark = (s) => path.join(STATE, 'conversations', `${s}.json`);
-export const known = (s) => readJson(mark(s), null);
+// A damaged mark still says that this conversation was met: taking it over a second time would bring all the orders again.
+export const known = (s) => readJson(mark(s), null, () => ({ at: now(), how: 'began here' }));
 const steps = (file) => { const f = follow(file); return f.steps.size; };
 // Called at every start and with every message. A conversation that began under the harness is only noted.
 export function meet({ session, transcript }, started) {
@@ -27,7 +28,7 @@ function takeOver({ session, transcript, before }) {
   const to = path.join(STATE, 'conversations', `${session}.jsonl`);
   fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(transcript, to);
   // Everything the human ever said here, in order. These wait for a review without holding up the work.
-  const said = fromTranscript(fs.readFileSync(transcript, 'utf8')), fresh = said.map((m) => record(m.text, { session, at: m.at, source: 'import', old: true })).filter((r) => !r.known);
+  const said = fromTranscript(fs.readFileSync(transcript, 'utf8'), session), fresh = hear(said, { session, source: 'import' });
   // Whoever is at work stays at work, protected like everybody else.
   const dir = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents'), minds = [];
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter((x) => x.endsWith('.meta.json')) : []) {

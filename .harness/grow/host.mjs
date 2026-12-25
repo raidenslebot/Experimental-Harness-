@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config, human } from '../core/config.mjs';
-import { APP, CODE, isInside, read, readJson, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
+import { APP, CODE, isInside, read, readJson, readSure, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { lines } from '../human/voice.mjs';
 import { anyOpen, arrive } from '../run/open.mjs';
@@ -78,7 +78,7 @@ export function wanted() {
 }
 export function generate({ onlyIfChanged } = {}) {
   if (!fs.existsSync(DONE)) arrive();
-  const want = wanted(), ours = settings(), last = readJson(DONE, { files: {}, settings: {} }), mark = sha(JSON.stringify([...want]) + JSON.stringify(ours));
+  const want = wanted(), ours = settings(), last = readSure(DONE, { files: {}, settings: {} }), mark = sha(JSON.stringify([...want]) + JSON.stringify(ours));
   if (onlyIfChanged && last.mark === mark && fs.existsSync(SETTINGS)) return '';
   const changed = [], left = [], kept = [];
   for (const [f, text] of want) {
@@ -100,4 +100,4 @@ export function generate({ onlyIfChanged } = {}) {
     left.length ? `Left alone, because the project has its own: ${left.join(', ')}. Rename one of the two, or the harness lacks that part.` : '',
     kept.length ? `Changed by hand and written again: ${kept.join(', ')}. The change is kept in ${path.relative(ROOT, path.join(STATE, 'changed')).replaceAll('\\', '/')}; it belongs into .harness/host/.` : ''].filter(Boolean).join(' ');
 }
-export const leftAlone = () => readJson(DONE, {}).left || [];
+export const leftAlone = () => readSure(DONE, {}).left || [];
