@@ -33,9 +33,13 @@ const RULES = {
     ['method', new RegExp(`^(?:(?:public|private|protected|static|async|get|set|override|abstract|readonly|\\*)\\s+)*(?<name>#?${ID})${GEN}\\s*\\(`), false, 'type'],
   ],
   go: [
-    ['method', new RegExp(`^func\\s*\\([^)]*\\)\\s*(?<name>${ID})`)],
+    ['method', new RegExp(`^func\\s*\\(\\s*(?:\\w+[\\s*]+)?\\**\\s*(?<owner>\\w+)\\s*(?:\\[[^\\]]*\\])?\\s*\\)\\s*(?<name>${ID})`)],
     ['function', new RegExp(`^func\\s+(?<name>${ID})`)],
-    ['type', new RegExp(`^type\\s+(?<name>${ID})`)],
+    ['type', new RegExp(`^type\\s+(?<name>${ID})`), true],
+    ['const', new RegExp(`^const\\s+(?<name>${ID})`)],
+    ['variable', new RegExp(`^var\\s+(?<name>${ID})`)],
+    ['method', new RegExp(`^(?<name>${ID})\\s*\\(`), false, 'type'],
+    ['field', new RegExp(`^(?<name>${ID})(?:\\s*,\\s*${ID})*\\s+[^\\s=]`), true, 'type'],
   ],
   rust: [
     ['function', new RegExp(`(?:^|\\s)fn\\s+(?<name>${ID})`)],
@@ -285,7 +289,7 @@ export function extractBraces(text, ext) {
   function classify(end, terminator) {
     const { open, owner: sym } = scope();
     if (!open) return null;
-    const { attrs, sig } = splitAttributes(header(end));
+    const { attrs, sig: bare } = splitAttributes(header(end)), sig = bare && scope().group ? `${scope().group} ${bare}` : bare;
     if (!sig || sig[0] === '=' || sig[0] === ')' || sig.length > 4000) return null;
     const inType = sym && !['namespace', 'mod', 'module'].includes(sym.kind);
     const eq = assignAt(sig);
@@ -302,8 +306,8 @@ export function extractBraces(text, ext) {
       if (where === 'type' && !inType) continue;
       if (lang === 'cs' && !inType && ['method', 'property', 'field', 'event'].includes(kindRule)) continue;
       if (lang === 'java' && !inType && ['method', 'field'].includes(kindRule)) continue;
-      if (terminator === '{' && kindRule === 'field') continue;
-      if (terminator === '{' && ['property', 'const'].includes(kindRule) && eq >= 0 && !arrow) continue;
+      if (terminator === '{' && kindRule === 'field' && lang !== 'go') continue;
+      if (terminator === '{' && ['property', 'const', 'variable'].includes(kindRule) && eq >= 0 && !arrow) continue;
       if (terminator === ';' && kindRule === 'property' && lang === 'cs' && !arrow) continue;
       const probe = kindRule === 'field' ? noGenerics(left) : ['method', 'property', 'event'].includes(kindRule) ? left : sig;
       if (kindRule === 'field' && arrow) continue;
@@ -311,11 +315,12 @@ export function extractBraces(text, ext) {
       if (!m) continue;
       const name = m.groups.name.replace(/\s+/g, ' ').replace(/^`|`$/g, '').trim();
       if (BY_SHAPE.has(lang) && ((NOT_A_NAME.has(name) && !(lang === 'js' && inType)) || (lang === 'cs' && CS_WORDS.has(name)))) return null;
+      if (name === '_') return null;
       const kind = kindRule === '$1' ? m.groups.kind.split(' ')[0].replace('@', '') : kindRule;
       const cleaned = kind === 'field' || kind === 'const' ? sig : left;
-      const s = { kind, name, parent: sym ? (sym.parent && sym.kind !== 'impl' ? `${sym.parent}.${sym.name}` : sym.name) : '', line: headLine, end: line, sig: cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned };
+      const s = { kind, name, parent: m.groups.owner || (sym ? (sym.parent && sym.kind !== 'impl' ? `${sym.parent}.${sym.name}` : sym.name) : ''), line: headLine, end: line, sig: cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned };
       if (attrs.length) s.attrs = attrs;
-      return { s, opens: !!opens };
+      return { s, opens: !!opens && (lang !== 'go' || /\b(?:struct|interface)$/.test(sig)) };
     }
     return null;
   }
@@ -375,7 +380,13 @@ export function extractBraces(text, ext) {
       for (let z = text.indexOf('\n', i); z >= 0 && z <= k && z < n; z = text.indexOf('\n', z + 1)) line += 1;
       last = line; i = k; continue;
     }
-    if (c === 40) { paren += 1; continue; }
+    if (c === 40) {
+      // const ( ... ) of Go: every line in it is a declaration of its own.
+      const group = lang === 'go' && paren === 0 && scope().open && /^(?:const|var|type)$/.exec(header(i))?.[0];
+      if (group) { stack.push({ sym: null, owner: scope().owner, open: true, group, paren }); reset(i + 1); } else paren += 1;
+      continue;
+    }
+    if (c === 41 && paren === 0 && stack.at(-1)?.group) { finish(i); stack.pop(); reset(i + 1); continue; }
     if (c === 41) { paren = Math.max(0, paren - 1); continue; }
     if (c === 123) {
       // Inside parentheses or after "=", the braces are part of the statement (a default value, an initializer),

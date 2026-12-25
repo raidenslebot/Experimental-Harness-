@@ -51,3 +51,7 @@ test('C++: templates, specialisations, operators, default values and members out
     'namespace plant 3-25', 'class plant.tank 4-16', 'type plant.tank.value_type 7-7', 'function plant.tank.tank 8-9', 'function plant.tank.fill 10-10', 'function plant.tank.operator== 11-11', 'function plant.tank.operator bool 12-12', 'field plant.tank.parts_ 14-14', 'field plant.tank.n_ 15-15', 'struct plant.formatter 17-20', 'function plant.formatter.parse 19-19', 'function plant.tank.drain 21-22', 'enum plant.level 24-24');
   assert.equal(got.length, 13, got.join('\n'));
 });
+test('Go: a method belongs to its receiver, and constants, variables, fields and groups count', () => {
+  has('.go', 'package plant\n\nconst Limit = 3\n\nconst (\n\tLow = iota // one\n\tHigh\n)\n\nvar (\n\t_ Pump = (*Tank)(nil)\n\tErrDry = errors.New("dry")\n\ttable = map[string]int{\n\t\t"a": 1,\n\t}\n)\n\ntype (\n\tID struct{}\n\tPump interface {\n\t\tStart(ctx Context) error\n\t}\n)\n\ntype Tank[T any] struct {\n\tsync.Mutex\n\tName, Label string `json:"name"`\n\tparts map[string]struct{}\n}\n\nfunc (t *Tank[T]) Start(ctx Context) error {\n\treturn nil\n}\n\nfunc (Tank) stop() {}\n',
+    'const Limit 3-3', 'const Low 6-6', 'const High 7-7', 'variable ErrDry 12-12', 'variable table 13-15', 'type ID 19-19', 'type Pump 20-22', 'method Pump.Start 21-21', 'type Tank 25-29', 'field Tank.Name 27-27', 'field Tank.parts 28-28', 'method Tank.Start 31-33', 'method Tank.stop 35-35').forEach((x) => assert.doesNotMatch(x, / _ /));
+});
