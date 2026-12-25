@@ -64,11 +64,8 @@ const RULES = {
     ['property', new RegExp(`${LOW}(?:var|let)\\s+(?<name>${QUOTED})`)],
     ['type', new RegExp(`${LOW}(?:typealias|associatedtype)\\s+(?<name>${ID})`)],
   ],
-  c: [
-    ['namespace', /^(?:inline\s+)?namespace\s+(?<name>[\w:]+)$/, true],
-    ['$1', new RegExp(`(?:^|\\s)(?<kind>class|struct|union|enum(?:\\s+class)?)\\s+(?:\\w+\\s+)?(?<name>${ID})\\s*(?:final\\s*)?(?::[^:].*)?$`), true],
-    ['function', new RegExp(`(?:^|[\\s*&])(?<name>(?:${ID}::)*~?${ID})\\s*\\([^=]*$`)],
-  ],
+  // Everything else in C and C++ is in declaresC.
+  c: [['namespace', /(?:^|\s)namespace\s+(?<name>[\w:]+)$/, true]],
   php: [
     ['namespace', /^(?:<\?php\s+)?namespace\s+(?<name>[\w\\]+)$/, true],
     ['$1', new RegExp(`(?:^|\\s)(?<kind>class|interface|trait|enum)\\s+(?<name>${ID})`), true],
@@ -93,6 +90,8 @@ const LINE_ENDS = {
     return !!word && (inType ? !/[=,+\-*/&|?:(<.]$/.test(head) : /^(?:export|import|const|let|var|function|class|interface|type|enum|async|abstract|declare|namespace|@\w+)$/.test(word) && !/(?:export|default|async|abstract|declare)$/.test(head));
   },
   go: (head) => /(?:[\p{L}\p{N}_)\]}"'`]|\+\+|--)$/u.test(head),
+  // A macro on a line of its own belongs to nothing below it.
+  c: (head, next) => /^_*[A-Z][A-Z0-9_]{2,}$/.test(head) ? !/^\s*[({]/.test(next) : /^_*[A-Z][A-Z0-9_]*\s*\(.*\)$/.test(head) && /^[ \t\r]*\n/.test(next),
   kt: soft, scala: soft, swift: soft,
 };
 
@@ -161,6 +160,67 @@ const rawEnd = (lang, text, i) => {
 const TRIPLE = new Set(['cs', 'java', 'kt', 'scala', 'swift']), MANY_LINES = new Set(['rust', 'php']);
 const noGenerics = (s) => { let t = s, u; do { u = t; t = t.replace(/<[^<>]*>/g, ''); } while (t !== u); return t; };
 
+// C and C++ announce nothing: what a statement declares follows from its shape. Gives { kind, name, owner, opens }, name being
+// empty for a type that gets it later or never, { inline } for a brace that only holds a value, or nothing.
+const PARENS = '\\((?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*\\)', C_NOISE = new RegExp(`(?:__attribute__|__declspec|\\balignas)\\s*${PARENS}|\\[\\[.*?\\]\\]|\\bextern\\s*"C(?:\\+\\+)?"`, 'g');
+const C_TYPE = /^(?:(?:typedef|static|const|extern|friend|export|inline|constexpr|volatile|[A-Z][A-Z0-9_]*)\s+)*(class|struct|union|enum(?:\s+(?:class|struct))?)\b(.*)$/;
+const C_OPERATOR = /(?:^|[\s*&])((?:\w+(?:<[^()]*>)?::)*)(operator\s*(?:\(\s*\)|\[\s*\]|""\s*\w+|[^\s\w(]+|[\w:]+[^()]*?))\s*\(/;
+// What may follow the parameters. Anything else means that the parentheses belonged to a macro in front of the function.
+const C_TAIL = new RegExp(`^(?:(?:const|volatile|override|final|mutable|&&?|(?:noexcept|throw|requires)\\b\\s*(?:${PARENS})?|_*[A-Z][A-Z0-9_]*\\b\\s*(?:${PARENS})?)\\s*)*(?:$|->|:(?!:)|=|try$|requires\\b)`);
+const C_WORDS = /^(?:if|for|while|switch|return|sizeof|decltype|noexcept|requires|explicit|defined|catch|typeof|__typeof__|else|do|static_assert|_Static_assert|new|delete)$/;
+function pastAngles(s, i) {
+  for (let deep = 0, paren = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if ('([{'.includes(c)) paren += 1; else if (')]}'.includes(c)) paren -= 1; else if (paren) continue;
+    else if (c === '<') deep += 1; else if (c === '>' && s[i - 1] !== '-') { deep -= 1; if (!deep) return i + 1; }
+  }
+  return -1;
+}
+// Without what stands in <...>, also when that compares something: <(a > b)>
+const flat = (s) => { for (let i = s.indexOf('<'); i >= 0; i = s.indexOf('<', i)) { const e = pastAngles(s, i); if (e < 0) i += 1; else s = `${s.slice(0, i)}${s.slice(e)}`; } return s; };
+const owned = (name) => { const parts = name.split('::').map((x) => x.trim()).filter(Boolean); return { name: parts.pop() || '', owner: parts.join('.') }; };
+export function declaresC(head, end, inType) {
+  let s = head.replace(C_NOISE, ' ');
+  for (let m; (m = /(?:^|\s)template\s*</.exec(s));) { const e = pastAngles(s, s.indexOf('<', m.index)); if (e < 0) return null; s = `${s.slice(0, m.index)} ${s.slice(e)}`; }
+  s = s.replace(/\s+/g, ' ').trim();
+  if (end === ';' && /^(?:typedef|using)\b/.test(s)) {
+    const name = (/^using (\w+) =/.exec(s) || (s[0] === 't' && (/\(\s*(?:\w+\s+)?\*+\s*(?:\w+\s+)?(\w+)\s*\)/.exec(s) || /(\w+)\s*(?:\[[^\]]*\]\s*)*$/.exec(s) || new RegExp(`(\\w+)\\s*${PARENS}$`).exec(s))))?.[1];
+    return name ? { kind: 'type', name } : null;
+  }
+  const eq = assignAt(s), m = end === '{' && eq < 0 && C_TYPE.exec(s);
+  if (m) {
+    const plain = flat(m[2]).replace(new RegExp(`\\b_*[A-Z][A-Z0-9_]*\\s*${PARENS}`, 'g'), ' '), h = plain.split(/(?<!:):(?!:)/)[0].replace(/\bfinal\b/, '').trim();
+    if (/^[\w\s:]*$/.test(h)) return { kind: m[1].split(' ')[0], ...owned(h.split(' ').pop()), opens: true };
+  }
+  if (end === ';') {
+    // A method that a class only promises has no body anywhere else.
+    if (inType && /\)\s*(?:const\s*)?(?:noexcept\s*)?=\s*0$/.test(s)) return declaresC(s.replace(/=\s*0$/, ''), '{', inType);
+    const left = (eq >= 0 ? s.slice(0, eq) : s).trim();
+    if (/^(?:extern|friend|using|return|goto|break|continue|case|namespace|static_assert|_Static_assert|public|private|protected)\b/.test(left) || /^(?:class|struct|union|enum(?: class| struct)?) \w+$/.test(left)) return null;
+    const call = /\(\s*\*+\s*(?:const\s+)?(\w+)(?:\[[^\]]*\])?\s*\)\s*\(/.exec(left), plain = flat(left).split(',')[0].replace(/:\s*\w+\s*$/, '');
+    const name = call?.[1] || /^[\w:]+(?:[\s*&]+[\w:]+)*?[\s*&]+(\w+)\s*(?:\[[^\]]*\]\s*)*$/.exec(plain)?.[1];
+    return name && !C_WORDS.test(name) && !/^\d/.test(name) ? { kind: inType ? 'field' : 'variable', name } : null;
+  }
+  const op = C_OPERATOR.exec(s);
+  if (op) return { kind: 'function', name: op[2].replace(/\s+/g, ' ').replace(/operator (?=\W)/, 'operator').trim(), owner: owned(`${op[1]}x`).owner };
+  for (let i = 0, angle = 0, paren = 0, from = -1; i < s.length; i += 1) {
+    const c = s[i];
+    if (!paren && c === '<') angle += 1; else if (!paren && angle && c === '>' && s[i - 1] !== '-') angle -= 1;
+    if (angle) continue;
+    if (c === '(') { if (!paren) from = i; paren += 1; continue; }
+    if (c !== ')' || (paren -= 1)) continue;
+    if (eq >= 0 && eq < from) return null;
+    const before = flat(s.slice(0, from)).trim(), id = /(?:^|[\s*&])((?:\w+::)*~?\w+)$/.exec(before)?.[1], rest = s.slice(i + 1).trim(), macro = /^_*[A-Z][A-Z0-9_]*$/;
+    if (!id || C_WORDS.test(id) || !C_TAIL.test(rest) || (before === id && macro.test(id) && /^_*[A-Z][A-Z0-9_]*\s*\(/.test(rest))) continue;
+    // A name followed by a brace among the values a constructor starts with.
+    if (rest[0] === ':' && /[\w>]$/.test(rest)) return { inline: true };
+    // A macro that makes a function, as test frameworks have it: its first word or words are the name.
+    if (before === id || before === `static ${id}`) { const a = macro.test(id) && /^\(\s*(\w+)\s*(?:,\s*(\w+)\s*)?(,.*|\w.*)?\)$/.exec(s.slice(from, i + 1)); if (a) return a[2] && !a[3] ? { kind: 'function', name: a[2], owner: a[1] } : { kind: 'function', name: a[1] }; }
+    return { kind: 'function', ...owned(id) };
+  }
+  return null;
+}
+
 export function extractBraces(text, ext) {
   const lang = BRACE_LANGS[ext];
   const rules = RULES[lang];
@@ -171,7 +231,7 @@ export function extractBraces(text, ext) {
   let headStart = 0;
   let headLine = 0;
   let cuts = []; // comment ranges inside the current header
-  let paren = 0, guard = '';
+  let paren = 0, guard = '', tail = null; // tail: a type of C whose body has just ended
   const branches = []; // the open #if: the state at its start and at the end of its first branch
   const n = text.length;
 
@@ -209,6 +269,13 @@ export function extractBraces(text, ext) {
     guard = word === 'ifndef' ? rest.trim() : '';
     return e;
   }
+  // struct { ... } name; What stands behind the body names the type, or a variable or field of it.
+  function behind(rest) {
+    const s = tail, names = rest.replace(C_NOISE, ' ').split(',').map((x) => /(\w+)\s*(?:\[[^\]]*\]\s*)*$/.exec(x)?.[1]).filter(Boolean), type = /(?:^|\s)typedef\b/.test(s.sig); tail = null;
+    s.name ||= names[0] || '';
+    for (const name of names.filter((x) => x !== s.name)) out.push({ kind: type ? 'type' : scope().owner ? 'field' : 'variable', name, parent: s.parent, within: s.within, line: s.line, end: line, sig: `${s.sig} ${name}` });
+    s.end = line;
+  }
   // A statement that ends without a sign of its own.
   function finish(i) {
     const hit = classify(i, ';');
@@ -224,6 +291,12 @@ export function extractBraces(text, ext) {
     const eq = assignAt(sig);
     const arrow = eq >= 0 && sig[eq + 1] === '>';
     const left = eq >= 0 ? sig.slice(0, eq).trim() : sig;
+    if (lang === 'c' && !/(?:^|\s)namespace\b/.test(sig)) {
+      const d = sym?.kind === 'enum' ? null : declaresC(sig, terminator, inType);
+      if (!d || d.inline) return d;
+      const { kind, name, owner, opens } = d;
+      return { s: { kind, name, parent: owner || '', within: sym, line: headLine, end: line, sig: sig.length > 220 ? `${sig.slice(0, 217)}...` : sig }, opens: !!opens };
+    }
     if (sym?.kind === 'enum' && lang !== 'java' && lang !== 'rust' && lang !== 'swift') return null;
     for (const [kindRule, re, opens, where] of rules) {
       if (where === 'type' && !inType) continue;
@@ -232,7 +305,6 @@ export function extractBraces(text, ext) {
       if (terminator === '{' && kindRule === 'field') continue;
       if (terminator === '{' && ['property', 'const'].includes(kindRule) && eq >= 0 && !arrow) continue;
       if (terminator === ';' && kindRule === 'property' && lang === 'cs' && !arrow) continue;
-      if (terminator === ';' && kindRule === 'function' && lang === 'c') continue;
       const probe = kindRule === 'field' ? noGenerics(left) : ['method', 'property', 'event'].includes(kindRule) ? left : sig;
       if (kindRule === 'field' && arrow) continue;
       const m = re.exec(probe);
@@ -276,7 +348,7 @@ export function extractBraces(text, ext) {
     }
     if (c === 35 && hashLine && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', i) + 1, i))) { i = directive(i) - 1; continue; }
     if (!headLine) headLine = line;
-    last = line;
+    last = line; if (tail && c === 40) tail = null; // it was the type of a function
     // Strings and characters
     if (c === 34 || c === 39 || c === 96) {
       if (c === 39 && (lang === 'rust' || lang === 'scala') && !/^'(?:\\.[^']*|[^\\'])'/.test(text.slice(i, i + 12))) continue; // a lifetime
@@ -308,9 +380,9 @@ export function extractBraces(text, ext) {
     if (c === 123) {
       // Inside parentheses or after "=", the braces are part of the statement (a default value, an initializer),
       // so the header carries on after them.
-      const hit = paren === 0 ? classify(i, '{') : null;
-      const inline = !hit && (paren > 0 || stack.at(-1)?.inline || (scope().open && assignAt(header(i)) >= 0));
-      if (hit) out.push(hit.s);
+      const seen = paren === 0 ? classify(i, '{') : null, hit = seen?.s ? seen : null;
+      const inline = !hit && (seen?.inline || paren > 0 || stack.at(-1)?.inline || (scope().open && assignAt(header(i)) >= 0));
+      tail = null; if (hit) out.push(hit.s);
       const clear = !hit && !inline && scope().open && THROUGH[lang]?.test(splitAttributes(header(i)).sig);
       stack.push({ sym: hit?.s ?? null, owner: clear ? scope().owner : hit?.s, open: clear || !!hit?.opens, inline, paren });
       paren = 0;
@@ -321,9 +393,13 @@ export function extractBraces(text, ext) {
       const top = stack.pop();
       if (top) { for (const x of [top.sym, ...(top.twins || [])]) if (x) x.end = line; paren = top.paren; }
       if (!top?.inline) reset(i + 1);
+      if (lang === 'c' && /^(?:struct|union|enum|class)$/.test(top?.sym?.kind)) tail = top.sym;
       continue;
     }
+    // public: and its like stand in front of a declaration without being part of it.
+    if (c === 58 && lang === 'c' && paren === 0 && scope().open && /^(?:(?:public|private|protected)(?: (?:slots|Q_SLOTS))?|signals|Q_SIGNALS)$/.test(header(i))) { reset(i + 1); continue; }
     if (c === 59 && paren === 0 && !stack.at(-1)?.inline) {
+      if (tail) { behind(header(i)); reset(i + 1); continue; }
       const hit = classify(i, ';');
       if (hit) {
         hit.s.end = line; out.push(hit.s);
@@ -335,5 +411,9 @@ export function extractBraces(text, ext) {
   // The last statement of a file needs nothing behind it.
   if (headLine && paren === 0 && scope().open && !stack.at(-1)?.inline) finish(n);
   for (const s of stack) if (s.sym) s.sym.end = Math.max(s.sym.end, line);
-  return out;
+  if (lang !== 'c') return out;
+  // Only now every type has its name. One that never got any passes its members on to whatever is around it.
+  const path = (s) => (s ? [path(s.within), s.parent, s.name].filter(Boolean).join('.') : '');
+  const parents = out.map((s) => [path(s.within), s.parent].filter(Boolean).join('.'));
+  return out.flatMap(({ within, ...s }, i) => (s.name ? [{ ...s, parent: parents[i] }] : []));
 }
