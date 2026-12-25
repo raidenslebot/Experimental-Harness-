@@ -12,6 +12,7 @@ import { accept, ACCEPTED, accepted, exportHarness, git, tryGit } from '../core/
 import { open as openWork } from '../prove/ledger.mjs';
 import { all as allLessons, format, privateIn, stale } from '../prove/lessons.mjs';
 import { commands, lint } from './lint.mjs';
+import { report } from '../lead/account.mjs';
 import { count, happened, measure, repeats } from '../lead/meter.mjs';
 import { asks, reviews } from '../human/score.mjs';
 import { appendLine, HOME, LEDGER, lock, newId, now, plural, Problem, read, readLines, ROOT, STATE, withLock } from '../core/util.mjs';
@@ -41,6 +42,8 @@ export function targets() {
   add('Undecided:', u.length ? [`values ${u.join(', ')}`] : []);
   const r = rates(0), h = happened();
   add('Measured on this project\'s transcripts:', r.calls ? Object.entries(r).map(([k, v]) => `${k}: ${v}`) : []);
+  const spent = (() => { try { return report().split('\n').slice(1); } catch { return []; } })();
+  add('Where the effort of tier 1 went, the largest share first:', spent);
   const least = value('repeat.times');
   add('Command sequences typed out again and again. A script does each in one step:', least === null ? [] : repeats().filter((x) => x.n >= least).slice(0, 5).map((x) => `${x.n} times by ${plural(x.by, 'mind')}: ${x.key}`));
   add('Accepted changes that promised a signal which has not appeared since:', done.filter((c) => c.state === 'accepted' && c.signal && !happened(Date.parse(c.acceptedAt))[c.signal]).map((c) => `${c.id} ${c.weak}: no "${c.signal}" yet. If it had its chance, it does nothing: take it out`));
