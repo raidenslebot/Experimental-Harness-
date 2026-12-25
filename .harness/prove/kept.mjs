@@ -1,6 +1,7 @@
 // What the harness writes down itself: the score, the places, the values, the bank, and beside them the app's own records, which
 // show who really said what. All of that counts as proven only because nobody else writes there. Seen here are the usual ways
 // to do it by hand; whoever hides it in a program of their own is not stopped by this, only by the look at the records.
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isInside, LEDGER, ROOT, samePath, slash, STATE } from '../core/util.mjs';
@@ -11,7 +12,12 @@ export const DELETES = /^(?:rm|remove-item|ri|del|erase|rd|rmdir)$/, PROGRAM = /
 export const KEPT = 'The harness writes this itself, and it counts only because nobody else does. Reading is free. Values: h values set. Names: h summon, h bank. What the human said: h review, h asks. A brief goes into .harness/state/briefs/. If something in here is damaged: h doctor';
 const RECORDS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'), ERRORS = path.join(STATE, 'errors.log');
 // Briefs are written by hand, and the list of errors may be cleared once they are mended.
-export const kept = (file) => (isInside(file, STATE) && !isInside(file, BRIEFS) && !samePath(file, ERRORS)) || isInside(file, LEDGER) || (isInside(file, RECORDS) && /\.(?:jsonl|meta\.json)$/i.test(file));
+// Where a path really leads, also when its end does not exist yet.
+export const real = (p) => { try { return fs.realpathSync.native(p); } catch { const up = path.dirname(p); return up === p ? p : path.join(real(up), path.basename(p)); } };
+const within = (file, [state, briefs, errors, ledger, records]) => (isInside(file, state) && !isInside(file, briefs) && !samePath(file, errors)) || isInside(file, ledger) || (isInside(file, records) && /\.(?:jsonl|meta\.json)$/i.test(file));
+// A folder has more than one name: a link to it, or on Windows the short spelling beside the long one. So a file is looked at
+// as it is written and as where it really leads.
+export const kept = (file) => { const own = [STATE, BRIEFS, ERRORS, LEDGER, RECORDS]; return within(file, own) || within(real(file), own.map(real)); };
 
 // The names everybody knows for a folder, as they stand at the start of a word. $() is a program's answer: only the line that
 // writes there takes it for the present folder, a cd to there leads nobody knows where.

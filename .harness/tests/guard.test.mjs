@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -84,7 +85,14 @@ test('what the harness writes itself is written by nobody else, in any of the us
   for (const c of FINE) assert.equal(why(c), '', c);
   // The project and the file by every name they go by; on Windows also with a drive letter, either way round, and as Git Bash writes it.
   const drive = (s) => [p.dir, s, s[0].toLowerCase() + s.slice(1), `/${s[0].toLowerCase()}${s.slice(2)}`], home = path.relative(os.homedir(), p.dir);
-  const roots = [...(process.platform === 'win32' ? drive(p.dir.replaceAll('\\', '/')) : [p.dir]), '$CLAUDE_PROJECT_DIR', '${CLAUDE_PROJECT_DIR}', '$env:CLAUDE_PROJECT_DIR',
+  // A folder by another name: a link to it, and on Windows the long spelling where the temporary folder is named the short way.
+  fs.mkdirSync(p.at('.harness/ledger'), { recursive: true });
+  fs.symlinkSync(p.at('.harness/ledger'), p.at('other'), 'junction');
+  for (const c of ['echo x >> other/values.jsonl', 'cd other && echo x >> values.jsonl']) assert.match(why(c), /harness writes this itself/, c);
+  assert.equal(why('cat other/values.jsonl'), '');
+  assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Write', tool_input: { file_path: p.at('other/values.jsonl') } })), /harness writes this itself/);
+  const long = fs.realpathSync.native(p.dir);
+  const roots = [...(process.platform === 'win32' ? [...drive(p.dir.replaceAll('\\', '/')), ...drive(long.replaceAll('\\', '/'))] : [p.dir, long]), '$CLAUDE_PROJECT_DIR', '${CLAUDE_PROJECT_DIR}', '$env:CLAUDE_PROJECT_DIR',
     ...(path.isAbsolute(home) ? [] : ['~', '$HOME', '$env:USERPROFILE'].map((h) => `${h}/${home.replaceAll('\\', '/')}`))];
   const ps = (command) => refusal(p.hook('PreToolUse', { tool_name: 'PowerShell', tool_input: { command } }));
   for (const root of roots) {

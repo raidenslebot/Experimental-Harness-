@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { abs, globRe, HOME, isInside, LEDGER, LESSONS, now, rel, ROOT, samePath, slash, STATE, write } from '../core/util.mjs';
-import { BRIEFS, byHand, DELETES as DEL, door, folder, KEPT, kept, PROGRAM } from './kept.mjs';
+import { BRIEFS, byHand, DELETES as DEL, door, folder, KEPT, kept, PROGRAM, real } from './kept.mjs';
 import { calls } from './shell.mjs';
 
 export { BRIEFS };
@@ -100,8 +100,6 @@ function named(name, args) {
   }
   return out;
 }
-// Where a path really leads, also when its end does not exist yet.
-const real = (p) => { try { return fs.realpathSync.native(p); } catch { const up = path.dirname(p); return up === p ? p : path.join(real(up), path.basename(p)); } };
 // The system's folders for what nobody keeps. One that holds a home folder is set wrong and doesn't count.
 const temps = () => [os.tmpdir(), ...(process.platform === 'win32' ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Temp')] : [])].map(real).filter((t) => !isInside(real(os.homedir()), t));
 // Whether this is written out in full, without a variable, a pattern or a step upwards, and really lies in there.
