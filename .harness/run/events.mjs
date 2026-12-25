@@ -46,7 +46,7 @@ export async function handle(input) {
     // Before anything else: how this conversation can be reached from now on.
     if (e.main && /^(?:SessionStart|UserPromptSubmit)$/.test(e.name)) try { if (met(e)) (await import('../grow/host.mjs')).generate(); } catch (error) { logError(error, 'open conversations'); }
     let result = null, system_ = '';
-    const steps = ORDER[e.name].filter((s) => !guest || guards(s)).map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
+    const steps = ORDER[e.name].filter((s) => !guest || !PACING.test(s)).map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
     if (OWN[e.name]) try { for (const a of await adapters()) if (a.events?.[OWN[e.name]]) steps.push({ step: `${a.name}.${OWN[e.name]}`, file: a.name, run: () => a.events[OWN[e.name]](e) }); } catch (error) { logError(error, `${e.name} adapters`); if (!e.own && acts(e)) return answer(e, { deny: unchecked('the adapters', error) }); }
     for (const { step, file, run } of steps) {
       try {
