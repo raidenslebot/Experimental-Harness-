@@ -56,7 +56,8 @@ export function said(query = '', { budget } = {}) {
   if (/^M-[0-9a-z]{4}$/i.test(query)) return whole(message(query));
   const all = messages(); if (!all.length) return 'Nothing is on record yet.';
   const want = [...bag(query)], plain = words(query), asked = norm(query), width = (value('answer.line') ?? 200) * 3, rows = [], any = new RegExp((want.length ? want : plain).map(escapeRe).join('|'), 'i'), phrase = new RegExp(`(?<![\\p{L}\\d])${escapeRe(asked)}(?![\\p{L}\\d])`, 'u');
-  const score = (t) => { if (!plain.length) return 1; if (!any.test(t)) return 0; const n = norm(t); if (phrase.test(n)) return 2; const b = want.length ? bag(t) : new Set(words(t)), of = want.length ? want : plain; return of.filter((w) => b.has(w)).length / of.length; };
+  // A number or a short word says little alone, but between two that are alike it decides.
+  const score = (t) => { if (!plain.length) return 1; if (!any.test(t)) return 0; const n = norm(t); if (phrase.test(n)) return 2; const every = new Set(words(t)), b = want.length ? bag(t) : every, of = want.length ? want : plain, share = of.filter((w) => b.has(w)).length / of.length; return share && share + plain.filter((w) => every.has(w)).length / plain.length / 100; };
   for (const m of all) {
     for (const p of parts(m)) { const s = score(p.text); if (s) rows.push({ s, at: m.at, id: m.id, text: p.text }); }
     // What they pasted is on record too, and may be what is looked for.
