@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { context, project, refusal, VALUES } from './helper.mjs';
+import { context, project, refusal, step, VALUES } from './helper.mjs';
 import { learn, WINDOW, weekPlan, worked } from '../lead/week.mjs';
 
 const MIN = 6e4, H = 36e5, DAY = 864e5, GOAL = { full: 95, target: 95, lead: 120 };
@@ -110,4 +110,16 @@ test('the weekly limit of one seat is not taken for the week', async (t) => {
   const l = JSON.parse(p.read('.harness/state/usage.jsonl').trim()).limits;
   assert.equal(l.seven_day.used, 41); assert.equal(l.seven_day_fable.used, 0); assert.match(`${p.h(['usage'])}`, /weekly limit for fable: 0% used/i);
   assert.match(`${p.h(['usage'])}`, /not measured yet/);
+});
+test('what is drawn holds the real limits, the clock, and who gave whom the work, and null where nothing is known', async (t) => {
+  const now = Date.now(), p = project(t), file = () => JSON.parse(p.read('.harness/state/panel.json'));
+  readings(p, [[now - 50 * MIN, 0, now + 4 * H, 30, now + 3 * DAY], [now - MIN, 60, now + 4 * H, 42, now + 3 * DAY]]);
+  p.birth('m1', 'manager', 'Athena: lead'); p.birth('w1', 'worker', 'Work', { by: { agent_id: 'm1', agent_type: 'manager' } });
+  p.lines(p.agentFile('w1'), [{ ...step('s', { output_tokens: 5 }, [{ type: 'text', text: 'Hm.' }]), effort: 'low' }]);
+  const show = async () => { const { execFileSync } = await import('node:child_process'); execFileSync(process.execPath, ['--input-type=module', '-e', "const { refresh } = await import('./.harness/lead/panel.mjs'); refresh(true);"], { cwd: p.dir, env: { ...process.env, ...p.env } }); return file(); };
+  const a = await show(), who = (id) => a.minds.find((m) => m.id === id);
+  assert.equal(a.usage.percent, 60); assert.equal(a.usage.week, 42); assert.equal(a.usage.weekTarget, 95); assert.equal(a.usage.weekResets, now + 3 * DAY); assert.equal(a.usage.clockAhead, null); assert.equal(a.usage.projectShare, null);
+  assert.equal(who('w1').parent, 'm1'); assert.equal(who('w1').effort, 'low'); assert.equal(who('m1').parent, null); assert.equal(who('m1').effort, null);
+  p.put('.harness/state/clock.json', JSON.stringify({ at: 'x', host: 'x', offMs: -59 * MIN }));
+  assert.equal((await show()).usage.clockAhead, 59 * MIN);
 });

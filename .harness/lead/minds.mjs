@@ -29,13 +29,15 @@ const target = (b) => { const x = b.input || {}; const v = x.file_path || x.note
 // The last thing an agent did, from the end of its transcript.
 function lastStep(a) {
   const file = agentFile(a.transcript, a.id);
-  let text = 'no step yet', at = a.started;
+  let text = 'no step yet', at = a.started, effort = null;
   for (const e of parseLines(tail(file, 2 ** 17))) {
     if (e.timestamp) at = Date.parse(e.timestamp) || at;
     if (e.type !== 'assistant') continue;
+    // Only what the record says of the step itself; a role's setting is no proof of it.
+    effort = [e.perTurnEffort, e.effort].find((x) => typeof x === 'string') || effort;
     for (const b of Array.isArray(e.message?.content) ? e.message.content : []) { if (b.type === 'tool_use') text = `${b.name} ${target(b)}`.trim(); else if (b.type === 'text' && b.text.trim()) text = `says: ${textOf([b]).trim().split('\n')[0]}`; }
   }
-  return { at, text };
+  return { at, text, effort };
 }
 const short = (t, n) => (t.length > n ? `${t.slice(0, n - 3)}...` : t);
 const ago = (ms) => { const s = Math.max(0, Math.round(ms / 1000)); return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`; };
