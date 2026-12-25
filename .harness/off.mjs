@@ -64,6 +64,8 @@ export function lead(session) {
 const DO = { off, on, working, lead };
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   const what = process.argv[2] || 'off';
+  // What tier 1 writes to a mind in a process of its own is not the human's word.
+  if (what === 'said' && process.env.HARNESS_SEAT) process.exit(0);
   if (what === 'said') {
     let word = '', who = ''; try { const i = JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '') || '{}'); if (!i.agent_id) { word = asked(i.prompt); who = i.session_id; } } catch { /* not for us */ }
     let answer = ''; if (word) try { answer = DO[word](who); } catch (e) { answer = e.message; }

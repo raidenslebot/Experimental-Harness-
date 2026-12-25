@@ -12,17 +12,20 @@ import { logError, once } from './memo.mjs';
 import { met } from './open.mjs';
 
 const ORDER = {
-  SessionStart: ['human.start', 'minds.start', 'work.start'],
-  UserPromptSubmit: ['pause.said', 'takeover.said', 'human.said', 'minds.said', 'pace.said'],
+  SessionStart: ['human.start', 'minds.start', 'work.start', 'seats.news'],
+  UserPromptSubmit: ['seats.said', 'pause.said', 'takeover.said', 'human.said', 'minds.said', 'pace.said', 'seats.news'],
   PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
-  PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after'],
+  PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after', 'seats.news'],
   PostToolUseFailure: ['minds.failed', 'work.failed'],
   SubagentStart: ['minds.born'],
-  SubagentStop: ['minds.genuine', 'human.judged', 'minds.report'],
+  SubagentStop: ['minds.genuine', 'human.judged', 'seats.below', 'minds.report'],
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
-  Interrupt: ['human.interrupt', 'pause.interrupt'],
+  Interrupt: ['human.interrupt', 'pause.interrupt', 'seats.interrupt'],
   StopFailure: ['pace.limit', 'minds.cutOff'],
   PreCompact: ['minds.condense', 'work.condense'],
+  // The same moments in the process of a mind that DeepSeek answers (core/seats.mjs).
+  SeatStart: ['minds.seated'],
+  SeatFailed: ['minds.stumbled'],
 };
 const loaded = new Map();
 // The project's own part in an event comes after the harness's, by the same rules.
@@ -31,7 +34,7 @@ const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await i
 
 // The steps that keep damage away. When one of them fails, whatever could change something waits; looking around goes on, and
 // so do the harness's own commands, which say what is wrong and mend it.
-const PACING = /^(?:human|pace|pause|minds|reads)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
+const PACING = /^(?:human|pace|pause|minds|reads|seats)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
 // What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
 const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
 const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });
@@ -66,8 +69,10 @@ export async function handle(input) {
         if (/^(?:ENOSPC|EDQUOT)$/.test(error?.code)) { if (once(e.session_id || 'none', `disk full ${now().slice(0, 13)}`, true)) system_ = 'This disk is full, so the harness can write nothing down: no message, no review, no attempt. It reads your messages from the chat\'s own record once there is room again.'; } else if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`, true)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
       }
     }
+    // Nobody had anything against it: the mind starts, or hears the message, in its own process, and the app's step ends here.
+    if (e.elsewhere && !result?.deny) try { result = result?.ask ? { deny: `The human has to allow this first: ${result.ask}` } : { deny: await e.elsewhere(), done: true }; } catch (error) { logError(error, `${e.name} elsewhere`); result = { deny: `Nobody could be started on DeepSeek: ${error?.message || error}` }; }
     // What was given out for a step that does not run after all comes back.
-    if (result?.deny) for (const undo of e.undo) try { undo(); } catch (error) { logError(error, `${e.name} undo`); }
+    if (result?.deny && !result.done) for (const undo of e.undo) try { undo(); } catch (error) { logError(error, `${e.name} undo`); }
     return answer(e, system_ ? { ...result, system: [system_, result?.system].filter((x, i, a) => x && a.indexOf(x) === i).join('\n') } : result);
   });
 }

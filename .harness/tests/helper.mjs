@@ -9,7 +9,7 @@ import { copyHarness, node } from '../grow/gate.mjs';
 
 const SOURCE = path.resolve(import.meta.dirname, '..');
 // Whoever runs the tests may sit in a conversation of the app. What is tested must not take that one for its own.
-for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_CALLER']) delete process.env[k];
+for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_CALLER', 'HARNESS_SEAT', 'DEEPSEEK_API_KEY']) delete process.env[k];
 // Only for the tests. In real use tier 1 decides these.
 const DECIDED = {
   'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000,
@@ -23,7 +23,7 @@ const DECIDED = {
   'human.sheet': 600, 'human.audit': 1, 'score.drift': 5, 'voice.steps': 100, 'usage.target': 95, 'usage.lead': 15, 'usage.window': 30, 'usage.fresh': 20,
   'watch.seconds': 1, 'watch.silent': 10, 'watch.drift': 10, 'watch.round': 0, 'repeat.times': 3, 'dream.seeds': 3, 'dream.odds': 30,
   'gold.proofs': 2, 'trial.pairs': 3, 'serve.patience': 1000, 'slots.manager': 7, 'slots.worker': 28, 'slots.own': 3,
-  'bank.manager': 100, 'bank.worker': 100, 'bank.review': 1000, 'done.times': 3, 'persona.size': 40,
+  'bank.manager': 100, 'bank.worker': 100, 'bank.review': 1000, 'done.times': 3, 'persona.size': 40, 'deepseek.five': 0, 'deepseek.week': 0, 'deepseek.patience': 0,
 };
 // A value that was defined later still gets one, so that no part of the harness is switched off without anyone noticing.
 const defined = JSON.parse(fs.readFileSync(path.join(SOURCE, 'core', 'values.def.json'), 'utf8'));

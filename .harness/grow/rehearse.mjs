@@ -8,7 +8,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60 };
+const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60, 'deepseek.five': 0, 'deepseek.week': 0 };
 const shell = (command, who = {}) => ['PreToolUse', { tool_name: 'Bash', tool_input: { command }, ...who }], edit = (file_path, who = {}) => ['PreToolUse', { tool_name: 'Edit', tool_input: { file_path, old_string: 'a', new_string: 'b' }, ...who }];
 const start = (subagent_type, prompt = 'Count the doors.', description = 'one task', who = {}) => ['PreToolUse', { tool_name: 'Agent', tool_use_id: `use ${description}`, tool_input: { subagent_type, description, prompt: `${prompt}\nChanges: nothing` }, ...who }];
 const born = (id, role) => ['SubagentStart', { agent_id: id, agent_type: role }], worker = { agent_id: 'w1', agent_type: 'worker' }, manager = { agent_id: 'm1', agent_type: 'manager' };
@@ -72,7 +72,7 @@ export function rehearse(version, copy) {
       fs.writeFileSync(path.join(home, 'project.json'), JSON.stringify({ name: 'Test', harness: 'Test Harness', goals: 'Pass.' }));
       const defined = JSON.parse(fs.readFileSync(path.join(home, 'core', 'values.def.json'), 'utf8'));
       fs.writeFileSync(path.join(home, 'ledger', 'values.jsonl'), Object.entries(defined).map(([k, d]) => `${JSON.stringify({ at: '2026-01-01T00:00:00Z', name: k, value: SET[k] ?? d.baseline ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1), why: 'rehearsal', by: 'rehearsal' })}\n`).join(''));
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$)/.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|DEEPSEEK_|NODE_TEST_CONTEXT$)/.test(k)));
       const r = spawnSync(process.execPath, [import.meta.filename, 'play', home, name], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: Infinity, env: { ...env, HARNESS_QUIET: '1', HARNESS_LIVE: 'work', CLAUDE_CONFIG_DIR: path.join(dir, 'app') } });
       let got = null; try { got = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* it did not get that far */ }
       if (got) { Object.assign(out.cases, got.cases); out.sick.push(...got.sick.map((s) => `${name}: ${s}`)); } else out.sick.push(`${name}: nothing answers (${(r.stderr || r.error?.message || `exit ${r.status}`).split('\n').find((l) => /error/i.test(l))?.trim() || 'no answer'})`);

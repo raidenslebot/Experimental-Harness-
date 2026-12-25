@@ -13,7 +13,7 @@ import { anyOpen, arrive } from '../run/open.mjs';
 
 export const SETTINGS = path.join(APP, 'settings.json');
 const DONE = path.join(STATE, 'generated.json'), SOURCE = path.join(CODE, 'host');
-const FIELDS = ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'permission_mode', 'source', 'reason', 'last_assistant_message', 'stop_hook_active', 'prompt_id', 'agent_transcript_path', 'error', 'error_details', 'is_interrupt', 'trigger', 'tool_input', 'tool_response'];
+const FIELDS = ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'permission_mode', 'source', 'reason', 'last_assistant_message', 'stop_hook_active', 'prompt_id', 'agent_transcript_path', 'error', 'error_details', 'is_interrupt', 'trigger', 'tool_input', 'tool_response', 'background_tasks'];
 const through = { type: 'mcp_tool', server: 'h', tool: 'event', input: Object.fromEntries(FIELDS.map((f) => [f, `\${${f}}`])), timeout: 60 };
 // At its start and with the human's message a conversation gets an answer even where the running process isn't there yet. The
 // app starts it in whatever folder tier 1 stands in just then, so the path is whole; and no shell has to start in between.
@@ -23,6 +23,9 @@ const switches = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DI
 // The app lets a step pass when the running process is gone. So whatever could change something, end somebody's work or start
 // somebody is looked at by a process of its own, and its failure is a refusal (run/blind.mjs).
 const guarded = (usual) => [{ matcher: LOOKS, hooks: [usual] }, { matcher: `^(?!(?:${LOOKS})$).*`, hooks: [{ ...fresh, onFailure: 'block' }] }];
+// Beside the steps that start or call somebody: the process of a mind that DeepSeek answers, for as long as it works. And beside
+// tier 1 while it rests: whoever brings their reports, and wakes it. Both hold nothing up and end at once where nobody is there.
+const WEEK = 604800, beside = (what, more) => ({ ...fresh, args: [fresh.args[0], what], async: true, ...more, timeout: WEEK });
 const EVENTS = { SessionStart: fresh, UserPromptSubmit: fresh, PreToolUse: through, PostToolUse: through, PostToolUseFailure: through, SubagentStart: through, SubagentStop: through, Stop: through, Interrupt: through, StopFailure: through, PreCompact: through };
 // Also the ones a project adds through its project.json: whatever runs from .harness is written anew each time.
 export const isOurs = (h) => /\.harness[\\/]|harness[\\/]+(?:hook|h)\.mjs|"server":"h"/.test(JSON.stringify(h));
@@ -37,6 +40,8 @@ export function settings() {
     hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? guarded(usual) : [{ hooks: [usual] }]]; })),
   };
   s.hooks.UserPromptSubmit.push({ hooks: [switches] });
+  s.hooks.PreToolUse.push({ matcher: '^(?:Agent|SendMessage)$', hooks: [beside('seat')] });
+  s.hooks.Stop.push({ hooks: [beside('letters', { asyncRewake: true })] });
   const main = value('compact.main'), chars = value('shell.chars');
   if (main !== null) {
     s.autoCompactWindow = main;

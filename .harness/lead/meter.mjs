@@ -6,6 +6,7 @@ import { caller } from '../core/call.mjs';
 import { addUse, agentFile, events, follow, isAgentFile, placeOf, textOf } from '../core/transcript.mjs';
 import { appendLine, HOME, now, plural, Problem, readLines, ROOT, short, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { costs } from './deepseek.mjs';
 
 const EVENTS = path.join(STATE, 'events.jsonl');
 const PRICES = path.join(HOME, 'prices.jsonl');
@@ -56,6 +57,8 @@ export function costOf(model, u, list = prices()) {
   return (u.input * q.in + u.read * q.read + u.write * q.write + u.output * q.out) / 1e6;
 }
 
+// Steps that DeepSeek answered. They take nothing from the plan, so they are counted apart.
+export const isForeign = (model) => /^deepseek/i.test(model || '');
 // Names as they are spoken here: the seat and its number, without the maker's prefix.
 export const named = (model) => String(model || '?').replace(/^claude-/, '').replace(/-\d{8}$/, '');
 const mid = (a, q = 0.5) => (a.length ? a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * q))] : 0);
@@ -64,7 +67,7 @@ const WRONG_PATH = /does not exist|no such file|cannot find (?:the )?(?:path|fil
 
 export function measure({ since = 0, session } = {}) {
   const groups = new Map(), reads = new Map(), seen = new Set(), unpriced = new Set(), tools = new Map(), list = prices();
-  const m = { transcripts: 0, agents: 0, compactions: 0, calls: 0, failed: 0, wrongPath: 0, dollars: 0 };
+  const m = { transcripts: 0, agents: 0, compactions: 0, calls: 0, failed: 0, wrongPath: 0, dollars: 0, apart: 0 };
   for (const dir of transcriptDirs()) for (const file of transcripts(dir)) {
     if (fs.statSync(file).mtimeMs < since || (session && !file.includes(session))) continue;
     const agent = isAgentFile(file), names = new Map(), mine = new Map();
@@ -87,14 +90,14 @@ export function measure({ since = 0, session } = {}) {
       seen.add(id);
       const key = `${agent ? 'others' : 'tier 1'} ${named(u.model)}`;
       const g = groups.get(key) || { steps: 0, input: 0, read: 0, write: 0, output: 0, dollars: 0, context: [] };
-      const d = costOf(u.model, u, list);
-      if (d === null) unpriced.add(u.model); else { g.dollars += d; m.dollars += d; }
+      const d = costOf(u.model, u, list) ?? (isForeign(u.model) ? costs(u.model, u, Date.parse(u.at) || undefined) : null);
+      if (d === null) unpriced.add(u.model); else { g.dollars += d; if (isForeign(u.model)) m.apart += d; else m.dollars += d; }
       g.steps += 1; g.input += u.input; g.read += u.read; g.write += u.write; g.output += u.output; g.context.push(u.input + u.read + u.write);
       groups.set(key, g);
     }
   }
   const size = [...reads.values()].reduce((s, r) => s + r.size, 0), again = [...reads.values()].reduce((s, r) => s + r.size * (1 - 1 / r.by.size), 0);
-  const sum = (x) => [...groups.values()].reduce((s, g) => s + g[x], 0);
+  const sum = (x) => [...groups].filter(([k]) => !isForeign(k.split(' ').at(-1))).map(([, g]) => g).reduce((s, g) => s + g[x], 0);
   return {
     ...m, groups, tools, unpriced: [...unpriced], newTokens: sum('input') + sum('write') + sum('output'),
     cached: pct(sum('read'), sum('read') + sum('input') + sum('write')), failedShare: pct(m.failed, m.calls), wrongPathShare: pct(m.wrongPath, m.failed), rereadShare: pct(again, size),
@@ -112,7 +115,7 @@ export function stats({ days, session } = {}) {
   const since = days ? Date.now() - days * 864e5 : 0;
   const m = measure({ since, session }), h = happened(since), n = (x) => h[x]?.n || 0, saved = (x) => short(h[x]?.saved || 0);
   const out = [
-    `${plural(m.transcripts, 'transcript')} (${plural(m.agents, 'mind')} besides tier 1), condensed ${plural(m.compactions, 'time')}, ${short(m.newTokens)} new tokens, ${m.cached}% of all input was still warm${m.dollars ? `, about $${m.dollars.toFixed(2)}` : ''}`,
+    `${plural(m.transcripts, 'transcript')} (${plural(m.agents, 'mind')} besides tier 1), condensed ${plural(m.compactions, 'time')}, ${short(m.newTokens)} new tokens, ${m.cached}% of all input was still warm${m.dollars ? `, about $${m.dollars.toFixed(2)}` : ''}${m.apart ? `; apart from that $${m.apart.toFixed(2)} at DeepSeek` : ''}`,
     `${plural(m.calls, 'tool call')}, ${m.failedShare}% failed, ${m.wrongPathShare}% of the failures were wrong paths`,
   ];
   for (const [key, g] of [...m.groups].sort((a, b) => b[1].read + b[1].write - a[1].read - a[1].write)) out.push(`${key}: ${plural(g.steps, 'step')}, held per step: median ${short(mid(g.context))}, p90 ${short(mid(g.context, 0.9))}, ${pct(g.context.filter((c) => c > 1e5).length, g.steps)}% of the steps above 100k; new input ${short(g.input + g.write)}, warm input ${short(g.read)}, output ${short(g.output)}${g.dollars ? `, $${g.dollars.toFixed(2)}` : ''}`);

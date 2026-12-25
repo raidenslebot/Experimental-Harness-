@@ -4,6 +4,7 @@
 // it may look and note, but it decides nothing for tier 1.
 import fs from 'node:fs';
 import path from 'node:path';
+import { seat } from '../core/seats.mjs';
 import { readJson, sha, STATE, writeJson } from '../core/util.mjs';
 import { isOff } from '../off.mjs';
 import { calls } from '../prove/shell.mjs';
@@ -32,8 +33,8 @@ function redeem(files) {
 const within = (dir, fits) => { try { return fs.readdirSync(dir).filter(fits).map((f) => path.join(dir, f)); } catch { return []; } };
 // Who runs this command. Nobody known: it came from outside, such as the human's own terminal.
 export function asker(argv, env = process.env) {
-  const session = env.CLAUDECODE ? env.CLAUDE_CODE_SESSION_ID || '' : '';
-  if (!session || isOff() || !known(session)) return {};
+  const session = env.HARNESS_SEAT ? seat(env.HARNESS_SEAT)?.session || 'nobody' : env.CLAUDECODE ? env.CLAUDE_CODE_SESSION_ID || '' : '';
+  if (!env.HARNESS_SEAT && (!session || isOff() || !known(session))) return {};
   return redeem(within(folder(session), (f) => f.startsWith(`${words(argv)}.`))) || { session, unsure: true };
 }
 // The same for a call through the tool, where the event before it went to another process than the call itself.

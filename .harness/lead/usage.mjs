@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { costOf, prices, transcriptDirs, transcripts } from './meter.mjs';
+import { costOf, isForeign, prices, transcriptDirs, transcripts } from './meter.mjs';
 import { events, isAgentFile, placeOf } from '../core/transcript.mjs';
 import { appendLine, keptJson, Problem, readJson, readLines, short, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
@@ -138,7 +138,7 @@ export function counted(ms) {
     const place = { from: x.next || placeOf(f, m.from - offset) };
     for (const e of events(f, place)) {
       const u = e.type === 'assistant' && e.message?.usage, at = Date.parse(e.timestamp) + offset;
-      if (!u || !(at >= m.from)) continue;
+      if (!u || !(at >= m.from) || isForeign(e.message.model)) continue;
       const v = { input: u.input_tokens || 0, read: u.cache_read_input_tokens || 0, write: u.cache_creation_input_tokens || 0, output: u.output_tokens || 0 };
       const now = { size: v.input + v.write + v.output, cost: costOf(e.message.model, v, list) };
       // One answer is written as several lines that repeat its use; only what is new counts.

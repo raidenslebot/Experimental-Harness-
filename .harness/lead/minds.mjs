@@ -4,9 +4,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { budgetFor, spent } from './meter.mjs';
 import { agentFile, agentMeta, parseLines, tail, textOf } from '../core/transcript.mjs';
-import { appendLine, plural, Problem, readJson, readLines, rel, sleep, STATE } from '../core/util.mjs';
+import { appendLine, plural, Problem, readLines, rel, sleep, STATE } from '../core/util.mjs';
 import { estimate, line, plan, showTime } from './usage.mjs';
 import { need, value } from '../core/values.mjs';
+import { isSeat } from '../core/seats.mjs';
 import { byId } from './bank.mjs';
 import { ALIVE, everyone } from './places.mjs';
 
@@ -54,15 +55,15 @@ export function look({ session, all = false } = {}) {
   const latest = session || readLines(path.join(STATE, 'transcripts.jsonl')).at(-1)?.session;
   const silent = value('watch.silent'), rows = inOrder(known(latest)).filter((a) => all || !a.stopped);
   return rows.map((a) => {
-    const meta = readJson(agentFile(a.transcript, a.id).replace(/\.jsonl$/, '.meta.json'), null) || {}, s = spent(a.transcript, a.id), most = budgetFor(a.role), step = lastStep(a);
+    const meta = agentMeta(a.transcript, a.id) || {}, s = spent(a.transcript, a.id), most = budgetFor(a.role), step = lastStep(a);
     const quiet = !a.stopped && silent !== null && Date.now() - step.at > silent * 6e4 ? `silent for ${ago(Date.now() - step.at)}` : '';
-    return { ...a, name: nameOf(a.id) || meta.name || '', task: meta.description || '', used: s.used, context: s.context, most, step, quiet };
+    return { ...a, name: nameOf(a.id) || meta.name || '', task: meta.description || '', seat: isSeat(a.id) ? 'deepseek' : '', used: s.used, context: s.context, most, step, quiet };
   });
 }
 export function agents(options = {}) {
   const rows = look(options), width = need('answer.line');
   if (!rows.length) return options.all ? 'Nobody has worked in this conversation yet.' : 'Nobody is at work.';
-  return rows.map((a) => short(`${a.role} ${a.name || a.id}${a.task ? ` "${a.task}"` : ''}: ${a.stopped ? `${a.status || 'stopped'} ${ago(Date.now() - a.stopped)} ago` : `${ago(Date.now() - a.step.at)} ago ${a.step.text}`}, ${k(a.used)}${a.most ? ` of ${k(a.most)}` : ''}${[a.quiet, ...a.trouble.slice(-1).map((t) => t.text)].filter(Boolean).map((t) => ` ! ${t}`).join('')}`, width)).join('\n');
+  return rows.map((a) => short(`${a.role} ${a.name || a.id}${a.seat ? ' on DeepSeek' : ''}${a.task ? ` "${a.task}"` : ''}: ${a.stopped ? `${a.status || 'stopped'} ${ago(Date.now() - a.stopped)} ago` : `${ago(Date.now() - a.step.at)} ago ${a.step.text}`}, ${k(a.used)}${a.most ? ` of ${k(a.most)}` : ''}${[a.quiet, ...a.trouble.slice(-1).map((t) => t.text)].filter(Boolean).map((t) => ` ! ${t}`).join('')}`, width)).join('\n');
 }
 
 // Prints one line whenever an agent gets stuck or the pace leaves the plan. Made for the Monitor tool: tier 1 sleeps

@@ -118,7 +118,7 @@ export function write(file, content) {
 }
 export const writeJson = (file, value) => write(file, `${JSON.stringify(value, null, 2)}\n`);
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 // A process number says something only where it was given: the same folder can be open in Windows and in a Linux beside it.
 const HERE = sha(`${process.platform} ${os.hostname()}`, 6), mine = new Set(), ME = `${process.pid} ${Math.random().toString(36).slice(2)} ${HERE}`;
 const LEFT = 30000, LONG = 40 * LEFT, LOOK = LEFT / 60, GIVE_UP = 3000;

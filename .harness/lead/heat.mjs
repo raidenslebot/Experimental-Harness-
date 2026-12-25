@@ -3,16 +3,18 @@
 import path from 'node:path';
 import { agentFile, follow } from '../core/transcript.mjs';
 import { plural, readJson, short, STATE } from '../core/util.mjs';
+import { isSeat } from '../core/seats.mjs';
 import { value } from '../core/values.mjs';
 import { named, stateOf } from './bank.mjs';
 
-const HOUR = 36e5, FIVE = 3e5;
+// DeepSeek keeps what it has read for some hours up to some days; the shortest of that counts.
+const HOUR = 36e5, FIVE = 3e5, THERE = 2 * HOUR;
 // Two sources for the last step: the record of the conversation, and the mod that sees each step as it happens.
 export function warmth(m, at = Date.now()) {
   const f = m.transcript ? follow(agentFile(m.transcript, m.id)) : { last: null }, live = readJson(path.join(STATE, 'heat', `${m.id}.json`), null);
   const last = f.last && (!live || f.last.at >= live.at) ? f.last : live;
   if (!last) return { left: 0, size: m.size || 0, last: null };
-  const stays = last.hour ? HOUR : FIVE;
+  const stays = isSeat(m.id) ? THERE : last.hour ? HOUR : FIVE;
   return { left: Math.max(0, last.at + stays - at), size: last.input + last.read + last.write + last.output, last };
 }
 export function heat(who) {
