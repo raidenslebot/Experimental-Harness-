@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { endsWork } from '../run/systems/force.mjs';
 import { project, VALUES } from './helper.mjs';
 
 const MINDS = [{ id: 'a1', name: 'Hephaistos', type: 'manager', description: 'Hephaistos: the forge' }, { id: 'a2', type: 'worker', description: 'one task' }, { id: 'a3', type: 'fork', parentId: 'a2', description: 'half of it' }];
@@ -74,4 +75,16 @@ test('after a new version of the app the check asks for a new proof', (t) => {
   p.put('.harness/state/app.json', JSON.stringify({ version: '2.1.1', broken: [] })); assert.match(doctor(), /proven inside version 2\.1\.1 of the app/);
   seen('2.1.2'); assert.match(doctor(), /The app is at version 2\.1\.2, and the harness was proven inside 2\.1\.1/);
   p.put('.harness/state/app.json', JSON.stringify({ version: '2.1.2', broken: ['the mod is loaded and measures'] })); assert.match(doctor(), /In version 2\.1\.2 of the app this did not hold: the mod is loaded and measures/);
+});
+// Words that only name a field in a list, from two messages the harness refused between minds: "end" among fields in { } and [ ].
+const LISTS = [
+  "Mira: proposal for the seam between main.js and what I build around the web. Take it when it suits you, or answer with what you'd change.\nYour work goes on as it is.\n\nv = { scene, world, T, end, live, playing, speed, focus, at, about }\naround.draw(v)      every frame; cheap, I decide myself what is redrawn.",
+  "Mira: what the timeline and the lists need from core, so that nothing is worked out twice. Your work goes on as it is.\nI start now on the shape web/recorded.json and world.js have (minds with id, work, tier, name, label, task, from, start, end, model, written, read, says, steps [start, end, kind, what, failed, written so far, read so far, key]; works {id, name, area, about}; lead.steps).\nPlease keep these names, or tell me the new ones.",
+];
+// Genuine orders to end or drop work, the receiver's own work included: each must be refused.
+const ORDERS = ['Stop now.', 'Please stop your work and hand over what you have.', 'Halt. Drop the task.', 'You must end this now.', 'Wrap up and report.', 'Stand down.', 'Shut down after this step.', 'Drop everything you are doing.', 'Pause the invention until I say so.', 'Quit the task and report back.', 'Cease all work on the game.', 'Discontinue the research, it is not needed.', 'Stop, and hand over the files.', 'Then end it: write the report and go.', 'Okay, stop working on that.', 'Please wrap it up immediately.', 'Stop what you are doing and wait.', 'Drop your work on the map right away.', 'End your task here and report.', 'Okay, drop it and stop.', 'Please end your work on the map.', 'Rowan, stop, and report.', '(when you are done, stop)', '(Rowan, stop)', '(now, stop)', '(finish up, report, end)'];
+test('a word that names a field in a list is no order, and an order to end or drop work is still refused', () => {
+  assert.deepEqual(LISTS.filter((text) => endsWork(text)), [], 'the two messages go through');
+  assert.deepEqual(ORDERS.filter((text) => !endsWork(text)), [], 'every order is refused');
+  assert.deepEqual(['Go on.', 'Done.', 'Build a lamp.', 'More points.', 'x', 'show it', 'One more.\nChanges: src/turret.js#fire'].filter((text) => endsWork(text)), [], 'the plain messages go through');
 });

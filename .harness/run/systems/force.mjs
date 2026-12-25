@@ -12,9 +12,32 @@ export const finished = () => readJson(path.join(STATE, 'done.json'), {}).ok ===
 const NOT = String.raw`(?:do\s?n[o']?t|do not|never|not|without|nobody|instead of|no need to)\s+(?:\w+\s+){0,2}$`;
 const END = /(^|[.!?\n;:,(]\s*|\b(?:please|now|must|should|to|and|you|then|just|can|will|have)\s+)(stop|halt|abort|cease|quit|cancel|end|wrap(?:\s+\w+)?\s+up|stand\s+down|shut\s*down|discontinue|terminate|drop|pause)(?=\s*(?:$|[.!,;:)\n])|\s+(?:now|here|there|immediately|at once|work(?:ing)?|your|this|the work|the task|the invention|the research|what you|everything|all|it|that|right away|after|before|and|so|to save)\b)/gi;
 // An order to end, not a word about ending: "stop now and hand over", but not "don't stop" and not "stop the server".
+// The word "end" between commas in the innermost ( ) [ ] or { } that holds three or more items, each at most four words and
+// none of them saying you, your, please, now, then or report, names a field: no order. Stop, halt, drop and the rest always count.
+// "(when you are done, stop)", "(finish up, report, end)" and "Rowan, stop, and report." are still refused.
+function listed(t, at, word) {
+  if (word.toLowerCase() !== 'end') return false;
+  const before = t.slice(0, at), after = t.slice(at + word.length);
+  if (!/,\s*$/.test(before) || !/^\s*(?:,(?!\s*(?:and|or|then|now|please|so|just|do|go|hand|report|write)\b)|[\]})])/i.test(after)) return false;
+  // The innermost bracket around the word, and what it holds up to its closing bracket.
+  let depth = 0, open = -1;
+  for (let i = before.length - 1; i >= 0 && open < 0; i--) {
+    if (']})'.includes(before[i])) depth++;
+    else if ('[{('.includes(before[i])) { if (depth === 0) open = i; else depth--; }
+  }
+  if (open < 0) return false;
+  let level = 0, close = -1;
+  for (let i = open + 1; i < t.length && close < 0; i++) {
+    if ('[{('.includes(t[i])) level++;
+    else if (']})'.includes(t[i])) { if (level === 0) close = i; else level--; }
+  }
+  if (close < 0) return false;
+  const items = t.slice(open + 1, close).split(',').map((x) => x.trim());
+  return items.length >= 3 && items.every((x) => x && x.split(/\s+/).length <= 4 && !/\b(?:you|your|please|now|then|report)\b/i.test(x));
+}
 export function endsWork(text) {
   const t = String(text || '');
-  for (const m of t.matchAll(END)) { const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
+  for (const m of t.matchAll(END)) { if (listed(t, m.index + m[1].length, m[2])) continue; const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
   return false;
 }
 const WHY = 'What it knows and its warm start would be gone, and the next one would pay for both again.';
