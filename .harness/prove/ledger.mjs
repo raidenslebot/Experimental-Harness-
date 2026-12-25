@@ -4,12 +4,12 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { touch } from './guard.mjs';
-import { appendLine, cost, LEDGER, now, Problem, read, readLines, ROOT, sha, STATE, withLock, write } from '../core/util.mjs';
+import { appendLine, cost, LEDGER, newId, now, Problem, read, readLines, ROOT, sha, STATE, withLock, write } from '../core/util.mjs';
 import { need, value } from '../core/values.mjs';
 
 const WORK = path.join(LEDGER, 'work.jsonl');
 export const NOW = path.join(LEDGER, 'NOW.md');
-const newId = (kind) => `${kind}-${Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0')}`;
+const fresh = (kind) => newId(kind, readLines(WORK).flatMap((e) => [e.id, e.cid]));
 const put = (e) => { withLock('ledger', () => appendLine(WORK, { at: now(), ...e })); return e; };
 const pct = (n) => `${Math.round(n * 10) / 10}%`;
 const git = (...args) => { try { return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true }).trim(); } catch { return ''; } };
@@ -44,7 +44,7 @@ export function start(title, { target, measure } = {}) {
   if (!target || !measure) throw new Problem('Say what perfect looks like (--target "...") and how closeness to it is measured (--measure "a command, a count or a comparison"). Without a measure, no attempt can be judged.');
   const open = [...load().problems.values()].find((p) => !p.done && p.title.toLowerCase() === title.toLowerCase());
   if (open) return `${open.id} is already open for this. ${status(open)}`;
-  const id = newId('P');
+  const id = fresh('P');
   const e = put({ t: 'problem', id, title, target, measure, from: keepState(`${id}/0`) });
   return `${e.id} opened. After every attempt: h try log ${e.id} "<what you changed>" --score <0-100> --by "<how you measured it>" --gaps "<what is still wrong; next gap>"`;
 }
@@ -73,7 +73,10 @@ export function keepState(name) {
   if (!top) return '';
   try {
     fs.mkdirSync(STATE, { recursive: true });
-    if (fs.existsSync(path.resolve(ROOT, top))) fs.copyFileSync(path.resolve(ROOT, top), index);
+    // The copy keeps its age: by that git knows which files may have changed in the moment the index was written, and looks at
+    // their content. A younger copy would hide an edit that left the size as it was.
+    const from = path.resolve(ROOT, top), was = fs.statSync(from, { throwIfNoEntry: false });
+    if (was) { fs.copyFileSync(from, index); fs.utimesSync(index, was.atime, was.mtime); }
     at('add', '-A', '--', '.');
     const tree = at('write-tree');
     if (!tree) return '';
@@ -85,7 +88,7 @@ export function keepState(name) {
   } finally { fs.rmSync(index, { force: true }); }
 }
 export function snap(text) {
-  const id = newId('S');
+  const id = fresh('S');
   const commit = keepState(id);
   if (!commit) throw new Problem('This folder is not a git repository, so there is nothing to keep the state in. Run "git init" first, or copy the files yourself.');
   put({ t: 'snap', id, text: text || '', commit });
@@ -161,7 +164,7 @@ export function why(id, text, o = {}) {
   }
   if (!text) return tree(p);
   const of = o.of ? cause(o.of).cid : '';
-  const e = put({ t: 'cause', id: p.id, cid: newId('C'), of, text, proof: o.proof === true ? '' : o.proof || '' });
+  const e = put({ t: 'cause', id: p.id, cid: fresh('C'), of, text, proof: o.proof === true ? '' : o.proof || '' });
   return `${e.cid} recorded${of ? ` behind ${of}` : ''}${e.proof ? '' : ' without proof, so it is still a guess'}. Ask why ${e.cid} happens: h why ${p.id} "<cause>" --of ${e.cid}. If nothing is behind it: h why ${p.id} --root ${e.cid} --proof "..."`;
 }
 function tree(p) {
@@ -177,7 +180,7 @@ export const guess = {
   add(text, { test, for: f } = {}) {
     if (!text) throw new Problem('Give the guess.');
     if (!test || test === true) throw new Problem('Give --test: the cheapest check that would prove this guess wrong.');
-    const e = put({ t: 'guess', id: newId('G'), text, test, for: f === true ? '' : f || '' });
+    const e = put({ t: 'guess', id: fresh('G'), text, test, for: f === true ? '' : f || '' });
     return `${e.id} recorded as a guess, not a fact. Try to disprove it: ${test}. Then: h guess kill ${e.id} "<evidence>" or h guess confirm ${e.id} "<evidence>"`;
   },
   settle(id, state, evidence) {

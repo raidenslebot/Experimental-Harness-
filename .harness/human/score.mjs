@@ -1,20 +1,22 @@
 // How satisfied the human is, from 1 to 1000, and what they asked for. The code records and compares; tier 1 and the
 // judge weigh. A rise counts only after a reader who knows neither the score nor the reasons has reached it too.
 import path from 'node:path';
+import { config } from '../core/config.mjs';
 import { appendLine, CODE, keptJson, now, Problem, readLines, withLock } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { DIR } from './record.mjs';
 
 export const REVIEWS = path.join(DIR, 'reviews.jsonl'), ASKS = path.join(DIR, 'asks.jsonl');
-export const charter = () => keptJson(path.join(CODE, 'human', 'charter.json'));
+// A project may start elsewhere than at the bottom, when the human wants its own work to come first there.
+export const charter = () => { const c = keptJson(path.join(CODE, 'human', 'charter.json')), start = config().scoreStart; return start == null ? c : { ...c, scale: { ...c.scale, start }, scoring: c.scoring.map((x) => x.replace('starts at 1.', `starts at ${start}.`)) }; };
 const log = () => readLines(REVIEWS);
 export const reviews = () => log().filter((r) => r.by !== 'judge');
 export const readings = () => log().filter((r) => r.by === 'judge');
 export const lastReview = () => reviews().at(-1) || null;
-// The score that stands. A fall counts at once. A rise waits for the judge's reading, and the lower of the two stands.
+// The score that stands. A review that leaves it where it was changes nothing. A fall counts at once. A rise waits for the judge's reading, and the lower of the two stands.
 export function score() {
   let s = charter().scale.start;
-  for (const r of log()) s = r.by === 'judge' ? r.result : Math.min(s, r.score);
+  for (const r of log()) s = r.by === 'judge' ? r.result : (r.score < (r.old ?? Infinity) ? Math.min(s, r.score) : s);
   return s;
 }
 // Reviews that the judge has not read yet.

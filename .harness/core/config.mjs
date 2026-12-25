@@ -22,11 +22,15 @@ export const DEFAULTS = {
       '.claude/agents/{manager,worker,scout,artist,judge,dreamer}.md', '.claude/skills/{solve,lead,improve,tailor,harness-*}/**', '.claude/output-styles/harness.md'],
   },
   adapters: [],
+  // Whether one conversation leads and every other one in this folder only works behind the guards. The score it starts with.
+  oneLeader: false,
+  scoreStart: null,
   // Commands that count as checking the work, as regular expressions.
   verify: ['\\b(test|tests|check|verify|lint|build|compile|pytest|jest|vitest|msbuild|dotnet|cargo|tsc|make|gradle|mvn|go (test|vet|build))\\b'],
   guard: {
     // Shell commands: { match: regex, unless?: regex, roles?: [...], and one of deny, ask or note: "why" }.
     commands: [
+      { match: '\\.harness[\\\\/]+(?:off\\.(?:mjs|cmd)|on\\.cmd)', unless: '^\\s*(?:cat|head|tail|rg|grep|git|ls|dir|type|Get-Content|Select-String)\\b[^|;&>]*$', deny: 'That switch belongs to the human: they write "harness off" or "harness on" in the chat.' },
       { match: '(?:ledger[\\\\/]+human|state[\\\\/]+(?:live|yes))', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|Get-Content|Select-String)\\b[^>]*$', deny: RECORD },
     ],
     // Files that Edit and Write may touch only under conditions: { match: glob, except?: glob, roles?: [...], and one of deny, ask or note }.

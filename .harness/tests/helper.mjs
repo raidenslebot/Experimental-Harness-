@@ -58,14 +58,16 @@ export function project(t, files = {}, { values = VALUES, own = {}, git = false,
   // Outside the project, as in real life; otherwise the project's own index and snapshots would see it change.
   const app = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'h-home-')));
   let inside = null;
-  t.after(async () => { await inside?.close(); for (const d of [dir, app]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
+  // Windows deletes no folder that a process still stands in, so whatever a test started ends first.
+  const ends = [];
+  t.after(async () => { for (const end of ends) await end(); await inside?.close(); for (const d of [dir, app]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   copyHarness(SOURCE, home);
   fs.rmSync(path.join(home, 'base.json'), { force: true });
   const put = (f, text) => { fs.mkdirSync(path.dirname(at(f)), { recursive: true }); fs.writeFileSync(at(f), text); };
   put('.harness/project.json', JSON.stringify({ name: 'Test', harness: 'Test Harness', goals: 'Pass.', ...own }));
   if (Object.keys(values).length) put('.harness/ledger/values.jsonl', `${Object.entries(values).map(([name_, value]) => JSON.stringify({ at: '2026-01-01T00:00:00Z', name: name_, value, why: 'test', by: 'test' })).join('\n')}\n`);
   for (const [f, text] of Object.entries(files)) put(f, text);
-  const env = { HARNESS_QUIET: '1', CLAUDE_CONFIG_DIR: app };
+  const env = { HARNESS_QUIET: '1', CLAUDE_CONFIG_DIR: app, CLAUDE_CODE_SESSION_ID: '' };
   function run(cmd, args) { const r = node(dir, ['-e', 'const r=require("node:child_process").spawnSync(process.argv[1],process.argv.slice(2),{encoding:"utf8"});process.stdout.write(r.stdout||"");process.stderr.write(r.stderr||"");process.exitCode=r.status', cmd, ...args]); return `${r.stdout}${r.stderr}`; }
   if (git) { run('git', ['init', '-q', '-b', 'main']); fs.appendFileSync(at('.git/info/exclude'), '.harness/ledger/\n.harness/lessons/\n'); run('git', ['add', '-A']); run('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'start']); }
   // A command in a process of its own; returns what it printed, code says whether it succeeded.
@@ -88,16 +90,18 @@ export function project(t, files = {}, { values = VALUES, own = {}, git = false,
     const birth = (id, role, description = '', { prompt = 'Do it.', by = {} } = {}) => {
       const use = `toolu_${id}`, refused = refusal(hook('PreToolUse', { tool_name: 'Agent', tool_use_id: use, tool_input: { subagent_type: role, description, prompt }, ...by }));
       if (refused) return { id, refused, told: '' };
+      // The app writes its note and the record only once the event is answered.
+      const told = context(hook('SubagentStart', { agent_id: id, agent_type: role }));
       meta(id, { agentType: role, toolUseId: use, description, spawnDepth: by.agent_id ? 2 : 1, ...(by.agent_id ? { parentAgentId: by.agent_id } : {}) });
       lines(agentFile(id), [asked(prompt)]);
-      return { id, refused: '', told: context(hook('SubagentStart', { agent_id: id, agent_type: role })) };
+      return { id, refused: '', told };
     };
     let n = 0;
     const report = (id, role, text) => { n += 1; lines(agentFile(id), [step(`end-${id}-${n}`, { output_tokens: 10 }, [{ type: 'text', text }])]); return hook('SubagentStop', { agent_id: id, agent_type: role, last_assistant_message: text, agent_transcript_path: agentFile(id), stop_hook_active: false }); };
     return { session, transcript, agentFile, hook, pipe, ask, meta, birth, report };
   }
   const errors = () => { try { return fs.readFileSync(at('.harness/state/errors.log'), 'utf8'); } catch { return ''; } };
-  return { dir, app, env, at, put, run, h, chat, lines, errors, ...chat('s1'), read: (f) => fs.readFileSync(at(f), 'utf8'), exists: (f) => fs.existsSync(at(f)) };
+  return { dir, app, env, ends, at, put, run, h, chat, lines, errors, ...chat('s1'), read: (f) => fs.readFileSync(at(f), 'utf8'), exists: (f) => fs.existsSync(at(f)) };
 }
 export const context = (r) => r?.hookSpecificOutput?.additionalContext || '';
 export const refusal = (r) => (r?.hookSpecificOutput?.permissionDecision === 'deny' ? r.hookSpecificOutput.permissionDecisionReason : '');

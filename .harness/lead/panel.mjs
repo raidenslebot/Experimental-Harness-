@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { now, Problem, readJson, STATE, writeJson } from '../core/util.mjs';
+import { now, Problem, read, STATE, writeJson } from '../core/util.mjs';
 import { decide, value } from '../core/values.mjs';
 import { pending } from '../human/record.mjs';
 import { lastReview, score } from '../human/score.mjs';
@@ -12,7 +12,8 @@ import { look } from './minds.mjs';
 import { limit, line, showTime } from './usage.mjs';
 
 const FILE = path.join(STATE, 'panel.json'), OFF = path.join(STATE, 'off.json'), RESTING = path.join(STATE, 'resting.json');
-export const off = () => readJson(OFF, null);
+// The file itself is the switch: also a damaged one keeps everything off until the human switches it on again.
+export const off = () => (read(OFF) === null ? null : safe(() => JSON.parse(read(OFF)), {}));
 const safe = (fn, or = null) => { try { return fn() ?? or; } catch { return or; } };
 export function panel() {
   const s = slots(), busy = working(), l = safe(() => limit()), w = safe(() => limit('seven_day')), rows = safe(() => look(), []), last = lastReview();

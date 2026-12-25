@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parentPort } from 'node:worker_threads';
 import { refresh } from '../lead/panel.mjs';
+import { blind } from './blind.mjs';
 import { lines } from './commands.mjs';
 import { handle } from './events.mjs';
 import { logError } from './memo.mjs';
@@ -12,7 +13,7 @@ parentPort.on('message', async ({ id, kind, data }) => {
   let text = '', ok = true;
   try {
     if (kind === 'event') { const r = await handle(data); text = typeof r === 'string' ? r : r ? JSON.stringify(r) : '{}'; } else if (kind === 'ask') ({ ok, text } = await lines(data.q, data.text, data.who));
-  } catch (e) { logError(e, `brain ${kind}`); ok = kind === 'event'; text = kind === 'event' ? '{}' : `The harness itself failed: ${e?.message || e}`; }
+  } catch (e) { logError(e, `brain ${kind}`); ok = kind === 'event'; text = kind === 'event' ? JSON.stringify(blind(data, e)) : `The harness itself failed: ${e?.message || e}`; }
   parentPort.postMessage({ id, ok, text });
   setImmediate(() => { try { refresh(); } catch (e) { logError(e, 'panel'); } });
 });

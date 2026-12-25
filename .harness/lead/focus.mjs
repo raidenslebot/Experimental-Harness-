@@ -5,7 +5,7 @@ import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { transcriptDirs, transcripts } from './meter.mjs';
 import { lastReview } from '../human/score.mjs';
-import { events } from '../core/transcript.mjs';
+import { begunAt, events, placeOf } from '../core/transcript.mjs';
 import { appendLine, Problem, readLines, short, STATE } from '../core/util.mjs';
 
 const LOG = path.join(STATE, 'focus.jsonl');
@@ -27,11 +27,9 @@ export function shares(since = Date.parse(lastReview()?.at || 0) || 0) {
   for (const dir of transcriptDirs()) for (const f of transcripts(dir)) {
     if (fs.statSync(f).mtimeMs < since) continue;
     const agent = /[\\/]subagents[\\/]|[\\/]agent-/.test(f);
-    let begun = 0;
-    const byId = new Map();
-    for (const e of events(f)) {
+    const byId = new Map(), begun = agent ? begunAt(f) : 0;
+    for (const e of events(f, { from: placeOf(f, since) })) {
       const t = Date.parse(e.timestamp);
-      if (!begun && t) begun = t;
       const u = e.type === 'assistant' && e.message?.usage;
       if (!u || t < since) continue;
       const n = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);

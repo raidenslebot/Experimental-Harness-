@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { CODE, HOME, now, read, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { blind } from './blind.mjs';
 import { logError } from './memo.mjs';
 
 export const TOOL = {
@@ -54,15 +55,19 @@ async function ready() {
   })();
   await starting; return brain;
 }
-const NOTHING = { event: '{}', ask: 'The harness had to start again. Ask once more.' };
+// Without an answer, what could change something is refused; everything else goes on.
+const nothing = (kind, data, why) => (kind === 'event' ? JSON.stringify(blind(data, why)) : 'The harness had to start again. Ask once more.');
 async function ask(kind, data, again = true) {
   const b = await ready();
   return new Promise((done) => {
-    count += 1; const id = count, since = Date.now(), most = kind === 'event' ? value('serve.patience') : null;
+    count += 1; const id = count, since = Date.now(), most = value('serve.patience');
     // Nobody waits for an event that takes too long. If nothing at all was heard since, the thread hangs and is replaced.
-    const timer = most && setTimeout(() => { b.open.delete(id); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most} s`), 'serve'); done({ ok: true, text: NOTHING.event }); if (b.heard <= since) b.w.terminate(); }, most * 1000);
-    const end = (r) => { clearTimeout(timer); done(r); };
-    b.open.set(id, { done: end, lost: () => end(again ? ask(kind, data, false) : { ok: kind === 'event', text: NOTHING[kind] }) });
+    const timer = kind === 'event' && most && setTimeout(() => { b.open.delete(id); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most} s`), 'serve'); done({ ok: true, text: nothing(kind, data, `it took longer than ${most} s`) }); if (b.heard <= since) b.w.terminate(); }, most * 1000);
+    // A question may take its time, as long as the thread still answers a sign of life in between. Whoever asks does nothing else
+    // until the answer comes, so no event would ever show that the thread hangs.
+    const watch = kind === 'ask' && most && setInterval(() => ask('event', { hook_event_name: 'Alive' }).catch(() => {}), most * 1000);
+    const end = (r) => { clearTimeout(timer); clearInterval(watch); done(r); };
+    b.open.set(id, { done: end, lost: () => end(again ? ask(kind, data, false) : { ok: kind === 'event', text: nothing(kind, data, 'its process ended') }) });
     b.w.postMessage({ id, kind, data });
   });
 }
@@ -95,7 +100,7 @@ export function serve() {
       if (!l.trim()) continue;
       let m; try { m = JSON.parse(l); } catch { continue; }
       if (m.id === undefined || !m.method) continue;
-      answer(m).then((r) => send(r ? { id: m.id, result: r } : { id: m.id, error: { code: -32601, message: 'Unknown method' } }), (e) => { logError(e, `serve ${m.method}`); send(m.method === 'tools/call' ? { id: m.id, result: { content: [{ type: 'text', text: m.params?.name === 'event' ? '{}' : `The harness itself failed: ${e?.message || e}` }], isError: m.params?.name !== 'event' } } : { id: m.id, error: { code: -32603, message: String(e?.message || e) } }); });
+      answer(m).then((r) => send(r ? { id: m.id, result: r } : { id: m.id, error: { code: -32601, message: 'Unknown method' } }), (e) => { logError(e, `serve ${m.method}`); send(m.method === 'tools/call' ? { id: m.id, result: { content: [{ type: 'text', text: m.params?.name === 'event' ? nothing('event', m.params.arguments || {}, e) : `The harness itself failed: ${e?.message || e}` }], isError: m.params?.name !== 'event' } } : { id: m.id, error: { code: -32603, message: String(e?.message || e) } }); });
     }
   });
   return new Promise((done) => { process.stdin.on('end', () => done(0)); process.stdin.on('close', () => done(0)); }).then(() => process.exit(0));

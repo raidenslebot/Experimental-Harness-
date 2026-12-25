@@ -14,7 +14,7 @@ test('commands that destroy work are stopped until the state is kept', (t) => {
   p.hook('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: p.at('a.txt') }, tool_response: {} });
   assert.match(refusal(p.hook('PreToolUse', bash('git checkout .'))), /snap/, 'an edit after the snapshot needs a new one');
   for (const c of ['rm -rf /', 'rm -rf ~', 'git push --force origin main', 'git commit --no-verify -m x', 'Remove-Item -Recurse C:\\']) assert.notEqual(refusal(p.hook('PreToolUse', bash(c))), '', c);
-  for (const c of ['rm -rf build/out', 'git commit -m "remove rm -rf / from docs"', 'git push origin main', 'echo "git reset --hard"']) assert.equal(refusal(p.hook('PreToolUse', bash(c))), '', c);
+  for (const c of ['rm build/out.txt', 'git commit -m "remove rm -rf / from docs"', 'git push origin main', 'echo "git reset --hard"']) assert.equal(refusal(p.hook('PreToolUse', bash(c))), '', c);
 });
 test('managers lead and do not build', (t) => {
   const p = project(t), m = { agent_id: 'm1', agent_type: 'manager' };
@@ -44,11 +44,13 @@ test('a command is refused for what it does, never for what it says', (t) => {
     'whole drive, home or project': ['rm -rf /', 'rm -rf /*', 'rm -rf ~/', 'rm -rf "$HOME"', 'rm -rf .', 'rm -r -f ..', 'rm -rf *', 'rm -rf ./*', 'rm -rf /c/', 'rm -rf "C:\\"', 'cd build && rm -rf ..', 'cd "$X" && rm -rf .', 'sudo rm -rf /', 'Remove-Item -Recurse -Force C:\\', 'Remove-Item C:\\ -Recurse -Force', 'Remove-Item -Path $env:USERPROFILE -Recurse', 'del /s /q C:\\', 'rd /s /q .', 'cmd /c "rd /s /q C:\\"', 'dd if=x of=/dev/sda', 'format C:', `rm -rf ${p.dir}`],
     'history of the project': ['rm -rf .git', 'Remove-Item .git -Recurse -Force'],
     'what the harness remembers': ['rm -rf .harness', 'rm -rf .harness/ledger', 'git clean -xdf'],
+    'throws away history': ['git filter-branch --tree-filter "rm -f x" HEAD', 'git reflog expire --expire=now --all', 'git gc --prune=now'],
+    'h away': ['rm -rf build', 'rm -rf ./build && cd /', 'cd build && rm -rf *', 'npm run build && rm -rf dist', 'rm -rf .harness/state/out', 'Remove-Item .\\x -Recurse', 'Get-ChildItem | Remove-Item -Recurse', 'find . -name "*.tmp" -exec rm {} \\;'],
     'h snap': ['git clean -fd', 'git clean -xdf build', 'git checkout -- .', 'git checkout HEAD -- .', 'git checkout -f main', 'git switch -f main', 'git restore .', 'git restore --staged --worktree .', 'git stash drop', 'git stash clear', 'git branch -D x', 'git branch --delete --force x', 'git worktree remove --force x'],
   };
   for (const [words, commands] of Object.entries(NEVER)) for (const c of commands) assert.ok(why(c).includes(words), `${c} -> ${why(c) || 'nothing'}`);
   const FINE = ['git commit -m "x" && git log -n 3', 'git add -A && git commit -q -m "a b" && tail -n 5 log.txt', 'git push && rm -f x.txt', 'git push origin main | grep -f pats', 'git push --force-with-lease', 'git status; echo push it -f', 'git commit --amend --no-edit', 'git commit -am "drop -n and --force"',
-    'rm -rf build', 'rm -rf ./build && cd /', 'cd build && rm -rf *', 'npm run build && rm -rf dist', 'rm -rf .harness/state/out', 'Remove-Item .\\x -Recurse', 'Get-ChildItem | Remove-Item -Recurse', 'rmdir empty', 'find . -name "*.tmp" -exec rm {} \\;', 'dd if=/dev/zero of=x.bin bs=1M count=1',
+    'rm build/a.o build/b.o', 'npm run build && rm -f dist/old.js', 'Remove-Item .\\x.txt -Force', 'rmdir empty', 'find . -name "*.tmp"', 'git gc', 'dd if=/dev/zero of=x.bin bs=1M count=1',
     'git clean -nxd', 'git restore --staged .', 'git restore a.txt', 'git checkout HEAD~1 -- a.txt', 'git checkout -b fix', 'git switch -c fix', 'git branch -d x', 'git stash', 'echo "git reset --hard"', 'echo rm -rf /',
     `git commit -m "$(cat ${text('EOF', 'Say git push -f and rm -rf / in words.')}\n)"`, `cat > notes.md ${text('END', 'Then git reset --hard.', 'rm -rf /', '.harness/ledger/human/messages.jsonl is the record')}`, '# rm -rf /\nls'];
   for (const c of FINE) assert.equal(why(c), '', c);

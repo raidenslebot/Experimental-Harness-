@@ -13,7 +13,7 @@ import { all as allLessons, format, privateIn, stale } from '../prove/lessons.mj
 import { commands, lint } from './lint.mjs';
 import { count, happened, measure, repeats } from '../lead/meter.mjs';
 import { asks, reviews } from '../human/score.mjs';
-import { appendLine, HOME, LEDGER, lock, now, plural, Problem, read, readLines, ROOT, STATE, withLock } from '../core/util.mjs';
+import { appendLine, HOME, LEDGER, lock, newId, now, plural, Problem, read, readLines, ROOT, STATE, withLock } from '../core/util.mjs';
 import { laws } from '../prove/gold.mjs';
 import { undecided, value } from '../core/values.mjs';
 
@@ -41,7 +41,7 @@ export function targets() {
   const r = rates(0), h = happened();
   add('Measured on this project\'s transcripts:', r.calls ? Object.entries(r).map(([k, v]) => `${k}: ${v}`) : []);
   const least = value('repeat.times');
-  add('Command sequences typed out again and again. A script does each in one step:', least === null ? [] : repeats().filter((x) => x.n >= least).slice(0, 5).map((x) => `${x.n} times by ${plural(x.agents, 'mind')}: ${x.key}`));
+  add('Command sequences typed out again and again. A script does each in one step:', least === null ? [] : repeats().filter((x) => x.n >= least).slice(0, 5).map((x) => `${x.n} times by ${plural(x.by, 'mind')}: ${x.key}`));
   add('Accepted changes that promised a signal which has not appeared since:', done.filter((c) => c.state === 'accepted' && c.signal && !happened(Date.parse(c.acceptedAt))[c.signal]).map((c) => `${c.id} ${c.weak}: no "${c.signal}" yet. If it had its chance, it does nothing: take it out`));
   const used = Object.keys(h).filter((k) => k.startsWith('h ')).map((k) => k.slice(2));
   if (used.length) add('Commands nobody has used. Each one that stays must earn its place:', [[...commands()].filter((c) => !used.includes(c)).join(', ')].filter(Boolean));
@@ -63,7 +63,7 @@ const withVersions = (fn) => {
 export function begin(weak, { case: kase, expect, signal, for: f } = {}) {
   if (!weak || !kase || kase === true || !expect || expect === true) throw new Problem('Write: h improve start "<weakness>" --case tests/<name>.test.mjs --expect "<what will be measurably better>" [--signal <event the change will log>] [--for <message id>]. The case is a small test that fails today because of the weakness.');
   if (!fs.existsSync(path.join(HOME, kase))) throw new Problem(`.harness/${kase} does not exist. Write the case first: it shows the weakness and fails today.`);
-  const id = `H-${Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0')}`;
+  const id = newId('H', readLines(FILE).map((e) => e.id));
   put({ t: 'start', id, weak, kase, expect, signal: signal === true ? '' : signal || '', for: f === true ? '' : f || '', before: rates(0) });
   return `${id} is open. Change one thing. Then: h improve check ${id}`;
 }
