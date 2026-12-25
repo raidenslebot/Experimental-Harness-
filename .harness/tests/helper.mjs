@@ -14,7 +14,7 @@ for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_
 const DECIDED = {
   'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'ask.size': 60000, 'ask.atonce': 4, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000, 'index.past': 1000,
   'match.path': 0.6, 'match.sure': 0.95, 'match.lesson': 0.4, 'match.same': 0.5, 'lessons.size': 300, 'lessons.trust': 2, 'pack.size': 200,
-  'attempt.gain': 5, 'attempt.stepBack': 3, 'errors.repeat': 3, 'steps.single': 20, 'report.returns': 1, 'hands.steps': 100,
+  'attempt.gain': 5, 'attempt.stepBack': 3, 'errors.repeat': 3, 'report.returns': 1,
   'budget.manager': 0, 'budget.worker': 1000, 'budget.artist': 0, 'budget.dreamer': 0, 'budget.warn': 0.8,
   'seat.manager': 'sonnet', 'seat.worker': 'haiku', 'seat.artist': 'opus', 'seat.judge': 'sonnet', 'seat.dreamer': 'opus',
   'effort.manager': 'high', 'effort.worker': 'xhigh', 'effort.artist': 'high', 'effort.judge': 'high', 'effort.dreamer': 'high',
