@@ -22,8 +22,15 @@ export const standingLines = () => (Array.isArray(config().standing) ? config().
 export function staffing(rows, standing = []) {
   const live = rows.filter((a) => !a.stopped);
   const open = standing.filter((l) => !live.some((a) => String(a.task || '').toLowerCase().includes(l.toLowerCase())));
-  const faults = rows.filter((a) => a.stopped).flatMap((a) => a.trouble.filter((t) => t.mend).map((t) => ({ id: a.id, t: t.t, text: t.text }))).sort((x, y) => x.t - y.t);
+  // A fault leaves when somebody is on it: a live mind under the same name as the stopped one (its kept knowledge goes on there).
+  const faults = rows.filter((a) => a.stopped && !(a.name && live.some((x) => x.name === a.name))).flatMap((a) => a.trouble.filter((t) => t.mend).map((t) => ({ id: a.id, t: t.t, text: t.text }))).sort((x, y) => x.t - y.t);
   return { open, faults };
+}
+// The same lines the watch says, for a message that has to show them: each one a status, never an instruction.
+// Stopped minds are needed too: a fault belongs to the mind that stopped on it.
+export function gapLines(rows = look({ all: true }), standing = standingLines()) {
+  const gaps = staffing(rows, standing);
+  return [...gaps.faults.map((f) => `Mend now, nobody on it: ${f.text}`), ...gaps.open.map((l) => `Line of work with nobody on it: ${l}`)];
 }
 
 function known(session) {
@@ -91,8 +98,9 @@ export function watch(print) {
       for (const t of a.trouble) tell(`${a.id} ${t.t}`, `${who}: ${t.text}`);
       if (a.quiet) tell(`${a.id} quiet ${a.step.at}`, `${who}: ${a.quiet}, last: ${a.step.text}`);
     }
-    const gaps = staffing(look(), standingLines());
-    for (const f of gaps.faults) tell(`mend ${f.id} ${f.t}`, `Mend now, nobody on it: ${f.text}`);
+    // The faults belong to stopped minds, so they are read from every mind; the open lines from the live ones.
+    const gaps = staffing(look(), standingLines()), faults = staffing(look({ all: true }), []).faults;
+    for (const f of faults) tell(`mend ${f.id} ${f.t}`, `Mend now, nobody on it: ${f.text}`);
     // A standing line is said once for each time it has nobody on it, and is said again only after somebody has taken it up.
     for (const l of standingLines()) { if (gaps.open.includes(l)) tell(`open ${l}`, `Line of work with nobody on it: ${l}`); else told.delete(`open ${l}`); }
     estimate();

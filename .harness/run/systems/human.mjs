@@ -9,6 +9,7 @@ import { judged as readScores, packet, sheet } from '../../human/review.mjs';
 import { lastReview, lock, readingDue, score } from '../../human/score.mjs';
 import { line as voice } from '../../human/voice.mjs';
 import { meet } from '../../human/takeover.mjs';
+import { gapLines } from '../../lead/minds.mjs';
 import { fit } from '../host.mjs';
 import { ERRORS, forget, mail, once, post, quiet, seen, times } from '../memo.mjs';
 
@@ -22,6 +23,14 @@ export async function start(e) {
   const waiting = record.pending(), old = waiting.filter((p) => p.old), now_ = waiting.filter((p) => !p.old);
   e.notes.push(meet(e.caller, true), voice('start', e.session_id), once(e.session_id, 'carry') ? await quiet('carry', () => carry(e.session_id)) : '', now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : '');
 }
+// What stays above a newer message: the weighting the human set in the last message, and what the project declared as standing that
+// has nobody on it or is known broken and mendable now. Each line states a status; none of them hands anybody a task. Silent when
+// there is nothing to say.
+export function kept() {
+  const r = lastReview(), order = r && r.share > 0 ? [`The weighting of work the human set in the last message: ${r.share}% of the tokens go to the harness, and the ${r.first} comes first: ${r.next}`] : [];
+  let gaps = []; try { gaps = gapLines(); } catch { gaps = []; }
+  return [...order, ...gaps].join('\n');
+}
 export function said(e) {
   const text = e.prompt || '';
   e.notes.push(mail());
@@ -33,7 +42,8 @@ export function said(e) {
   // Until it is reviewed, nobody can know whether it brings new work.
   lock();
   // The last words before the work are the ones that carry furthest.
-  e.notes.push(sheet(rec, { full: once(e.session_id, 'form') }), voice('human', e.session_id));
+  // Above the newest message, so that a standing order or a broken part that waits is seen before what was just said.
+  e.notes.push(kept(), sheet(rec, { full: once(e.session_id, 'form') }), voice('human', e.session_id));
   return null;
 }
 const LOOK = /^(?:Read|Grep|Glob|ToolSearch|LSP)$|get_usage$/;
