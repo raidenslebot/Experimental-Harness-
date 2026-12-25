@@ -8,12 +8,17 @@ import { costOf, prices, transcriptDirs, transcripts } from './meter.mjs';
 import { events, isAgentFile } from '../core/transcript.mjs';
 import { appendLine, keptJson, Problem, readJson, readLines, short, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { learn, WINDOW, weekPlan, worked } from './week.mjs';
 
 const READINGS = path.join(STATE, 'usage.jsonl'), SEEN = path.join(STATE, 'usage-seen.json'), CLOCK = path.join(STATE, 'clock.json');
+// A weekly limit of one seat alone is not the week's limit.
+const week = (label) => { const own = /fable|opus|sonnet|haiku/i.exec(label)?.[0].toLowerCase(); return own ? `seven_day_${own}` : 'seven_day'; };
 const LIMITS = { five_hour: '5-hour limit', seven_day: 'weekly limit', spend_limit: 'spend limit' };
 
 // The real time, in ms: the computer's clock corrected by what a server's clock said.
 export const realNow = () => Date.now() + (keptJson(CLOCK, null)?.offMs || 0);
+// How far the computer's clock is ahead of the real time, in ms, or null while nobody has compared it.
+export const clockAhead = () => { const c = keptJson(CLOCK, null); return c ? -c.offMs || 0 : null; };
 export async function checkClock(hosts = ['https://api.anthropic.com', 'https://www.google.com', 'https://github.com']) {
   for (const h of hosts) try {
     const before = Date.now();
@@ -73,7 +78,7 @@ export function readAnswer(answer, source) {
     if (typeof o.text === 'string' && !('used_percentage' in o)) { try { walk(JSON.parse(o.text), name); } catch { const t = textLimits(o.text); Object.assign(found, t); } }
     const used = o.used_percentage ?? o.utilization ?? o.percent_used ?? o.percentUsed ?? o.usedPercent ?? o.percent;
     const resets = o.resets_at ?? o.resetsAt ?? o.reset_at ?? o.resetAt ?? o.reset;
-    if (Number.isFinite(Number(used)) && used !== null && used !== undefined) { const label = `${name} ${o.name || ''} ${o.type || ''} ${o.window || ''} ${o.label || ''}`.toLowerCase(); const key = /week|seven|7.?d/.test(label) ? 'seven_day' : /spend|month|extra/.test(label) ? 'spend_limit' : /5.?h|five|session/.test(label) ? 'five_hour' : ''; if (key && !found[key]) found[key] = { used: Number(used), resets }; }
+    if (Number.isFinite(Number(used)) && used !== null && used !== undefined) { const label = `${name} ${o.name || ''} ${o.type || ''} ${o.window || ''} ${o.label || ''}`.toLowerCase(); const key = /week|seven|7.?d/.test(label) ? week(label) : /spend|month|extra/.test(label) ? 'spend_limit' : /5.?h|five|session/.test(label) ? 'five_hour' : ''; if (key && !found[key]) found[key] = { used: Number(used), resets }; }
     for (const [k, x] of Object.entries(o)) if (x && typeof x === 'object') walk(x, k);
   };
   walk(v, '');
@@ -81,12 +86,12 @@ export function readAnswer(answer, source) {
 }
 function textLimits(t) {
   const out = {};
-  for (const l of t.split('\n')) { const p = /(\d+(?:\.\d+)?)\s*%/.exec(l); if (!p) continue; const key = /5[\s-]*h|five|session/i.test(l) ? 'five_hour' : /week|7[\s-]*d|seven/i.test(l) ? 'seven_day' : ''; if (key && !out[key]) out[key] = { used: +p[1], resets: /resets?\s*(?:at|in|:)?\s*(.+)$/i.exec(l)?.[1] }; }
+  for (const l of t.split('\n')) { const p = /(\d+(?:\.\d+)?)\s*%/.exec(l); if (!p) continue; const key = /5[\s-]*h|five|session/i.test(l) ? 'five_hour' : /week|7[\s-]*d|seven/i.test(l) ? week(l) : ''; if (key && !out[key]) out[key] = { used: +p[1], resets: /resets?\s*(?:at|in|:)?\s*(.+)$/i.exec(l)?.[1] }; }
   return out;
 }
 const fromText = (t, source) => saveReading(textLimits(t), source);
 // "You've hit your session limit · resets 2:30pm (Zone)": the limit is used up.
-export function fromLimitMessage(t) { const m = /hit your (session|weekly|[\w ]+?) limit.*?resets?\s+(.+)/i.exec(t); return m ? saveReading({ [/week/i.test(m[1]) ? 'seven_day' : 'five_hour']: { used: 100, resets: m[2] } }, 'limit message') : null; }
+export function fromLimitMessage(t) { const m = /hit your (session|weekly|[\w ]+?) limit.*?resets?\s+(.+)/i.exec(t); return m ? saveReading({ [/week/i.test(m[1]) ? week(m[1]) : 'five_hour']: { used: 100, resets: m[2] } }, 'limit message') : null; }
 
 // The mod inside the app writes down the plan's own limits. That is the best source there is, so it is taken in whenever
 // it is newer than what is known.
@@ -142,9 +147,9 @@ export function counted(ms) {
       // One answer is written as several lines that repeat its use; only what is new counts.
       const old = x.id === e.message.id ? x : { size: 0, cost: 0 };
       const t = Math.max(0, now.size - old.size), c = now.cost === null ? null : Math.max(0, now.cost - (old.cost || 0));
-      const key = Math.floor(at / 6e4), b = m.minutes[key] || (m.minutes[key] = { main: 0, agents: 0, cost: 0, unpriced: 0 });
+      const key = Math.floor(at / 6e4), b = m.minutes[key] || (m.minutes[key] = { main: 0, agents: 0, cost: 0, unpriced: 0, by: {} });
       b[x.agent ? 'agents' : 'main'] += t; x.sum += t;
-      if (c === null) b.unpriced += t; else b.cost += c;
+      if (c === null) b.unpriced += t; else { b.cost += c; (b.by ||= {})[e.message.model] = (b.by[e.message.model] || 0) + c; }
       Object.assign(x, { id: e.message.id, size: Math.max(now.size, old.size), cost: Math.max(now.cost || 0, old.cost || 0) });
     }
   }
@@ -156,6 +161,7 @@ export function counted(ms) {
   return m;
 }
 const between = (m, a, b) => { const o = { main: 0, agents: 0, cost: 0, unpriced: 0 }; for (const [k, v] of Object.entries(m.minutes)) if (k * 6e4 >= a && k * 6e4 < b) for (const x of Object.keys(o)) o[x] += v[x]; return o; };
+const seats = (m, a, b) => { const o = {}; for (const [k, v] of Object.entries(m.minutes)) if (k * 6e4 >= a && k * 6e4 < b) for (const [s, c] of Object.entries(v.by || {})) o[s] = (o[s] || 0) + c; return o; };
 const ESTIMATE = path.join(STATE, 'usage-estimate.json');
 // The share used right now: the last reading plus what was used here since, at the rate the readings of this window show.
 export function estimate() {
@@ -168,26 +174,56 @@ export function estimate() {
   const per = last.used > first.used && unit(done) ? unit(done) / (last.used - first.used) : null;
   const w = value('usage.window'), nowMs = realNow(), recent = w === null ? null : between(m, nowMs - w * 6e4, Infinity);
   const sizes = Object.values(m.files).filter((f) => f.agent && f.sum).map((f) => f.sum).sort((a, b) => a - b), whole = between(m, begin, Infinity);
-  const e = { at: realNow(), resets: l.resets, used: per === null ? l.used : Math.min(100, Math.round((l.used + unit(since) / per) * 10) / 10), read: l.used, readAt: l.at, main: whole.main, agents: whole.agents, perPercent: per === null ? null : (done.main + done.agents) / (last.used - first.used), agentSize: sizes[Math.floor(sizes.length / 2)] || null, pace: per === null || !recent ? null : unit(recent) / per / Math.min(w, Math.max(1, (nowMs - begin) / 6e4)) };
+  const e = { at: realNow(), resets: l.resets, used: per === null ? l.used : Math.min(100, Math.round((l.used + unit(since) / per) * 10) / 10), read: l.used, readAt: l.at, main: whole.main, agents: whole.agents, perPercent: per === null ? null : (done.main + done.agents) / (last.used - first.used), agentSize: sizes[Math.floor(sizes.length / 2)] || null, by: last.at > first.at ? seats(m, first.at, last.at) : {}, moved: last.used - first.used, pace: per === null || !recent ? null : unit(recent) / per / Math.min(w, Math.max(1, (nowMs - begin) / 6e4)) };
   writeJson(ESTIMATE, e);
   return e;
 }
 // The last estimate if it belongs to this window and is newer than the reading.
 const estimated = (l) => { const e = keptJson(ESTIMATE, null); return e && l.resets && Math.abs(e.resets - l.resets) < 6e4 && e.at >= l.at ? e : null; };
 
+// Everything known about the week: how much of it a window costs, and how far this window may go because of it.
+function weekNow(l) {
+  const w = limit('seven_day'), target = value('week.target'), lead = value('week.lead'), full = value('usage.target');
+  if (!w || w.over || !w.resets || target === null || lead === null || full === null) return null;
+  const rows = all().filter((r) => r.limits.five_hour?.resets && r.limits.seven_day?.resets).map((r) => ({ at: r.at, five: r.limits.five_hour, week: r.limits.seven_day }));
+  const now = realNow(), known = learn(rows), habit = worked(rows, now), five = l && !l.over && l.resets ? { used: l.used, resets: l.resets } : null;
+  // The week moves with the window, so what was counted since the week was read is added to it as well.
+  const then = five && rows.findLast((r) => Math.abs(r.five.resets - five.resets) < 6e4), since = known && then && then.week.used === w.used ? Math.max(0, five.used - then.five.used) : 0;
+  const used = Math.min(100, w.used + since * (known?.best || 0));
+  return { ...weekPlan({ now, week: { used, resets: w.resets }, five, full, target, lead, cost: known, share: habit.share }), read: w.used, lead, habit, at: w.at };
+}
+// target is the goal of this window: the human's for every window, or less where the week needs it (by: 'week'). alone: only
+// tier 1 works, until "until". held: the week is too far ahead for anybody new.
 export function plan() {
-  const target = value('usage.target'), lead = value('usage.lead'), l = limit();
-  if (!l) return { known: false };
-  if (l.over) return { known: true, fresh: true, l };
-  const e = estimated(l);
-  if (e) { l.read = l.used; l.used = Math.max(l.used, e.used); }
+  const full = value('usage.target'), lead = value('usage.lead'), l = limit();
+  if (l && !l.over) { const e = estimated(l); if (e) { l.read = l.used; l.used = Math.max(l.used, e.used); } }
+  const week = weekNow(l), dry = !!week?.done;
+  if (!l || l.over) return { known: !!l || dry, fresh: !!l && !dry, l, week, alone: dry, by: dry ? 'week' : 'window', until: dry ? week.resets : null };
+  const less = !!week?.cost && week.goal < full, target = less ? week.goal : full;
   const p = pace(), minutes = l.minutesLeft === null || lead === null ? null : l.minutesLeft - lead;
   const room = target === null ? null : target - l.used;
-  const needed = room !== null && minutes !== null && minutes > 0 ? room / minutes : null;
-  return { known: true, l, target, lead, p, minutes, room, needed, alone: target !== null && l.used >= target, ends: p !== null && minutes !== null ? l.used + p * Math.max(0, minutes) : null };
+  const needed = room !== null && minutes !== null && minutes > 0 ? Math.max(0, room) / minutes : null;
+  const ahead = value('week.ahead'), reached = full !== null && l.used >= full;
+  return { known: true, l, target, full, lead, p, minutes, room, needed, week, by: dry || (less && !reached) ? 'week' : 'window', alone: dry || reached, until: dry ? week.resets : l.resets, held: !dry && !reached && less && ahead !== null && week.over > ahead, ends: p !== null && minutes !== null ? l.used + p * Math.max(0, minutes) : null };
 }
 // While true, only tier 1 works.
 export const tier1Only = () => { const p = plan(); return p.alone ? p : null; };
+// While true, whoever is at work goes on, but nobody new starts.
+export const held = () => { const p = plan(); return p.held ? p : null; };
+export const whyAlone = (p) => (p.by === 'week' ? `${round(p.week.used)}% of the weekly limit` : `${p.l.used}% of the five-hour limit`);
+const showDay = (ms, z = zone()) => new Intl.DateTimeFormat('en-US', { timeZone: z, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(ms);
+export const showUntil = (p) => (p.by === 'week' ? showDay(p.until) : showTime(p.until));
+const whole = (n) => Math.round(n);
+// The week in one sentence, for whoever steers.
+function weekLine(p) {
+  const w = p.week;
+  if (!w || w.done) return '';
+  const head = `Weekly limit ${whole(w.used)}% used, goal ${w.target}% at ${showDay(w.end)}.`;
+  if (w.open) return `${head} How much of the week a window costs is not measured yet: it takes two readings of both limits.`;
+  if (w.goal >= p.full) return `${head} Every window can be filled${w.reach < w.target ? `, and even then the week ends near ${whole(w.reach)}%` : ''}.`;
+  const steer = !p.l || p.l.over ? '' : w.over > 0 ? ` This window is at ${whole(p.l.used)}%, so the work is ${round(w.over)} points of the week ahead.` : '';
+  return `${head} An even week lets this window go to ${whole(w.goal)}%.${steer}`;
+}
 
 const round = (n) => Math.round(n * 100) / 100;
 // One line to steer by, for the moments when tier 1 or a manager decides about starting more.
@@ -195,34 +231,53 @@ export function line() {
   const p = plan(), fresh = value('usage.fresh');
   const ask = 'Get one: call the app\'s get_usage tool, or: h usage set <percent> --resets <time>';
   if (!p.known) return value('usage.target') === null ? '' : `No reading of the 5-hour limit yet. ${ask}`;
-  if (p.fresh) return `The 5-hour limit was reset at ${showTime(p.l.resets)}. All tiers may work again. ${ask}`;
+  if (p.alone && p.by === 'week') return `Weekly limit ${round(p.week.used)}% used, goal ${p.week.target}%: tier 1 works alone until ${showUntil(p)}.`;
+  if (p.fresh) return [`The 5-hour limit was reset at ${showTime(p.l.resets)}. All tiers may work again. ${ask}`, weekLine(p)].filter(Boolean).join(' ');
   const age = (realNow() - p.l.at) / 6e4, old = fresh !== null && age > fresh ? ` The last reading is ${span(age)} old. ${ask}` : '';
   if (p.alone) return `5-hour limit ${p.l.used}% used: tier 1 works alone until ${showTime(p.l.resets)}.${old}`;
   if (p.needed === null) return `5-hour limit ${p.l.used}% used.${old}`;
-  const how = p.p === null ? '' : p.p <= 0 ? ' Nothing is being used right now.' : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` Room for ${round(p.needed / p.p)} times this pace.`;
-  return `5-hour limit ${p.l.used}% used, goal ${p.target}% in ${span(p.minutes)}.${how}${old}`;
+  const how = p.p === null ? '' : p.p <= 0 ? ' Nothing is being used right now.' : p.needed === 0 ? '' : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` Room for ${round(p.needed / p.p)} times this pace.`;
+  const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' Nobody new starts in this window; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now.';
+  return `5-hour limit ${p.l.used}% used, goal ${whole(p.target)}% in ${span(p.minutes)}.${how}${more ? ` ${more}${slow}` : ''}${old}`;
+}
+const aloneText = (p) => `${p.by === 'week' ? p.week.target : p.target}% ${p.by === 'week' ? 'of the week ' : ''}is reached. Everybody else finishes the step they are in, reports and rests primed with all they know. Tier 1 carries on alone until ${showUntil(p)}, in ${span((p.until - realNow()) / 6e4)}, with small steps and few of them, so that the rest lasts; then everybody goes on from where they were.`;
+function weekReport(p) {
+  const w = p.week;
+  if (!w) return [];
+  const out = [`Weekly limit: ${Math.abs(w.used - w.read) >= 0.5 ? `about ${round(w.used)}% used (${w.read}% was read)` : `${w.read}% used`}, resets ${showDay(w.resets)}. Goal: ${w.target}% at ${showDay(w.end)}.`];
+  if (w.done) return out;
+  if (w.open) return [...out, w.cost ? 'The goal lies in the past: use what is left as useful work allows.' : 'How much of the week one window costs is not measured yet. It takes two readings that show both limits and lie far enough apart.'];
+  const c = w.cost;
+  out.push(`Measured since ${showDay(c.since)}: a whole 5-hour window costs ${whole(c.low * 100)} to ${whole(c.high * 100)}% of the week${c.changed ? '. Before that it was different, so the limits were changed' : ''}. What is left of the week is worth ${round(w.windows.worth)} windows filled to ${p.full}%, and ${round(w.windows.left)} still fit in${w.habit.share < 1 ? `, going by the ${w.habit.seen} of ${round(w.habit.possible)} windows that were used so far` : ''}.`);
+  if (w.goal >= p.full) out.push(w.reach < w.target ? `Even with every window filled the week ends near ${whole(w.reach)}%.` : 'So every window can be filled.');
+  else out.push(`Spread evenly, a window goes to ${whole(w.goal)}% (${whole(w.range[0])} to ${whole(w.range[1])}% within what is measured).${w.dry ? ` Filled one after another, the week is used up around ${showDay(w.dry)}.` : ''}${w.over > 0 ? ` This window is ${round(w.over)} points of the week ahead of that.` : ''}`);
+  return out;
 }
 export function report({ detail = false } = {}) {
   const p = plan();
   const how = 'Get a reading: call the app\'s get_usage tool, its answer is stored; or: h usage set <percent> --resets <time>';
   if (!p.known) return `No reading of the usage limits yet. ${how}`;
-  if (p.fresh) return `The 5-hour window ended at ${showTime(p.l.resets)}. Managers and workers may run again. ${how}`;
+  if (!p.l || p.l.over) return [p.alone ? aloneText(p) : `The 5-hour window ended at ${showTime(p.l.resets)}. Managers and workers may run again. ${how}`, ...weekReport(p)].join('\n');
   const age = span((realNow() - p.l.at) / 6e4);
   const out = [`5-hour limit: ${p.l.read !== undefined && p.l.read !== p.l.used ? `about ${p.l.used}% used (${p.l.read}% was read ${age} ago, the rest is counted from the transcripts since)` : `${p.l.used}% used (read ${age} ago, ${p.l.source})`}${p.l.resets ? `, resets ${showTime(p.l.resets)}, in ${span(p.l.minutesLeft)}` : ''}`];
   if (p.target === null || p.lead === null) out.push('usage.target and usage.lead are undecided: h values');
-  else if (p.alone) out.push(`${p.target}% is reached. Everybody else finishes the step they are in, reports and rests primed with all they know. Tier 1 carries on alone until ${showTime(p.l.resets)}, in ${span(p.l.minutesLeft)}, with small steps and few of them, so that the rest lasts; then everybody goes on from where they were.`);
+  else if (p.alone) out.push(aloneText(p));
   else {
     if (p.minutes <= 0) out.push(`Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.`);
     else {
-      out.push(`Goal: ${p.target}% at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}. That takes ${round(p.needed)}% per minute.`);
-      if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : `There is room for ${round(p.needed / p.p)} times this pace: tell the managers to start more workers.`}` : 'Now: nothing is being used. Start managers and workers.');
+      out.push(`Goal: ${whole(p.target)}%${p.by === 'week' ? ` (not ${p.full}%, because of the week)` : ''} at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}.${p.needed > 0 ? ` That takes ${round(p.needed)}% per minute.` : ''}`);
+      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: nobody new starts in this window, whoever is at work goes on.` : 'That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.');
+      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : `There is room for ${round(p.needed / p.p)} times this pace: tell the managers to start more workers.`}` : 'Now: nothing is being used. Start managers and workers.');
     }
     if (detail) {
       const e = estimated(p.l);
       if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new tokens (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}. Use on other computers or in the cloud moves the percentage without showing up here.`);
+      const by = Object.entries(e?.by || {}).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), sum = by.reduce((n, [, c]) => n + c, 0);
+      if (sum) out.push(`Counted here between the first and the last reading of this window: ${by.map(([s, c]) => `${s} ${whole((c / sum) * 100)}%`).join(', ')}, by list price.${by.length === 1 && e.moved > 0 ? ` One percent of the window stood for $${round(sum / e.moved)} of it.` : ''}`);
     }
   }
-  for (const k of ['seven_day', 'spend_limit']) { const x = limit(k); if (x && !x.over) out.push(`${LIMITS[k]}: ${x.used}% used${x.resets ? `, resets ${new Intl.DateTimeFormat('en-US', { timeZone: zone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(x.resets)}` : ''}`); }
+  out.push(...weekReport(p));
+  for (const k of ['seven_day_fable', 'seven_day_opus', 'seven_day_sonnet', 'seven_day_haiku', 'spend_limit', ...(p.week ? [] : ['seven_day'])]) { const x = limit(k); if (x && !x.over) out.push(`${LIMITS[k] || `weekly limit for ${k.slice(10)}`}: ${x.used}% used${x.resets ? `, resets ${new Intl.DateTimeFormat('en-US', { timeZone: zone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(x.resets)}` : ''}`); }
   const c = keptJson(CLOCK, null);
   if (Math.round((c?.offMs || 0) / 6e4)) out.push(`This computer's clock is ${span(Math.abs(c.offMs) / 6e4)} ${c.offMs > 0 ? 'behind' : 'ahead of'} the real time. The times above are corrected.`);
   if (fixedZone() && !config().timeZone && process.platform === 'win32') out.push(`This computer's time zone, ${zone()}, is a fixed offset without daylight saving, so clock times can be an hour off for part of the year. The countdown is not affected. Set the real zone as "timeZone" in .harness/project.json.`);

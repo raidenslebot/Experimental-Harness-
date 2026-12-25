@@ -78,3 +78,9 @@ test('the bank says so when there was nothing to save', (t) => {
   p.birth('n1', 'manager', 'Athena: plan'); p.report('n1', 'manager', 'DONE planned'); fs.rmSync(p.agentFile('n1')); fs.rmSync(p.at('.harness/state/bank'), { recursive: true, force: true });
   const said = `${p.ask('bank Athena')}`; assert.doesNotMatch(said, /everything they know/); assert.match(said, /could not be saved/);
 });
+test('a long log pasted into a message is kept whole and holds nobody up', (t) => {
+  const p = project(t), log = '[12:00:01] Error: could not load the door. Retrying...\n'.repeat(80000), from = Date.now();
+  p.hook('UserPromptSubmit', { prompt: `the door is broken\n${log}fix that first` }); assert.ok(Date.now() - from < 5000, `${Date.now() - from} ms`);
+  const [m] = rows(p, '.harness/ledger/human/messages.jsonl'); assert.equal(m.text.length, log.length + 33);
+  const shown = `${p.ask(`review ${m.id}`)}`; assert.match(shown, /1 "the door is broken"/); assert.match(shown, /\d+ "fix that first"/);
+});
