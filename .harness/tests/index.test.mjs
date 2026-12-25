@@ -58,3 +58,24 @@ test('whatever is asked for, the answer is never empty', (t) => {
   assert.match(`${p.ask('show src/Turret.cs')}`, /TryFire/); assert.doesNotMatch(`${p.ask('show src/Turret.cs')}`, /heat \+= 1/);
   assert.match(`${p.ask('show data/pic.png')}`, /can't be read as text/); assert.match(`${p.ask('show src/Nothing.cs')}`, /does not exist/);
 });
+test('a task without exact names still leads to its files, and its first line counts most', (t) => {
+  const more = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`src/other/Part${i}.cs`, `class Part${i} { void Step${i}() { } }\n`]));
+  const p = project(t, { ...more, 'src/HeatShield.cs': 'class HeatShield { void Absorb() { } }\n', 'tests/HeatShieldTests.cs': 'class HeatShieldTests { }\n', 'src/PumpValve.cs': 'class PumpValve { void Drain() { } }\n' });
+  p.h(['index']);
+  const files = (task) => [...`${p.h(['pack', task])}`.matchAll(/^(\S+\.cs) {2}\(/gm)].map((m) => m[1]);
+  const plain = files('the shield loses heat');
+  assert.equal(plain[0], 'src/HeatShield.cs'); assert.ok(plain.includes('tests/HeatShieldTests.cs'), 'its test stands behind it');
+  assert.equal(files('the shield loses heat\n\nSeen while the pump valve had to drain.')[0], 'src/HeatShield.cs');
+});
+test('uses finds a member also behind type arguments and ?.', (t) => {
+  const p = project(t, { 'a.cs': 'class A {\n  void X() { Pool.Shared.Rent(); }\n  void Y() { Pool<char>.Shared.Rent(); }\n  void Z() { Pool?.Shared.Rent(); }\n  void N() { Pool.Other(); }\n}\n' });
+  p.h(['index']);
+  const out = `${p.h(['uses', 'Pool.Shared', '--in', 'a.cs'])}`;
+  for (const n of [2, 3, 4]) assert.match(out, new RegExp(`\\b${n}\\b.*Shared`)); assert.doesNotMatch(out, /Pool\.Other/);
+});
+test('a data file nested very deep costs nobody the index', (t) => {
+  const p = project(t, { 'deep.xml': `${'<a>'.repeat(50000)}<b name="Bottom"/>${'</a>'.repeat(50000)}`, 'src/Fine.cs': 'class Fine { }\n' });
+  const built = p.h(['index']);
+  assert.equal(built.code, 0, `${built}`);
+  assert.match(`${p.h(['find', 'Fine'])}`, /src\/Fine\.cs:1/); assert.match(`${p.h(['find', 'Bottom'])}`, /deep\.xml:1/);
+});

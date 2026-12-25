@@ -42,7 +42,7 @@ export async function before(e) {
   }
   const bad = await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
   if (bad.length) return { kind: 'brief-returned', deny: `The brief points to things that don't exist, and the mind would build on them. Fix them (if something is to be created, say so in that line) and start again:\n- ${bad.join('\n- ')}` };
-  appendLine(EXPECTED, { t: Date.now(), role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id, session: e.session_id });
+  appendLine(EXPECTED, { t: Date.now(), role, name: m?.name || '', parent: me, title: a.description || '', task: a.prompt || '', use: e.tool_use_id, session: e.session_id });
   return null;
 }
 // Starts that were asked for and those that came to life. The app says who was born, but not from which call: its own note on
@@ -54,11 +54,11 @@ function starts() {
   return { of, all: asked, open: (role, session) => asked.filter((x) => x.role === role && !taken.has(x.use) && (!x.session || x.session === session) && Date.now() - x.t < HOUR) };
 }
 const claim = (e, use) => appendLine(EXPECTED, { t: Date.now(), born: use, id: e.agent_id });
-async function identity(e, m, parent, task) {
+async function identity(e, m, parent, x) {
   if (m && m.id !== e.agent_id) await quiet('born', () => bank.born(m.name, who(e)));
   e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${parent ? ` Your lead is ${bank.byId(parent)?.name || parent}.` : ''}`);
-  // What the index knows about the names in the task saves the first round of looking.
-  if (task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(task, { budget: value('pack.size'), quiet: true })));
+  // What the index knows about the names in the task saves the first round of looking. The headline leads: it says best what the task is about.
+  if (x?.task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(`${x.title || ''}\n${x.task}`, { budget: value('pack.size'), quiet: true })));
 }
 const named = (x) => (x?.name ? bank.named().get(x.name.toLowerCase()) : null);
 export async function born(e) {
@@ -69,7 +69,7 @@ export async function born(e) {
   if (role === 'judge') { e.notes.push(packet() || 'There is nothing to score.'); return null; }
   if (!OURS.includes(role)) return null;
   const most = budgetFor(role), m = nameIn(meta?.description) || named(x) || bank.byId(e.agent_id);
-  if (x || m) await identity(e, m, parent, x?.task); else e.notes.push(`Who you are here and who leads you comes with your first step.`);
+  if (x || m) await identity(e, m, parent, x); else e.notes.push(`Who you are here and who leads you comes with your first step.`);
   e.notes.push([most ? `Your budget: ${short(most)} tokens.` : '', config().orders[role] || ''].filter(Boolean).join(' '), voice(role, e.agent_id));
   return null;
 }
@@ -80,7 +80,7 @@ async function settle(e) {
   const x = s.all.find((y) => y.use === meta.toolUseId), parent = meta.parentAgentId || x?.parent || '';
   claim(e, meta.toolUseId);
   await quiet('minds', () => noteAgent('start', { ...e, agent_type: e.role }, { parent, task: meta.description || '' }));
-  await identity(e, nameIn(meta.description) || named(x) || bank.byId(e.agent_id), parent, x?.task);
+  await identity(e, nameIn(meta.description) || named(x) || bank.byId(e.agent_id), parent, x);
 }
 // At the first step the task is on record: what was proven here before and is close to it comes along.
 export async function first(e) {
