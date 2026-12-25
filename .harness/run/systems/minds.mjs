@@ -1,7 +1,7 @@
 // Starts, names, slots, reports: how minds come to life, are told who they are, and hand over what they did.
 import { config } from '../../core/config.mjs';
-import { agentFile, agentMeta, follow } from '../../core/transcript.mjs';
-import { appendLine, readLines, short, STATE, plural } from '../../core/util.mjs';
+import { agentFile, agentMeta, events, follow, textOf } from '../../core/transcript.mjs';
+import { appendLine, isInside, readLines, short, STATE, plural } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import * as bank from '../../lead/bank.mjs';
 import * as places from '../../lead/places.mjs';
@@ -16,6 +16,7 @@ import { line as voice } from '../../human/voice.mjs';
 import { APPS } from '../host.mjs';
 import { logError, once, post, quiet, times } from '../memo.mjs';
 import { served } from '../open.mjs';
+import os from 'node:os';
 import path from 'node:path';
 
 const OURS = ['manager', 'worker', 'artist', 'dreamer'];
@@ -60,18 +61,18 @@ export async function before(e) {
   if (m?.state === 'banked' && !m.light) return { kind: 'address', deny: `${m.name} is in the bank with all they know. Wake them: h arm ${m.name}` };
   const full = await quiet('slots', () => bank.room(role, me, e.session_id));
   if (full && !(await quiet('settle', () => places.settle(e.session_id), 0))) return { kind: 'slots', deny: full };
-  if (role === 'judge' && e.args.prompt !== JUDGE) return { input: { ...a, prompt: JUDGE } };
   if (OURS.includes(role)) {
     // Somebody who knows this field already should not lie there while a stranger learns it from nothing.
     if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
   }
-  const bad = await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
+  const own = role === 'judge' ? { ...a, prompt: JUDGE } : a;
+  const bad = role === 'judge' ? [] : await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
   if (bad.length) return { kind: 'brief-returned', deny: `The brief points to things that don't exist, and the mind would build on them. Fix them (if something is to be created, say so in that line) and start again:\n- ${bad.join('\n- ')}` };
   const land = ['manager', 'worker', 'fork'].includes(role) ? await quiet('ground', () => ground(e, a.prompt, '', a.description), {}) : {};
   if (land.deny) return { kind: 'ground', deny: land.deny };
   const no = await place(e, role, { name: m?.name || '' }); if (no) return no;
-  appendLine(EXPECTED, { t: Date.now(), session: e.session_id, role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id, ground: land.mine, near: land.near, about: a.description || '' });
-  return null;
+  appendLine(EXPECTED, { t: Date.now(), session: e.session_id, role, name: m?.name || '', parent: me, task: own.prompt || '', use: e.tool_use_id, ground: land.mine, near: land.near, about: a.description || '' });
+  return own.prompt === a.prompt ? null : { input: own };
 }
 // What a brief may change against what others hold. It speaks once about the same thing: whoever starts again has decided.
 async function ground(e, text, self, about) {
@@ -131,6 +132,31 @@ export async function first(e) {
   count('lessons', { n: found.length });
   e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${found.map((f) => f.text).join('\n')}`);
   return null;
+}
+// A reading of the judge moves the score, so a word that somebody answered as the judge is not enough. The app itself must have
+// started this one, with the harness's brief, and its own record must hold the answer. Why it can't be so, or nothing.
+const RECORDS = () => path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects');
+async function doubt(e) {
+  const id = e.agent_id || '', t = e.transcript_path || '', meta = agentMeta(t, id), mine = agentFile(t, id), said = (e.last_assistant_message || '').trim();
+  if (!isInside(path.resolve(t), RECORDS())) return 'its conversation is not one of the app';
+  if (places.everyone().get(id)?.role !== 'judge') return 'nobody saw it begin';
+  if (meta?.agentType !== 'judge' || !meta.toolUseId) return 'the app has no note of it';
+  if (follow(meta.parentAgentId ? agentFile(t, meta.parentAgentId) : t).byCall.get(meta.toolUseId)?.name !== 'Agent') return 'no step in the record of the conversation started it';
+  if (!readLines(EXPECTED).some((x) => x.use === meta.toolUseId && x.role === 'judge')) return 'it began without the harness';
+  if (follow(mine).prompt.trim() !== JUDGE) return `its brief was not "${JUDGE}"`;
+  // The last line can reach the record a moment after the event.
+  const there = () => [...events(mine)].some((x) => x.type === 'assistant' && textOf((Array.isArray(x.message?.content) ? x.message.content : []).filter((b) => b.type === 'text')).trim() === said);
+  for (const until = Date.now() + SOON; !there(); await pause(50)) if (Date.now() > until) return 'its own record holds another answer';
+  return '';
+}
+export async function genuine(e) {
+  if (e.role !== 'judge') return null;
+  let why; try { why = await doubt(e); } catch (error) { logError(error, 'genuine'); why = `that could not be checked (${error?.message || error})`; }
+  if (!why) return null;
+  count('judge-doubted', { on: why });
+  if (places.everyone().get(e.agent_id)?.on) stopped(e, 'NOT COUNTED');
+  const text = `An answer in the name of the judge does not count: ${why}. The score stays as it is. If a reading is due, start the judge with the brief "${JUDGE}"`;
+  post(text); return { end: true, system: text };
 }
 export async function report(e) {
   const text = e.last_assistant_message || '', role = e.role;

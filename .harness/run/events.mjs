@@ -17,7 +17,7 @@ const ORDER = {
   PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after'],
   PostToolUseFailure: ['minds.failed', 'work.failed'],
   SubagentStart: ['minds.born'],
-  SubagentStop: ['human.judged', 'minds.report'],
+  SubagentStop: ['minds.genuine', 'human.judged', 'minds.report'],
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
   Interrupt: ['human.interrupt'],
   StopFailure: ['pace.limit', 'minds.cutOff'],
