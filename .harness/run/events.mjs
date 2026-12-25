@@ -28,10 +28,10 @@ const loaded = new Map();
 const OWN = { SessionStart: 'start', UserPromptSubmit: 'said', PreToolUse: 'before', PostToolUse: 'after', Stop: 'stop' };
 const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await import(`./systems/${name}.mjs`)); return loaded.get(name); };
 
-// What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
 // The steps that keep damage away. When one of them fails, whatever could change something waits; looking around goes on, and
 // so do the harness's own commands, which say what is wrong and mend it.
-const PACING = /^(?:human|pace|minds|reads)\./, guards = (step) => !PACING.test(step);
+const PACING = /^(?:human|pace|minds|reads)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
+// What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
 const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
 const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });
 export async function handle(input) {
@@ -60,7 +60,7 @@ export async function handle(input) {
         if (r.end) break;
       } catch (error) {
         logError(error, `${e.name} ${step}`);
-        if (e.name === 'PreToolUse' && (file === 'force' || (guards(step) && !e.own && acts(e)))) { result = { deny: unchecked(step, error) }; break; }
+        if (e.name === 'PreToolUse' && (file === 'force' || (guards(step, e) && !e.own && acts(e)))) { result = { deny: unchecked(step, error) }; break; }
         if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
       }
     }

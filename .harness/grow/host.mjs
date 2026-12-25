@@ -8,6 +8,7 @@ import { APP, CODE, isInside, read, readJson, readSure, ROOT, sha, STATE, write,
 import { value } from '../core/values.mjs';
 import { lines } from '../human/voice.mjs';
 import { isOff } from '../off.mjs';
+import { LOOKS } from '../run/blind.mjs';
 import { anyOpen, arrive } from '../run/open.mjs';
 
 export const SETTINGS = path.join(APP, 'settings.json');
@@ -19,9 +20,9 @@ const through = { type: 'mcp_tool', server: 'h', tool: 'event', input: Object.fr
 const fresh = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.harness/h.mjs', 'hook'], timeout: 60 };
 // Heard even while the harness is off: "harness on", "harness off" and "harness working" in the human's message.
 const switches = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.harness/off.mjs', 'said'], timeout: 70 };
-// The app lets a step pass when the running process is gone. So the tools that change files are looked at by a process of
-// their own, and its failure is a refusal (run/blind.mjs).
-const ACTS = 'Bash|PowerShell|Edit|Write|NotebookEdit';
+// The app lets a step pass when the running process is gone. So whatever could change something, end somebody's work or start
+// somebody is looked at by a process of its own, and its failure is a refusal (run/blind.mjs).
+const guarded = (usual) => [{ matcher: LOOKS, hooks: [usual] }, { matcher: `^(?!(?:${LOOKS})$).*`, hooks: [{ ...fresh, onFailure: 'block' }] }];
 const EVENTS = { SessionStart: fresh, UserPromptSubmit: fresh, PreToolUse: through, PostToolUse: through, PostToolUseFailure: through, SubagentStart: through, SubagentStop: through, Stop: through, Interrupt: through, StopFailure: through, PreCompact: through };
 // Also the ones a project adds through its project.json: whatever runs from .harness is written anew each time.
 export const isOurs = (h) => /\.harness[\\/]|harness[\\/]+(?:hook|h)\.mjs|"server":"h"/.test(JSON.stringify(h));
@@ -33,7 +34,7 @@ export function settings() {
     permissions: { allow: ['mcp__h__h'], ...(c.off.length ? { deny: c.off } : {}) },
     attribution: { commit: '', pr: '' }, idleCompaction: false, cleanupPeriodDays: 3650,
     env: { CLAUDE_CODE_FORK_SUBAGENT: '1', CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3' },
-    hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? [{ matcher: ACTS, hooks: [{ ...fresh, onFailure: 'block' }] }, { matcher: `^(?!(?:${ACTS})$).*`, hooks: [usual] }] : [{ hooks: [usual] }]]; })),
+    hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? guarded(usual) : [{ hooks: [usual] }]]; })),
   };
   s.hooks.UserPromptSubmit.push({ hooks: [switches] });
   const main = value('compact.main'), chars = value('shell.chars');

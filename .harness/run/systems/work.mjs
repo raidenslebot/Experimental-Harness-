@@ -17,7 +17,8 @@ import { lastSync } from '../../grow/sync.mjs';
 import { background } from '../background.mjs';
 import { ERRORS, once, quiet, times } from '../memo.mjs';
 
-const EDITS = /^(?:Edit|Write|NotebookEdit)$/, READS = path.join(STATE, 'reads.jsonl');
+// Other servers bring tools of their own that change files.
+const EDITS = /^(?:Edit|Write|NotebookEdit)$/, FOREIGN = /^mcp__.*(?:write|edit|create|update|append|replace|move|rename|copy|delete|remove)/i, PLACES = ['file_path', 'path', 'filename', 'filePath', 'destination', 'source', 'new_path', 'old_path'], READS = path.join(STATE, 'reads.jsonl');
 export async function start(e) {
   appendLine(path.join(STATE, 'transcripts.jsonl'), { dir: path.dirname(e.transcript_path || ''), session: e.session_id, at: new Date().toISOString(), source: e.source });
   background();
@@ -31,13 +32,14 @@ export async function start(e) {
 // Files outside the project belong to somebody else until the human names them; the guard's own rules come from the project.
 export async function before(e) {
   let r = null;
-  if (e.shell && !e.own) r = checkCommand(e.args.command || '', e.role);
+  if (e.command) r = e.own ? null : checkCommand(e.command, e.role);
   else if (EDITS.test(e.tool)) {
     const f = e.args.file_path || e.args.notebook_path || '';
     r = checkPath(f, e.role);
     // Somebody else changed this file after this mind read it: its picture of the file is out of date.
     if (!r?.deny && f && fs.existsSync(f)) { const mine = readLines(READS).filter((x) => x.f === rel(f)), last = mine.findLast((x) => x.who === e.who); if (last && last.h !== sha(read(f) || '')) { const by = mine.findLast((x) => x.who !== e.who && x.w); if (once(e.who, `stale ${rel(f)} ${sha(read(f) || '')}`)) return { kind: 'stale-read', deny: `${rel(f)} has changed since you read it${by ? ` (by ${by.name || by.who})` : ''}. Read the part you want to change again, then edit.` }; } }
   }
+  else if (FOREIGN.test(e.tool)) r = PLACES.map((k) => e.args[k]).filter((x) => x && typeof x === 'string' && !/^\w{2,}:\/\//.test(x)).map((f) => checkPath(f, e.role)).find((x) => x?.deny || x?.ask) || null;
   if (r?.deny) return { deny: r.deny };
   if (r?.ask) return { ask: r.ask };
   if (r?.note && once(e.who, `note ${r.note}`)) e.notes.push(r.note);

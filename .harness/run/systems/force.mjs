@@ -34,7 +34,7 @@ export function before(e) {
     if (m?.state === 'awake') return { kind: 'force', deny: `${m.name} is awake already (${stateOf(m)}). A second one under that name would replace the first and lose what it knows. Go on with SendMessage to "${m.name}".` };
   }
   if (/(?:archive|delete|interrupt|stop|kill|clear)_(?:session|agent|thread|task)|stop_remote_control/i.test(e.tool) && !finished()) return { kind: 'force', deny: `${e.tool} ends a conversation that may still hold work. Only the human does that, by their own hand.` };
-  if (e.shell && KILL.test(a.command || '')) return { kind: 'force', deny: 'This would end the app or the processes other minds live in. Stop only what you started yourself, by its own process number.' };
+  if (KILL.test(e.command)) return { kind: 'force', deny: 'This would end the app or the processes other minds live in. Stop only what you started yourself, by its own process number.' };
   // Whoever was asked to rest finishes the step and reports.
   if (!e.main && !e.own && !['SendMessage', 'SubagentHandback'].includes(e.tool)) { const r = resting(), hold = r[e.agent_id] || r.all; if (hold) return { kind: 'rest', deny: `Bring this to a clean end now: ${hold.why} Report what is finished, what is open, where it is and what you would do next. You stay primed with everything you know and go on from exactly here when you are called.` }; }
   return null;

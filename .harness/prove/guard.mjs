@@ -25,7 +25,8 @@ export function isHarnessCommand(full, { stdin = false } = {}) {
     cmd = cmd.replace(/^@'\r?\n[\s\S]*?\r?\n'@\s*\|\s*/, '');
   }
   const { out, live } = bare(cmd);
-  if (/[;&|<>`\n]|\$\(/.test(out) || /`|\$\(/.test(live)) return false;
+  // PowerShell runs what stands in brackets, also behind a program's name.
+  if (/[;&|<>`\n()]/.test(out) || /`|\$\(/.test(live)) return false;
   return /^node(?:\.exe)?\s+["']?(?:[^"'\s]*[\\/])?\.harness[\\/]h\.mjs["']?(?:\s|$)/.test(cmd) || /^node(?:\.exe)?\s+"[^"]*[\\/]\.harness[\\/]h\.mjs"(?:\s|$)/.test(cmd);
 }
 
