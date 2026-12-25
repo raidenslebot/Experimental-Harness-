@@ -1,6 +1,6 @@
 // Everything the human says or does passes here first.
 import fs from 'node:fs';
-import { tail, textOf } from '../../core/transcript.mjs';
+import { parts, textOf } from '../../core/transcript.mjs';
 import { cost, now, read, sha, write } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import * as record from '../../human/record.mjs';
@@ -71,8 +71,9 @@ export function judged(e) {
 }
 // What the human wrote while tier 1 was working can reach the conversation without passing the entrance.
 function missed(e) {
-  const file = seen(e.session_id, 'scan'), { text, next } = tail(e.transcript_path || '', Number(read(file) || 0));
-  const out = record.hear(fromTranscript(text, e.session_id), { session: e.session_id, whileWorking: true });
+  const file = seen(e.session_id, 'scan'), said = []; let next = Number(read(file) || 0);
+  for (const p of parts(e.transcript_path || '', next)) { said.push(...fromTranscript(p.text, e.session_id)); next = p.next; }
+  const out = record.hear(said, { session: e.session_id, whileWorking: true });
   // Noted only now: if this is cut off in the middle, the next time reads the same part again.
   write(file, String(next));
   return out;
