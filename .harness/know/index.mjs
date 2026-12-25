@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config } from '../core/config.mjs';
+import { tryGit } from '../core/git.mjs';
 import { value } from '../core/values.mjs';
 import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, rel, ROOT, STATE, words } from '../core/util.mjs';
 import { logError } from '../run/memo.mjs';
@@ -92,13 +93,12 @@ export function adapters() {
   return loading;
 }
 
-function excluder() {
+// Folders that patterns such as **/build/** and **/.{tox,nox}/** name outright, in small letters.
+const folders = (g) => { const m = /^\*\*\/([^*?{}/]*)(?:\{([\w.,-]+)\})?([^*?{}/]*)\/\*\*$/.exec(g); return m ? (m[2] ?? '').split(',').map((x) => `${m[1]}${x}${m[3]}`.toLowerCase()) : null; };
+function excluder(globs = [...config().index.exclude, ...config().index.output]) {
   const names = new Set();
   const res = [];
-  for (const g of config().index.exclude) {
-    const m = /^\*\*\/([^*?{}/]+)\/\*\*$/.exec(g);
-    if (m) names.add(m[1].toLowerCase()); else res.push(globRe(g));
-  }
+  for (const g of globs) { const f = folders(g); if (f) for (const x of f) names.add(x); else res.push(globRe(g)); }
   return (p, isDir) => (isDir && names.has(p.slice(p.lastIndexOf('/') + 1).toLowerCase())) || res.some((r) => r.test(isDir ? `${p}/` : p) || (isDir && r.test(`${p}/x`)));
 }
 
@@ -111,6 +111,15 @@ function* walk(dir, skip) {
     // Where a link leads is walked already or is somebody else's, so only its name counts.
     if (e.isDirectory()) { if (!skip(p, true)) yield* walk(full, skip); } else if ((e.isFile() || e.isSymbolicLink()) && !skip(p, false)) yield { full, p, link: e.isSymbolicLink() };
   }
+}
+
+// Whether some folder on the way to a file, or the file itself, is left out.
+const hides = (skip, p) => skip(p, false) || p.split('/').slice(0, -1).some((_, i, all) => skip(all.slice(0, i + 1).join('/'), true));
+// What git tracks in the folders that usually hold only what a build wrote.
+function* tracked(base, only = ['--', ...config().index.output.map((g) => `:(glob,icase)${g}`)]) {
+  if (!config().index.output.length) return;
+  const list = tryGit(base, ['ls-files', '-z', '--recurse-submodules', ...only]), skip = excluder(config().index.exclude);
+  for (const f of (list || '').split('\0')) if (f && !hides(skip, rel(path.join(base, f)))) yield { full: path.join(base, f), p: rel(path.join(base, f)) };
 }
 
 // Base classes and interfaces named in a type's header.
@@ -188,6 +197,7 @@ export async function buildIndex({ full = false, log = () => {} } = {}) {
     const skip = excluder();
     for (const a of plugs) await a.prepare?.({ root: ROOT, config: config() });
     let added = 0, changed = 0, seen = 0, bytes = 0, known;
+    const met = new Set(); // two roots may lie in each other
     db.exec('BEGIN');
     try {
       if (anew) empty(db);
@@ -196,8 +206,9 @@ export async function buildIndex({ full = false, log = () => {} } = {}) {
       for (const r of config().index.roots) {
         const base = abs(r);
         if (!fs.existsSync(base)) { log(`Skipped ${r}: it does not exist here.`); continue; }
-        for (const { full: file, p, link } of walk(base, skip)) {
-          if (plugs.some((a) => a.skip?.(p))) continue;
+        for (const { full: file, p, link } of [walk(base, skip), tracked(base)].flatMap((g) => [...g])) {
+          if (plugs.some((a) => a.skip?.(p)) || met.has(p)) continue;
+          met.add(p);
           let st;
           try { st = fs.statSync(file); } catch { continue; }
           if (link && !st.isFile()) continue;
@@ -245,8 +256,7 @@ export async function updateFiles(list) {
       const p = rel(f);
       const old = db.prepare('SELECT id FROM files WHERE path=?').get(p);
       if (old) w.drop(old.id);
-      const parts = p.split('/');
-      const hidden = skip(p, false) || parts.slice(0, -1).some((_, i) => skip(parts.slice(0, i + 1).join('/'), true)) || plugs.some((a) => a.skip?.(p));
+      const hidden = (hides(skip, p) && ![...tracked(path.dirname(f), ['--', `:(literal)${path.basename(f)}`])].length) || plugs.some((a) => a.skip?.(p));
       if (!hidden && fs.existsSync(f) && fs.statSync(f).isFile()) w.add(f, p, fs.statSync(f), fs.lstatSync(f).isSymbolicLink());
       n += 1;
     }

@@ -26,3 +26,16 @@ test('a link counts by its name, and a loop of links ends', (t) => {
   p.h(['index']);
   assert.match(`${p.h(['path', 'alias.c'])}`, /^alias\.c$/m); assert.match(`${p.h(['uses', 'tank'])}`, /^1 line in 1 file\n/); assert.doesNotMatch(`${p.h(['path', 'tank.c'])}`, /loop/);
 });
+test('what git tracks in a folder called build is source, the rest of it is output', (t) => {
+  const p = project(t, { 'src/build/plan.c': 'int plan;\n', 'tools/venv/lib/x.py': 'def nobody(): pass\n', 'src/.tox/y.py': 'def nobody(): pass\n' }, { git: true });
+  p.put('src/build/out.c', 'int nobody;\n'); p.put('obj/made.c', 'int nobody;\n');
+  p.h(['index']);
+  assert.match(`${p.h(['find', 'plan'])}`, /src\/build\/plan\.c:1/); assert.match(`${p.h(['find', 'nobody'])}`, /No declaration matches/);
+  for (const [f, text] of [['src/build/plan.c', 'int planned;\n'], ['src/build/out.c', 'int nobody2;\n']]) { p.put(f, text); p.hook('PostToolUse', { tool_name: 'Write', tool_input: { file_path: p.at(f) }, tool_response: {} }); }
+  assert.match(`${p.h(['find', 'planned'])}`, /src\/build\/plan\.c:1/); assert.match(`${p.h(['find', 'nobody2'])}`, /No declaration matches/);
+  assert.equal(p.errors(), '');
+});
+test('a folder that is named twice under roots is read once', (t) => {
+  const p = whole(t, { 'src/plan.c': 'int plan;\n' }, { own: { index: { roots: ['.', 'src'], exclude: ['.harness/**'] } } });
+  assert.equal(p.h(['index']).code, 0); assert.match(`${p.h(['uses', 'plan'])}`, /^1 line in 1 file\n/);
+});

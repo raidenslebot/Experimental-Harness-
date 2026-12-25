@@ -17,7 +17,12 @@ export const DEFAULTS = {
   privateTerms: [],
   index: {
     roots: ['.'],
-    exclude: ['**/.git/**', '**/node_modules/**', '**/bin/Debug/**', '**/bin/Release/**', '**/obj/**', '**/dist/**', '**/build/**', '**/target/**', '**/.venv/**', '**/__pycache__/**', '**/*.min.js', '**/*.map', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '.harness/state/**', '.harness/library/**',
+    // Folders that builds write into. Many projects keep sources under the same names, so what git tracks in them counts.
+    output: ['**/build/**', '**/obj/**', '**/target/**', '**/coverage/**', '**/.idea/**', '**/.vs/**'],
+    exclude: ['**/.git', '**/.git/**', '**/.svn/**', '**/.hg/**', '**/node_modules/**', '**/bower_components/**', '**/bin/Debug/**', '**/bin/Release/**', '**/dist/**',
+      '**/.venv/**', '**/venv/**', '**/site-packages/**', '**/__pycache__/**', '**/.{tox,nox,mypy_cache,pytest_cache,ruff_cache,gradle,next,nuxt,svelte-kit,turbo,parcel-cache,dart_tool,terraform}/**',
+      '**/*.min.{js,css}', '**/*.map', '**/{package-lock,packages.lock,npm-shrinkwrap}.json', '**/{yarn,Cargo,poetry,uv,pdm,Pipfile,Gemfile,composer,mix,pubspec,flake,bun}.lock', '**/pnpm-lock.yaml', '**/go.sum', '**/go.work.sum',
+      '.harness/state/**', '.harness/library/**',
       // Written by the harness for the app; their sources are in .harness/host.
       '.claude/agents/{manager,worker,scout,artist,judge,dreamer}.md', '.claude/skills/{solve,lead,improve,tailor,harness-*}/**', '.claude/output-styles/harness.md'],
   },
@@ -65,6 +70,7 @@ export const config = () => kept('config', PROJECT_FILE, () => {
   if (c.agnostic) c.index.exclude = [...c.index.exclude, '.harness/**'];
   // A project adds to the default exclusions unless it sets "excludeOnly".
   if (own.index?.exclude && !own.index.excludeOnly) c.index.exclude = [...new Set([...DEFAULTS.index.exclude, ...c.index.exclude])];
+  if (own.index?.excludeOnly && !own.index.output) c.index.output = [];
   // The harness's own guards always hold; a project adds to them.
   for (const k of ['commands', 'paths']) if (own.guard?.[k]) c.guard[k] = [...own.guard[k], ...DEFAULTS.guard[k]];
   return c;
