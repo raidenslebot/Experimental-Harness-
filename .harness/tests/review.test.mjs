@@ -123,3 +123,8 @@ test('a new message locks it again at once, and new work until it is done', (t) 
   end(p, 'all done'); const c = says(p, 'everything is finished, everybody can stop. but first paint the door red', 'All is in.'); p.ask(`review ${c.id}`, form({ done: '"everything is finished"' }, ['ask: paint | "paint the door red"'])); assert.equal(done(p).said, 1, 'work in the same message starts the count again');
   p.put(BOOK, ['go on', 'make it red', 'nice'].map((q, i) => JSON.stringify({ id: `M-000${i}`, by: 'tier 1', old: 1, score: 1, done: q, items: [], why: {} })).join('\n') + '\n'); end(p, 'and now?'); assert.equal(done(p).said, 0, 'what was booked wrongly before no longer counts');
 });
+test('nobody is set to work before the newest message is reviewed, and holding somebody still works', (t) => {
+  const p = project(t, { 'a.txt': 'x\n' }); p.birth('w', 'worker', 'paint'); const a = says(p, 'stop painting, build a lamp', 'We paint.'), call = (tool_name, tool_input) => refusal(p.hook('PreToolUse', { tool_name, tool_input }));
+  assert.match(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), /is not reviewed yet/); assert.match(call('Agent', { subagent_type: 'worker', description: 'lamp', prompt: 'Build.' }), /is not reviewed yet/); assert.equal(call('Read', { file_path: p.at('a.txt') }), '');
+  assert.match(`${p.ask('rest w "the human wants a lamp"')}`, /rests primed/, 'an order to stop needs no review'); assert.equal(p.ask(`review ${a.id}`, form({ cover: 'all ask' }, ['ask: a lamp | "build a lamp"'])).code, 0); assert.equal(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), '');
+});

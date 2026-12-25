@@ -44,7 +44,7 @@ export function said(e) {
   e.notes.push(sheet(rec, { full: once(e.session_id, 'form') }), voice('human', e.session_id));
   return null;
 }
-const LOOK = /^(?:Read|Grep|Glob|ToolSearch|LSP|SendMessage)$|get_usage$/;
+const LOOK = /^(?:Read|Grep|Glob|ToolSearch|LSP)$|get_usage$/;
 // What tier 1 must settle before it does anything else.
 export function first(e) {
   if (!e.main || e.own || LOOK.test(e.tool)) return null;
