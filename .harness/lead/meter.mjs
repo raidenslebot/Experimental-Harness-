@@ -6,6 +6,7 @@ import { caller } from '../core/call.mjs';
 import { addUse, agentFile, events, follow, isAgentFile, placeOf, textOf } from '../core/transcript.mjs';
 import { appendLine, HOME, now, plural, Problem, readLines, ROOT, short, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { condensingLines } from './condensing.mjs';
 
 const EVENTS = path.join(STATE, 'events.jsonl');
 const PRICES = path.join(HOME, 'prices.jsonl');
@@ -118,6 +119,7 @@ export function stats({ days, session } = {}) {
   for (const [key, g] of [...m.groups].sort((a, b) => b[1].read + b[1].write - a[1].read - a[1].write)) out.push(`${key}: ${plural(g.steps, 'step')}, held per step: median ${short(mid(g.context))}, p90 ${short(mid(g.context, 0.9))}, ${pct(g.context.filter((c) => c > 1e5).length, g.steps)}% of the steps above 100k; new input ${short(g.input + g.write)}, warm input ${short(g.read)}, output ${short(g.output)}${g.dollars ? `, $${g.dollars.toFixed(2)}` : ''}`);
   if (m.shared.length) out.push(`${m.rereadShare}% of the text taken in from files had been taken in by somebody else before; worst: ${m.shared.slice(0, 5).map(([f, c]) => `${path.basename(f)} (${c} minds)`).join(', ')}`);
   out.push(`Harness: ${n('outline')} whole-file reads answered with an outline (${saved('outline')} tokens kept), ${n('trim')} outputs shortened (${saved('trim')}), ${n('path-hint')} wrong paths caught before they failed, ${n('report-returned')} of ${n('report-checked')} reports sent back, ${n('report-unfixed')} still wrong after that, lessons handed out ${n('lessons')} times, ${n('denied')} calls stopped, ${n('budget')} budgets reached`);
+  out.push(...condensingLines({ since, session }));
   if (m.unpriced.length) out.push(`No price recorded for ${m.unpriced.join(', ')}. Look it up, then: h price`);
   return out.join('\n');
 }

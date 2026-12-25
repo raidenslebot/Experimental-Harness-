@@ -7,6 +7,7 @@ import { accepted, exportHarness, tryGit } from '../core/git.mjs';
 import { events, tail } from '../core/transcript.mjs';
 import { APP, cost, HOME, isInside, LEDGER, plural, Problem, read, readJson, readLines, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
 import { current, inherit, inherited, undecided } from '../core/values.mjs';
+import { condensingWarnings } from '../lead/condensing.mjs';
 import { transcriptDirs, transcripts } from '../lead/meter.mjs';
 import { generate, isOurs, leftAlone, SETTINGS } from './host.mjs';
 import { lint } from './lint.mjs';
@@ -90,6 +91,7 @@ export function doctor() {
   if (u.length) out.push(`${plural(u.length, 'value')} undecided: ${u.join(', ')}. Tier 1 decides them: h values`); else ok.push(`${current().size} values decided`);
   if (inherited().length) out.push(`${plural(inherited().length, 'value')} still as the Agnostic Harness chose, not judged for this project yet: h values`);
   if (!fs.existsSync(path.join(STATE, 'index.db'))) out.push('There is no index yet: h index'); else ok.push('index exists');
+  out.push(...condensingWarnings());
   const up = upstream();
   if (up.none && config().agnostic) out.push(up.none);
   if (!config().goals) out.push('project.json has no goals yet. Use the skill tailor.');

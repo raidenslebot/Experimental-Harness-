@@ -39,6 +39,8 @@ export async function handle(input) {
   const e = understand(input);
   // "plain" minds run without the harness, so that both ways can be compared in one conversation.
   if (e.role === 'plain' || process.env.HARNESS_OFF || isOff() || !ORDER[e.name]) return null;
+  // Every condensing is counted, for the mind that had it: h stats and h doctor read the count (lead/condensing.mjs).
+  if (e.name === 'PreCompact') count('condensed', { mind: e.main ? 'tier 1' : e.agent_id, s: e.session_id });
   // Beside the conversation that leads, only the guards look at what a conversation does.
   const guest = isGuest(e); if (guest && e.name !== 'PreToolUse') return welcome(e);
   // The switches answer for themselves; there is nothing in them to record or to review.
