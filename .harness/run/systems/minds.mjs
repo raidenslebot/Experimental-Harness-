@@ -56,7 +56,7 @@ export async function before(e) {
     if (HERE()) { const out = seats.outside(e, to); if (out) { e.elsewhere = out; return null; } }
     if (to.deny) return { kind: 'address', deny: to.deny };
     if (places.everyone().get(to.to)?.role === 'judge') return { kind: 'judge-alone', deny: 'Nobody talks to the judge: it reads the messages of the human and nothing else. If a reading is due, start a new one with the brief "Read and score."' };
-    const seat = places.everyone().get(to.to)?.role, seen = seat ? elsewhere(e, seat, e.args.message) : null; if (seen) return { kind: 'seen-elsewhere', deny: seen };
+    const holder = places.everyone().get(to.to)?.role, seen = holder ? elsewhere(e, holder, e.args.message) : null; if (seen) return { kind: 'seen-elsewhere', deny: seen };
     // New work for somebody who is there already takes ground too, once it says which.
     const land = claimed(e.args.message) ? await quiet('ground', () => ground(e, e.args.message, to.to, `to ${to.to}`), {}) : null; if (land?.deny) return { kind: 'ground', deny: land.deny };
     if (to.mind && !bank.working().has(to.to)) { bank.clearRest(to.to); }
