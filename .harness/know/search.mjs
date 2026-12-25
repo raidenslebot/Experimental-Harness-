@@ -7,7 +7,8 @@ import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { needIndex, openIndex } from './index.mjs';
 import { noteText } from './notes.mjs';
-import { abs, cost, globRe, plural, Problem, read, rel, short, similarity, words } from '../core/util.mjs';
+import { source } from './source.mjs';
+import { abs, cost, globRe, plural, Problem, rel, short, similarity, words } from '../core/util.mjs';
 import { need, value } from '../core/values.mjs';
 
 const TYPES = ['class', 'struct', 'interface', 'record', 'enum', 'trait', 'type'];
@@ -127,8 +128,8 @@ export async function uses(text, options = {}) {
     const q = wordQuery(text);
     if (!q) throw new Problem('Give a name or a piece of text to look for.');
     const keep = filters({ in: options.in });
-    const single = /^[\w$]+$/.test(text);
-    const re = new RegExp(`${single ? '(?<![\\w$])' : ''}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/(?<=\w)\\\./g, GENERIC)}${single ? '(?![\\w$])' : ''}`, options.case || single ? '' : 'i');
+    const single = /^[\p{L}\p{N}_$]+$/u.test(text);
+    const re = new RegExp(`${single ? '(?<![\\p{L}\\p{N}_$])' : ''}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/(?<=\w)\\\./g, GENERIC)}${single ? '(?![\\p{L}\\p{N}_$])' : ''}`, options.case || single ? 'u' : 'iu');
     const decl = new Set(), home = new Set();
     for (const s of db.prepare('SELECT f.path, s.line FROM symbols s JOIN files f ON f.id=s.file WHERE s.name=?').all(text)) { decl.add(`${s.path}:${s.line}`); home.add(s.path); }
     const near = [...home].map((p) => path.posix.dirname(p).split('/'));
@@ -141,7 +142,7 @@ export async function uses(text, options = {}) {
     for (const f of files) {
       if (groups.length && used >= budget) break;
       looked += 1;
-      const src = read(abs(f.path));
+      const src = source(abs(f.path));
       if (!src || !re.test(src)) continue;
       const hit = [];
       src.split('\n').forEach((l, i) => { if (re.test(l)) hit.push([i + 1, l.trim()]); });
@@ -172,7 +173,7 @@ export function outlineOf(db, p, budget) {
   if (!f) return null;
   const rows = db.prepare('SELECT * FROM symbols WHERE file=? ORDER BY line, end DESC').all(f.id);
   const line = (s) => `${span(s)} ${s.kind} ${s.parent && !/^h\d$/.test(s.kind) ? `${s.parent.split('.').at(-1)}.` : ''}${s.name}`;
-  const note = noteText(p), src = read(abs(p)) || '';
+  const note = noteText(p), src = source(abs(p)) || '';
   const head = `${p}: ${plural(f.lines || src.split('\n').length, 'line')}, ${short(cost(src))} tokens to take in whole${note ? `\n${note}` : ''}`;
   let part = rows;
   for (const drop of [[], ...SMALL]) {
@@ -205,8 +206,8 @@ export async function outline(p, options = {}) {
 const isFolder = (p) => { try { return fs.statSync(abs(p)).isDirectory(); } catch { return false; } };
 
 function cutLines(p, from, to, budget) {
-  const src = read(abs(p));
-  if (src === null || src.slice(0, 8000).includes('\0')) throw new Problem(`${p} can't be read as text.`);
+  const src = source(abs(p));
+  if (src === null) throw new Problem(`${p} can't be read as text.`);
   const lines = src.split(/\r?\n/);
   const a = Math.max(1, from), b = Math.min(lines.length, to);
   if (a > lines.length) throw new Problem(`${p} has only ${plural(lines.length, 'line')}.`);
@@ -228,7 +229,7 @@ export async function show(target, options = {}) {
       if (!range[3]) {
         // The smallest declaration around the line; without one, as much as fits from there on.
         const s = db.prepare("SELECT s.* FROM symbols s JOIN files f ON f.id=s.file WHERE f.path=? AND s.line<=? AND s.end>=? AND s.kind<>'namespace' ORDER BY s.end-s.line LIMIT 1").get(p, from, from);
-        const src = (read(abs(p)) || '').split('\n');
+        const src = (source(abs(p)) || '').split('\n');
         if (s && cost(src.slice(s.line - 1, s.end).join('\n')) <= budget) { from = s.line; to = s.end; label = `${s.kind} ${full(s)}`; } else to = src.length;
       }
     } else {
@@ -255,7 +256,7 @@ export async function show(target, options = {}) {
       }
       const s = list[0];
       p = s.path; from = s.line; to = s.end; label = `${s.kind} ${full(s)}`;
-      const body = (read(abs(p)) || '').split('\n').slice(from - 1, to).join('\n');
+      const body = (source(abs(p)) || '').split('\n').slice(from - 1, to).join('\n');
       if (TYPES.includes(s.kind) && !options.all && cost(body) > budget) {
         let members = db.prepare('SELECT * FROM symbols WHERE file=? AND line>? AND end<=? ORDER BY line').all(s.file, s.line, s.end);
         const many = members.length;

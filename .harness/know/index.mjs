@@ -6,14 +6,15 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config } from '../core/config.mjs';
 import { value } from '../core/values.mjs';
-import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, read, rel, ROOT, STATE, words } from '../core/util.mjs';
+import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, rel, ROOT, STATE, words } from '../core/util.mjs';
 import { logError } from '../run/memo.mjs';
 import { BRACE_LANGS, extractBraces } from './extract/brace.mjs';
 import { extractLines, LINE_LANGS } from './extract/lines.mjs';
 import { extractXml } from './extract/xml.mjs';
+import { source } from './source.mjs';
 
 export const DB_FILE = path.join(STATE, 'index.db');
-const FORMAT = '3';
+const FORMAT = '4';
 const XML = new Set(['.xml', '.csproj', '.props', '.targets', '.config', '.xaml', '.plist', '.resx']);
 const PLAIN = new Set(['.txt', '.csv', '.tsv', '.html', '.htm', '.svg', '.css', '.scss', '.less', '.vue', '.svelte', '.proto', '.graphql', '.tf', '.sln', '.editorconfig', '.gitattributes', '.gitignore', '.bat', '.cmd', '.il', '.r', '.jl', '.ex', '.exs', '.erl', '.hs', '.ml', '.clj', '.fs', '.fsx', '.vb', '.pl', '.pm', '.zig', '.nim', '.cmake', '.gradle', '.jsonc', '.json5', '.jsonl']);
 export const isText = (ext) => ext in BRACE_LANGS || ext in LINE_LANGS || XML.has(ext) || PLAIN.has(ext);
@@ -107,7 +108,8 @@ function* walk(dir, skip) {
   for (const e of entries) {
     const full = path.join(dir, e.name);
     const p = rel(full);
-    if (e.isDirectory()) { if (!skip(p, true)) yield* walk(full, skip); } else if (e.isFile() && !skip(p, false)) yield { full, p };
+    // Where a link leads is walked already or is somebody else's, so only its name counts.
+    if (e.isDirectory()) { if (!skip(p, true)) yield* walk(full, skip); } else if ((e.isFile() || e.isSymbolicLink()) && !skip(p, false)) yield { full, p, link: e.isSymbolicLink() };
   }
 }
 
@@ -151,11 +153,11 @@ function writer(db, plugs) {
     for (const s of q.delSym.all(id)) q.delName.run(s.id);
     q.delSyms.run(id); q.delLinks.run(id); q.delBody.run(id); q.delFile.run(id);
   }
-  function add(full, p, st) {
+  function add(full, p, st, link = false) {
     const ext = path.extname(p).toLowerCase();
-    const text = isText(ext) && st.size <= limit ? read(full) : null;
+    const got = link ? null : source(full, limit), text = got ?? null;
     let found = { symbols: [], links: [] };
-    let tag = '';
+    let tag = got === undefined ? 'large' : '';
     if (text !== null) {
       // One file that can't be taken apart stays findable by its words. It never costs the project its whole index.
       try {
@@ -194,10 +196,11 @@ export async function buildIndex({ full = false, log = () => {} } = {}) {
       for (const r of config().index.roots) {
         const base = abs(r);
         if (!fs.existsSync(base)) { log(`Skipped ${r}: it does not exist here.`); continue; }
-        for (const { full: file, p } of walk(base, skip)) {
+        for (const { full: file, p, link } of walk(base, skip)) {
           if (plugs.some((a) => a.skip?.(p))) continue;
           let st;
           try { st = fs.statSync(file); } catch { continue; }
+          if (link && !st.isFile()) continue;
           seen += 1;
           const old = known.get(p);
           if (old) {
@@ -205,7 +208,7 @@ export async function buildIndex({ full = false, log = () => {} } = {}) {
             if (old.size === st.size && old.mtime === Math.round(st.mtimeMs)) continue;
             w.drop(old.id); changed += 1;
           } else added += 1;
-          w.add(file, p, st);
+          w.add(file, p, st, link);
           bytes += st.size;
           if ((added + changed) % 5000 === 0) log(`${added + changed} files indexed, ${Math.round((Date.now() - started) / 1000)} s`);
         }
@@ -244,7 +247,7 @@ export async function updateFiles(list) {
       if (old) w.drop(old.id);
       const parts = p.split('/');
       const hidden = skip(p, false) || parts.slice(0, -1).some((_, i) => skip(parts.slice(0, i + 1).join('/'), true)) || plugs.some((a) => a.skip?.(p));
-      if (!hidden && fs.existsSync(f) && fs.statSync(f).isFile()) w.add(f, p, fs.statSync(f));
+      if (!hidden && fs.existsSync(f) && fs.statSync(f).isFile()) w.add(f, p, fs.statSync(f), fs.lstatSync(f).isSymbolicLink());
       n += 1;
     }
     db.exec('COMMIT');
