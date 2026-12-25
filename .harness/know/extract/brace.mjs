@@ -7,6 +7,10 @@ const GEN = '(?:\\s*<[^;{}()]*>)?';
 // Words such as private(set) or sealed in front of a declaration, and a name that may stand in backticks.
 const LOW = '^(?:[a-z]+(?:[(\\[][\\w.]+[)\\]])?\\s+)*', QUOTED = `(?:${ID}|\`[^\`]+\`)`;
 
+// Parentheses with others inside, and what makes a value a function.
+const ARGS = '\\([^()]*(?:\\([^()]*(?:\\([^()]*\\)[^()]*)*\\)[^()]*)*\\)', FUNC = `(?:async\\b\\s*)?(?:function\\b|(?:<.*?>\\s*)?\\(.*\\)[^=]*=>|${ID}\\s*=>)`;
+const JS_MODS = '^(?:(?:public|private|protected|static|async|get|set|override|abstract|readonly|declare|accessor|\\*)\\s+)*';
+
 // Each rule: [kind, RegExp with a "name" group, opens a scope whose members are worth listing].
 const RULES = {
   cs: [
@@ -28,9 +32,12 @@ const RULES = {
     ['$1', new RegExp(`(?:^|\\s)(?<kind>class|interface|enum)\\s+(?<name>${ID})`), true],
     ['type', new RegExp(`^(?:export\\s+)?(?:declare\\s+)?type\\s+(?<name>${ID})`)],
     ['function', new RegExp(`(?:^|\\s)function\\s*\\*?\\s*(?<name>${ID})\\s*(?:<|\\()`)],
-    ['function', new RegExp(`^(?:export\\s+)?(?:const|let|var)\\s+(?<name>${ID})\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:function\\b|\\(|${ID}\\s*=>|<)`)],
-    ['const', new RegExp(`^export\\s+(?:const|let|var)\\s+(?<name>${ID})`)],
-    ['method', new RegExp(`^(?:(?:public|private|protected|static|async|get|set|override|abstract|readonly|\\*)\\s+)*(?<name>#?${ID})${GEN}\\s*\\(`), false, 'type'],
+    ['function', new RegExp(`^(?:export\\s+)?(?:const|let|var)\\s+(?<name>${ID})\\s*(?::.*?[^=!<>])?=\\s*${FUNC}`)],
+    ['function', new RegExp(`^(?:(?:module\\.)?exports|window|this|(?<owner>[\\w$.]+?)(?:\\.prototype)?)\\.(?!exports\\b)(?<name>${ID})\\s*=\\s*${FUNC}`)],
+    ['const', new RegExp(`^(?:export\\s+)?(?:declare\\s+)?(?:const|let|var)\\s+(?<name>${ID})(?!.*=\\s*(?:require|await import)\\s*\\()`)],
+    ['method', new RegExp(`${JS_MODS}(?<name>#?${ID})${GEN}\\s*\\(`), false, 'type'],
+    ['arrow', new RegExp(`${JS_MODS}(?<name>#?${ID})\\s*(?::.*?[^=!<>])?=\\s*${FUNC}`), false, 'type'],
+    ['property', new RegExp(`${JS_MODS}(?<name>#?${ID})\\s*[?!]?\\s*(?::|=|$)`), false, 'type'],
   ],
   go: [
     ['method', new RegExp(`^func\\s*\\(\\s*(?:\\w+[\\s*]+)?\\**\\s*(?<owner>\\w+)\\s*(?:\\[[^\\]]*\\])?\\s*\\)\\s*(?<name>${ID})`)],
@@ -105,8 +112,18 @@ const THROUGH = {
   rust: /^(?:[\w:]+!|(?:unsafe\s+)?extern(?:\s*"[^"]*")?|(?:else\s*)?if\s+#\[.*\]|else)$/,
 };
 
+// What a line inside a function, or inside the arguments of a call, may declare: f, v, p, m and k are functions, n is a constant,
+// c is a type whose members count too. Much older code stands in one big function around the whole file.
+const GIVES = `(?:async\\b\\s*)?(?:function\\b|(?:${ARGS}|${ID})\\s*(?::[^=;{}]+)?=>\\s*\\{)`;
+const INSIDE = {
+  js: new RegExp(`(?:export\\s+)?(?:(?:async\\s+)?function\\s*\\*?\\s*(?<f>${ID})\\s*[(<]|(?:const|let|var)\\s+(?<v>${ID})\\s*(?::[^=;{}]+)?=\\s*${GIVES}|(?:(?:module\\.)?exports|window|this|(?<owner>${ID}(?:\\.${ID})*?)(?:\\.prototype)?)\\.(?<p>${ID})\\s*=\\s*${GIVES}|(?<k>${ID})\\s*:\\s*${GIVES}|(?:abstract\\s+)?class\\s+(?<c>${ID})|(?:(?:async|get|set|static)\\s+|\\*\\s*)*(?<m>#?${ID})\\s*${ARGS}\\s*(?::[^=;{}]+)?\\{)`, 'y'),
+  java: new RegExp(`(?:(?:final|abstract|static|sealed|public|private|protected)\\s+)*(?:class|interface|enum|record)\\s+(?<c>${ID})|(?:public|protected)\\s+(?:[\\w.<>\\[\\], ?&]+\\s)?(?<m>${ID})\\s*${ARGS}\\s*(?:throws\\s+[\\w., ]+)?\\{`, 'y'),
+  rust: new RegExp(`(?:pub(?:\\([^)]*\\))?\\s+)?(?:(?:async|const|unsafe)\\s+)*(?:fn\\s+(?<f>${ID})|(?:struct|enum|trait|union)\\s+(?<c>${ID})|(?:const|static)\\s+(?:mut\\s+)?(?<n>${ID})\\s*:|impl\\b(?:\\s*<[^{;]*?>)?\\s+(?<i>[^{;]+?)(?:\\s+where\\b[^{;]*)?\\s*(?=\\{))`, 'y'),
+  kt: new RegExp(`(?:[a-z]+\\s+)*?(?:fun\\s+(?:<[^>]*>\\s*)?(?:[\\w.<>?]+\\.)?(?<f>${QUOTED})\\s*\\((?=[^\\n]*\\{)|(?:class|interface)\\s+(?<c>${ID})(?=[^\\n]*\\{))`, 'y'),
+};
+
 // Where no word like fn or def announces a function, one of these in front of the parentheses means something else.
-const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'await', 'yield', 'typeof', 'sizeof']);
+const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'await', 'yield', 'typeof', 'sizeof', 'with', 'function', 'super']);
 // Words of C# that any other language gives to its functions: Go has its init, Java its get and remove.
 const BY_SHAPE = new Set(['cs', 'java', 'js', 'c']), CS_WORDS = new Set(['lock', 'fixed', 'checked', 'unchecked', 'nameof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as']);
 
@@ -235,7 +252,7 @@ export function extractBraces(text, ext) {
   let headStart = 0;
   let headLine = 0;
   let cuts = []; // comment ranges inside the current header
-  let paren = 0, guard = '', tail = null; // tail: a type of C whose body has just ended
+  let paren = 0, guard = '', fresh = true, wait = null, tail = null; // tail: a type of C whose body has just ended
   const branches = []; // the open #if: the state at its start and at the end of its first branch
   const n = text.length;
 
@@ -247,6 +264,14 @@ export function extractBraces(text, ext) {
     return (s + text.slice(p, end)).replace(/\s+/g, ' ').trim();
   };
 
+  // Somebody declares inside a body: whose it is, and how many parentheses are open around it.
+  function inside(i) {
+    const re = INSIDE[lang]; re.lastIndex = i;
+    const m = re.exec(text), g = m?.groups, name = g && (g.f || g.v || g.p || g.n || g.k || g.m || g.c || g.i)?.replace(/`/g, '').replace(/\s+/g, ' ');
+    if (!name || name === 'exports' || NOT_A_NAME.has(name)) return;
+    const o = scope().owner, e = text.indexOf('\n', i);
+    wait = { paren, opens: !!(g.c || g.i), s: { kind: g.i ? 'impl' : g.c ? /(class|interface|enum|record|struct|trait|union)\s+\S+$/.exec(m[0])[1] : g.k || g.m ? 'method' : g.n ? 'const' : 'function', name, parent: g.owner || (o ? [o.parent, o.name].filter(Boolean).join('.') : ''), line, end: line, sig: text.slice(i, Math.min(e < 0 ? n : e, i + 220)).trim() } };
+  }
   const now = () => ({ stack: stack.slice(), paren, headStart, headLine, cuts: cuts.slice() });
   // Goes back to a state. What was read meanwhile, from a to b, belongs to no header.
   const goTo = (s, a, b) => { stack.splice(0, stack.length, ...s.stack); ({ paren, headLine } = s); if (headLine) { headStart = s.headStart; cuts = [...s.cuts, [a, b]]; } else reset(b); };
@@ -310,13 +335,13 @@ export function extractBraces(text, ext) {
       if (terminator === '{' && ['property', 'const', 'variable'].includes(kindRule) && eq >= 0 && !arrow) continue;
       if (terminator === ';' && kindRule === 'property' && lang === 'cs' && !arrow) continue;
       const probe = kindRule === 'field' ? noGenerics(left) : ['method', 'property', 'event'].includes(kindRule) ? left : sig;
-      if (kindRule === 'field' && arrow) continue;
+      if ((kindRule === 'field' && arrow) || (kindRule === 'property' && lang === 'js' && terminator === '{')) continue;
       const m = re.exec(probe);
       if (!m) continue;
       const name = m.groups.name.replace(/\s+/g, ' ').replace(/^`|`$/g, '').trim();
       if (BY_SHAPE.has(lang) && ((NOT_A_NAME.has(name) && !(lang === 'js' && inType)) || (lang === 'cs' && CS_WORDS.has(name)))) return null;
       if (name === '_') return null;
-      const kind = kindRule === '$1' ? m.groups.kind.split(' ')[0].replace('@', '') : kindRule;
+      const kind = kindRule === '$1' ? m.groups.kind.split(' ')[0].replace('@', '') : kindRule === 'arrow' ? 'method' : kindRule;
       const cleaned = kind === 'field' || kind === 'const' ? sig : left;
       const s = { kind, name, parent: m.groups.owner || (sym ? (sym.parent && sym.kind !== 'impl' ? `${sym.parent}.${sym.name}` : sym.name) : ''), line: headLine, end: line, sig: cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned };
       if (attrs.length) s.attrs = attrs;
@@ -329,7 +354,7 @@ export function extractBraces(text, ext) {
     const c = text.charCodeAt(i);
     if (c === 10) {
       if (LINE_ENDS[lang] && headLine && paren === 0 && scope().open && !stack.at(-1)?.inline && LINE_ENDS[lang](header(i), text.slice(i + 1, i + 160), scope().owner && scope().owner.kind !== 'namespace')) finish(i);
-      line += 1; continue;
+      line += 1; fresh = true; continue;
     }
     if (c <= 32) continue;
     // Comments
@@ -352,6 +377,7 @@ export function extractBraces(text, ext) {
       }
     }
     if (c === 35 && hashLine && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', i) + 1, i))) { i = directive(i) - 1; continue; }
+    if (fresh) { fresh = false; if (INSIDE[lang] && !scope().open) inside(i); }
     if (!headLine) headLine = line;
     last = line; if (tail && c === 40) tail = null; // it was the type of a function
     // Strings and characters
@@ -391,11 +417,14 @@ export function extractBraces(text, ext) {
     if (c === 123) {
       // Inside parentheses or after "=", the braces are part of the statement (a default value, an initializer),
       // so the header carries on after them.
-      const seen = paren === 0 ? classify(i, '{') : null, hit = seen?.s ? seen : null;
-      const inline = !hit && (seen?.inline || paren > 0 || stack.at(-1)?.inline || (scope().open && assignAt(header(i)) >= 0));
+      // Behind a colon stands no body but the shape of a type: f(): { a: string } {
+      const shape = lang === 'js' && /[:|&<]\s*$/.test(text.slice(Math.max(0, i - 40), i)), held = wait && wait.paren === paren && !shape && !scope().open ? wait : null;
+      const seen = held || (paren === 0 && !shape ? classify(i, '{') : null), hit = seen?.s ? seen : null;
+      const inline = held ? !held.opens : !hit && (shape || seen?.inline || paren > 0 || stack.at(-1)?.inline || (scope().open && assignAt(header(i)) >= 0));
       tail = null; if (hit) out.push(hit.s);
       const clear = !hit && !inline && scope().open && THROUGH[lang]?.test(splitAttributes(header(i)).sig);
-      stack.push({ sym: hit?.s ?? null, owner: clear ? scope().owner : hit?.s, open: clear || !!hit?.opens, inline, paren });
+      stack.push({ sym: hit?.s ?? null, owner: hit ? hit.s : scope().owner, open: clear || !!hit?.opens, inline, paren, head: held ? { headStart, headLine, cuts } : null });
+      if (held) wait = null;
       paren = 0;
       if (!inline) reset(i + 1);
       continue;
@@ -403,12 +432,13 @@ export function extractBraces(text, ext) {
     if (c === 125) {
       const top = stack.pop();
       if (top) { for (const x of [top.sym, ...(top.twins || [])]) if (x) x.end = line; paren = top.paren; }
-      if (!top?.inline) reset(i + 1);
+      if (top?.head) ({ headStart, headLine, cuts } = top.head); else if (!top?.inline) reset(i + 1);
       if (lang === 'c' && /^(?:struct|union|enum|class)$/.test(top?.sym?.kind)) tail = top.sym;
       continue;
     }
     // public: and its like stand in front of a declaration without being part of it.
     if (c === 58 && lang === 'c' && paren === 0 && scope().open && /^(?:(?:public|private|protected)(?: (?:slots|Q_SLOTS))?|signals|Q_SIGNALS)$/.test(header(i))) { reset(i + 1); continue; }
+    if (c === 59 && wait?.paren === paren) { if (lang === 'rust') out.push(wait.s); wait = null; }
     if (c === 59 && paren === 0 && !stack.at(-1)?.inline) {
       if (tail) { behind(header(i)); reset(i + 1); continue; }
       const hit = classify(i, ';');
