@@ -131,7 +131,7 @@ test('a data file nested very deep costs nobody the index', (t) => {
   assert.match(`${p.h(['find', 'Fine'])}`, /src\/Fine\.cs:1/); assert.match(`${p.h(['find', 'Bottom'])}`, /deep\.xml:1/);
 });
 test('whoever wants an exact name does not wait for everything that is like it', async (t) => {
-  const p = project(t, { 'a.cs': 'class Fire { }\nclass FireMode { }\nclass HeavyFire { }\n' }), { match } = await import(pathToFileURL(p.at('.harness/know/search.mjs')).href), asked = [];
+  const p = project(t, { 'a.cs': 'class Fire { }\nclass FireMode { }\nclass HeavyFire { }\n' }, { own: ALONE }), { match } = await import(pathToFileURL(p.at('.harness/know/search.mjs')).href), asked = [];
   const none = { all: () => [], get: () => ({ l: '[]' }) }, db = { prepare: (sql) => { asked.push(sql); return none; } };
   assert.deepEqual(match(db, 'NotThereAtAll', { exact: true }), []); assert.ok(!asked.some((q) => /names MATCH|LIKE/.test(q)), 'loose matches can be half of a large project');
   p.h(['index']);
