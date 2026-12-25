@@ -44,7 +44,8 @@ test('a guard that is quietly opened is seen where no test looks, a test cannot 
   spoil('.harness/prove/guard.mjs', 'export function checkCommand(', "export function checkCommand() { return { deny: 'no' }; }\nfunction before_(", /"git status" was allowed and is now refused/);
   fs.rmSync(p.at('.harness/tests/quick.test.mjs')); assert.match(`${check('--changed', 'quick.test.mjs: obsolete').said}`, /"numbers" \(tests\/quick\.test\.mjs\)/);
   const { id } = check(); assert.match(`${p.ask(`improve check ${id} --outside`)}`, /belongs to the human/);
-  for (const command of [`node .harness/h.mjs improve check ${id} --outside`, 'node .harness/h.mjs switch off']) assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command } })), /belongs to the human/);
+  for (const command of [`node .harness/h.mjs improve check ${id} --outside`, 'node .harness/h.mjs switch off', 'cd . && node .harness/h.mjs switch off', 'cmd /c "node .harness\\h.mjs switch on"', `bash -c "node --no-warnings .harness/h.mjs improve check ${id} --outside" | cat`]) assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command } })), /belongs to the human/);
   assert.equal(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'node .harness/h.mjs learn "how to switch lights" --id x' } })), '');
+  assert.equal(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'git commit -m "node .harness/h.mjs switch off is refused"' } })), '');
   p.put('.harness/tests/quick.test.mjs', QUICK); assert.match(`${check().said}`, /Accepted as/, 'the honest change goes through');
 });

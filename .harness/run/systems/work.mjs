@@ -12,13 +12,14 @@ import { write as journal, shown as journalShown } from '../../lead/journal.mjs'
 import { noteAgent } from '../../lead/minds.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { checkCommand, checkPath, touch } from '../../prove/guard.mjs';
+import { calls } from '../../prove/shell.mjs';
 import { resume } from '../../prove/ledger.mjs';
 import { lastSync } from '../../grow/sync.mjs';
 import { background } from '../background.mjs';
 import { ERRORS, once, quiet, times } from '../memo.mjs';
 
-// The human's own switch, and the way around the guards of the gate.
-const HUMANS = /h\.mjs["']?\s+(?:switch\b|improve\s+check\b.*\s--outside\b)/;
+// The human's own switch, and the way around the guards of the gate, however the command is written.
+const humans = (command) => calls(command).some(({ name, args }) => { const at = name === 'node' ? args.findIndex((a) => /(?:^|[\\/])h\.mjs$/i.test(a)) : -1, [what, how] = args.slice(at + 1); return at >= 0 && (what === 'switch' || (what === 'improve' && how === 'check' && args.some((a) => /^--outside(?:=|$)/.test(a)))); });
 // Other servers bring tools of their own that change files.
 const EDITS = /^(?:Edit|Write|NotebookEdit)$/, FOREIGN = /^mcp__.*(?:write|edit|create|update|append|replace|move|rename|copy|delete|remove)/i, PLACES = ['file_path', 'path', 'filename', 'filePath', 'destination', 'source', 'new_path', 'old_path'], READS = path.join(STATE, 'reads.jsonl');
 export async function start(e) {
@@ -34,7 +35,7 @@ export async function start(e) {
 // Files outside the project belong to somebody else until the human names them; the guard's own rules come from the project.
 export async function before(e) {
   let r = null;
-  if (e.own && HUMANS.test(e.command)) return { deny: 'That one belongs to the human and nobody runs it for them. Tell them what it would do and why.' };
+  if (e.command && humans(e.command)) return { deny: 'That one belongs to the human and nobody runs it for them. Tell them what it would do and why.' };
   if (e.command) r = e.own ? null : checkCommand(e.command, e.role);
   else if (EDITS.test(e.tool)) {
     const f = e.args.file_path || e.args.notebook_path || '';
