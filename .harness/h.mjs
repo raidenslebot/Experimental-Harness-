@@ -28,6 +28,8 @@ async function answers() {
 if (process.argv[2] !== 'hook') process.exitCode = await (await load(live(), 'main.mjs')).main(process.argv.slice(2));
 else {
   const input = fs.readFileSync(0, 'utf8'); let done = false;
+  // Switched off, no event is looked at any more, also where the harness itself is broken and the app still asks.
+  if (fs.existsSync(path.join(process.env.HARNESS_STATE || path.join(home, 'state'), 'silent.json'))) process.exit(0);
   // The app takes an end without a word for a yes. Here it is a failure, whoever ended the process.
   process.on('exit', (code) => { if (!done && !code) process.exitCode = 1; });
   try { process.exitCode = await (await answers())(process.argv.slice(2), input); done = true; } catch (e) {

@@ -4,7 +4,8 @@ import path from 'node:path';
 import { appendLine, now, readLines, sha, STATE, withLock } from '../core/util.mjs';
 
 export const seen = (who, key) => path.join(STATE, 'seen', String(who).replace(/[^\w-]/g, '_'), sha(key));
-export const once = (who, key) => { const f = seen(who, key); try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, key, { flag: 'wx' }); return true; } catch { return false; } };
+// or: the answer where it can't be noted that this was said. On a full disk the empty file is note enough.
+export const once = (who, key, or = false) => { const f = seen(who, key); try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, key, { flag: 'wx' }); return true; } catch (e) { return e.code !== 'EEXIST' && (or || fs.existsSync(f)); } };
 export const times = (who, key) => { const f = seen(who, `count ${key}`); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.appendFileSync(f, '.'); return fs.statSync(f).size; };
 export const forget = (who, key) => fs.rmSync(seen(who, key), { force: true });
 // Notes for tier 1 that arise while others work, handed over with the next event of the main conversation.

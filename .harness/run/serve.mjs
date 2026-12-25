@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { CODE, HOME, now, read, release, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { isOff } from '../off.mjs';
 import { blind } from './blind.mjs';
 import { logError } from './memo.mjs';
 import { asking } from './passes.mjs';
@@ -63,7 +64,7 @@ async function ready() {
   await starting; return brain;
 }
 // Without an answer, what could change something is refused; everything else goes on.
-const nothing = (kind, data, why) => (kind === 'event' ? JSON.stringify(blind(data, why)) : 'The harness had to start again. Ask once more.');
+const nothing = (kind, data, why) => (kind === 'event' ? JSON.stringify(isOff() ? {} : blind(data, why)) : 'The harness had to start again. Ask once more.');
 // From the first message without an answer on, a thread owes a sign of life.
 function post(b, m) { if (!b.owes) { b.owes = performance.now(); b.beats = Atomics.load(b.pulse, 0); } b.w.postMessage(m); }
 // It hangs if it has owed one since then, and no long work gave a sign in between.

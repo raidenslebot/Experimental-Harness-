@@ -101,8 +101,7 @@ function patient(fn) {
 export function write(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 7)}.tmp`;
-  fs.writeFileSync(tmp, content);
-  try { patient(() => fs.renameSync(tmp, file)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
+  try { fs.writeFileSync(tmp, content); patient(() => fs.renameSync(tmp, file)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 }
 export const writeJson = (file, value) => write(file, `${JSON.stringify(value, null, 2)}\n`);
 

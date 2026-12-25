@@ -2,6 +2,7 @@
 // up. A mistake in here is logged and shown once, and the event goes on, except in the force, which then refuses.
 import { count } from '../lead/meter.mjs';
 import { within } from '../core/call.mjs';
+import { now } from '../core/util.mjs';
 import { adapters } from '../know/index.mjs';
 import { asked, isOff } from '../off.mjs';
 import { isGuest, welcome } from '../lead/leader.mjs';
@@ -61,7 +62,8 @@ export async function handle(input) {
       } catch (error) {
         logError(error, `${e.name} ${step}`);
         if (e.name === 'PreToolUse' && (file === 'force' || (guards(step, e) && !e.own && acts(e)))) { result = { deny: unchecked(step, error) }; break; }
-        if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
+        // Nothing can be logged then, so this is the only place where the human learns of it: once an hour.
+        if (/^(?:ENOSPC|EDQUOT)$/.test(error?.code)) { if (once(e.session_id || 'none', `disk full ${now().slice(0, 13)}`, true)) system_ = 'This disk is full, so the harness can write nothing down: no message, no review, no attempt. It reads your messages from the chat\'s own record once there is room again.'; } else if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`, true)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
       }
     }
     // What was given out for a step that does not run after all comes back.

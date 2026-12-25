@@ -42,3 +42,12 @@ test('off or taken out, the work in the background stays undone and leaves nothi
   p.run('node', ['.harness/off.mjs', 'off']); fs.rmSync(p.at('.harness/state/index'), { recursive: true, force: true }); const before = fs.readdirSync(p.at('.harness/state')).sort();
   p.h(['background']); assert.deepEqual(fs.readdirSync(p.at('.harness/state')).sort(), before);
 });
+test('whatever of the settings is damaged, off counts at once, says what is left, and takes it out when asked again', (t) => {
+  const p = project(t, { '.claude/settings.json': JSON.stringify(others), '.mcp.json': '{"mcpServers":{"mine":{"command":"x"}}}' }), passes = (why) => assert.equal(`${p.h(['hook'], JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's', tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }))}`, '', why);
+  p.h(['repair']); const servers = p.read('.mcp.json'), whole = p.read('.claude/settings.json');
+  p.put('.mcp.json', servers.slice(0, 40)); assert.match(said(p, 'harness off').reason, /is off.*\.mcp\.json.*can't be read/s);
+  assert.doesNotMatch(hooks(p), /h\.mjs/, 'the rest is taken out all the same'); passes('and what still asks is let through');
+  p.put('.mcp.json', servers); assert.match(said(p, 'harness off').reason, /is off\./); assert.deepEqual(Object.keys(JSON.parse(p.read('.mcp.json')).mcpServers), ['mine']);
+  assert.match(said(p, 'harness off').reason, /off already/); assert.match(said(p, 'harness on').reason, /is on/); assert.equal(p.read('.claude/settings.json'), whole);
+  p.put('.claude/settings.json', `${whole.slice(0, 200)}`); assert.match(said(p, 'harness off').reason, /is off.*settings\.json.*can't be read/s); passes('no settings, no harness'); assert.equal(p.read('.claude/settings.json'), whole.slice(0, 200), 'what nobody can read is left to the human');
+});

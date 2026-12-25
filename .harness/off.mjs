@@ -12,21 +12,27 @@ const HOME = process.env.HARNESS_HOME || import.meta.dirname, ROOT = process.env
 const APP = path.join(ROOT, '.claude'), SETTINGS = path.join(APP, 'settings.json'), SERVERS = path.join(ROOT, '.mcp.json'), MOD = path.join(APP, 'skills', 'harness-force');
 const json = (f) => { const t = fs.existsSync(f) ? fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '') : '{}'; try { return JSON.parse(t); } catch { throw new Error(`${path.relative(ROOT, f)} can't be read. Mend or remove it, then try again.`); } };
 // Written beside it and then put in its place, so that nobody ever reads half a file.
-const put = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(`${f}.new`, `${JSON.stringify(v, null, 2)}\n`); fs.renameSync(`${f}.new`, f); };
+const put = (f, v) => { fs.mkdirSync(path.dirname(f), { recursive: true }); try { fs.writeFileSync(`${f}.new`, `${JSON.stringify(v, null, 2)}\n`); fs.renameSync(`${f}.new`, f); } catch (e) { fs.rmSync(`${f}.new`, { force: true }); throw e; } };
 const ours = (h) => /\.harness[\\/]|"server":"h"/.test(JSON.stringify(h)), words = (h) => /off\.mjs/.test(JSON.stringify(h));
 const move = (a, b) => { if (!fs.existsSync(a)) return; fs.rmSync(b, { recursive: true, force: true }); fs.mkdirSync(path.dirname(b), { recursive: true }); fs.renameSync(a, b); };
 
 export const isOff = () => fs.existsSync(SILENT);
 export function off() {
-  if (isOff()) return 'The harness is off already. To switch it on again, write in the chat: harness on';
-  const s = json(SETTINGS), m = json(SERVERS), hooks = {};
-  // Everybody else's hooks stay, and so does the one that listens for "harness on".
-  for (const [event, groups] of Object.entries(s.hooks || {})) { const keep = groups.map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !ours(h) || words(h)) })).filter((g) => g.hooks.length); if (keep.length) hooks[event] = keep; }
-  const { hooks: _, outputStyle, ...rest } = s, { h, ...servers } = m.mcpServers || {};
-  put(SILENT, { at: new Date().toISOString() });
-  put(SETTINGS, { ...rest, ...(outputStyle && outputStyle !== 'harness' ? { outputStyle } : {}), hooks });
-  if (h) put(SERVERS, { ...m, mcpServers: servers });
-  move(MOD, path.join(KEPT, 'harness-force'));
+  const was = isOff(), left = []; let some = false;
+  // The mark comes first. It counts by being there, so it needs no room even on a full disk, and from here on every event
+  // passes, whatever becomes of the rest.
+  try { put(SILENT, { at: new Date().toISOString() }); } catch { fs.closeSync(fs.openSync(SILENT, 'a')); }
+  const take = (what, fn) => { try { some = fn() || some; } catch (e) { left.push(`${what} (${e.message})`); } };
+  take('.claude/settings.json', () => {
+    const s = json(SETTINGS), hooks = {}; if (was && !JSON.stringify(s.hooks || {}).includes('h.mjs') && s.outputStyle !== 'harness') return false;
+    // Everybody else's hooks stay, and so does the one that listens for "harness on".
+    for (const [event, groups] of Object.entries(s.hooks || {})) { const keep = groups.map((g) => ({ ...g, hooks: (g.hooks || []).filter((h) => !ours(h) || words(h)) })).filter((g) => g.hooks.length); if (keep.length) hooks[event] = keep; }
+    const { hooks: _, outputStyle, ...rest } = s; put(SETTINGS, { ...rest, ...(outputStyle && outputStyle !== 'harness' ? { outputStyle } : {}), hooks }); return true;
+  });
+  take('.mcp.json', () => { const m = json(SERVERS), { h, ...servers } = m.mcpServers || {}; if (h) put(SERVERS, { ...m, mcpServers: servers }); return !!h; });
+  take('.claude/skills/harness-force', () => { const there = fs.existsSync(MOD); move(MOD, path.join(KEPT, 'harness-force')); return there; });
+  if (left.length) return `The harness is off: from the next step on it lets everything pass. These parts of it could not be taken out yet: ${left.join('; ')}. Once that is mended, write again: harness off`;
+  if (was && !some) return 'The harness is off already. To switch it on again, write in the chat: harness on';
   return 'The harness is off. From the next step on nothing of it runs here, also in chats that are open. Everything it learned stays where it is. To switch it on again, write in the chat: harness on';
 }
 export function on() {
