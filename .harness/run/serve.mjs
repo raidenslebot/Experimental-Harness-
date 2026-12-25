@@ -58,10 +58,13 @@ const NOTHING = { event: '{}', ask: 'The harness had to start again. Ask once mo
 async function ask(kind, data, again = true) {
   const b = await ready();
   return new Promise((done) => {
-    count += 1; const id = count, since = Date.now(), most = kind === 'event' ? value('serve.patience') : null;
+    count += 1; const id = count, since = Date.now(), most = value('serve.patience');
     // Nobody waits for an event that takes too long. If nothing at all was heard since, the thread hangs and is replaced.
-    const timer = most && setTimeout(() => { b.open.delete(id); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most} s`), 'serve'); done({ ok: true, text: NOTHING.event }); if (b.heard <= since) b.w.terminate(); }, most * 1000);
-    const end = (r) => { clearTimeout(timer); done(r); };
+    const timer = kind === 'event' && most && setTimeout(() => { b.open.delete(id); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most} s`), 'serve'); done({ ok: true, text: NOTHING.event }); if (b.heard <= since) b.w.terminate(); }, most * 1000);
+    // A question may take its time, as long as the thread still answers a sign of life in between. Whoever asks does nothing else
+    // until the answer comes, so no event would ever show that the thread hangs.
+    const watch = kind === 'ask' && most && setInterval(() => ask('event', { hook_event_name: 'Alive' }).catch(() => {}), most * 1000);
+    const end = (r) => { clearTimeout(timer); clearInterval(watch); done(r); };
     b.open.set(id, { done: end, lost: () => end(again ? ask(kind, data, false) : { ok: kind === 'event', text: NOTHING[kind] }) });
     b.w.postMessage({ id, kind, data });
   });

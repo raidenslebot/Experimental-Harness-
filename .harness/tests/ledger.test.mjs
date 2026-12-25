@@ -53,3 +53,10 @@ test('lessons need proof, reach the mind whose task they fit, and are withheld w
   const own = project(t, {}, { own: { privateTerms: ['Zebra'] } });
   assert.match(`${own.h(['learn', 'Zebra needs a restart', '--id', 'zebra', '--when', 'after an update', '--proof', 'log', '--scope', 'agnostic'])}`, /names Zebra/);
 });
+test('an edit right after a commit is kept too, also when the size stays the same', (t) => {
+  const p = project(t, { 'a.js': 'v0\n' }, { git: true });
+  for (let i = 1; i <= 6; i += 1) {
+    p.run('git', ['add', '-A']); p.put('a.js', `v${i}\n`);
+    assert.match(p.run('git', ['show', `${id(p.h(['snap']), 'S').replace(/^/, 'refs/harness/')}:a.js`]), new RegExp(`v${i}`));
+  }
+});

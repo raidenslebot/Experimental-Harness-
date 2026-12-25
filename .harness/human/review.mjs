@@ -1,10 +1,10 @@
 // Reading the human. Tier 1 fills in a form about every message; this checks the form against the message, so nothing they
 // said is skipped, no quote is invented and no point is given away.
 import { add as addLesson } from '../prove/lessons.mjs';
-import { appendLine, cost, now, plural, Problem, STATE, withLock, words, writeJson } from '../core/util.mjs';
+import { appendLine, cost, newId, now, plural, Problem, readLines, STATE, withLock, words, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { dictionary, inTune, norm, related } from './knowing.mjs';
-import { clearPending, measured, message as find, messages, newId, pending } from './record.mjs';
+import { measured, message as find, messages, pending, show } from './record.mjs';
 import { ASKS, charter, doneCount, guidance, lastReview, openAsks, readingDue, REVIEWS, reviews, score, settle, unread } from './score.mjs';
 import { compare, MEANING, WARNINGS } from './signals.mjs';
 import path from 'node:path';
@@ -145,15 +145,16 @@ export function review(messageId, text) {
   if (problems.length) throw new Problem(`Not saved. Fix these and send the whole review again:\n- ${problems.join('\n- ')}`);
   const old = score(), notes = [];
   withLock('human', () => {
-    for (const x of r.items) if (['ask', 'rule', 'meaning'].includes(x.t)) { x.id = newId('A'); appendLine(ASKS, { t: x.t, at: now(), id: x.id, m: message.id, text: x.text, quote: x.quote, ...(x.name ? { name: x.name, when: x.when } : {}) }); }
+    if (reviews().some((x) => x.id === message.id)) throw new Problem(`${message.id} is already reviewed.`);
+    for (const x of r.items) if (['ask', 'rule', 'meaning'].includes(x.t)) { x.id = newId('A', readLines(ASKS).map((y) => y.id)); appendLine(ASKS, { t: x.t, at: now(), id: x.id, m: message.id, text: x.text, quote: x.quote, ...(x.name ? { name: x.name, when: x.when } : {}) }); }
     appendLine(REVIEWS, { id: message.id, at: now(), by: 'tier 1', old, score: r.score, share: r.share, first: r.first, next: r.next, core: r.core, intent: r.intent, assumes: r.assumes, missing: r.missing, surprise: r.surprise, expect: r.expect, done: r.done, bias: r.bias, part: r.part, cause: r.cause, why: r.why, items: r.items, answers: r.answers, settled: r.settled });
+    show();
   });
   // A standing rule becomes a trusted lesson, so every mind whose task it touches gets it.
   const oneLine = (t) => t.replace(/([.!?])\s+(?=\S)/g, '; ');
   for (const x of r.items.filter((i) => i.t === 'rule')) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
   for (const x of r.learned) try { const l = addLesson(oneLine(x.text), { id: `${x.scope === 'everywhere' ? 'user-' : ''}${words(x.text).slice(0, 4).join('-')}`, when: x.when, proof: `the review of ${message.id}`, scope: { here: 'project', everywhere: 'user', harness: 'agnostic' }[x.scope] }); notes.push(`Learned (${x.scope}): ${l.id}`); } catch (e) { notes.push(`Learned: ${e.message}`); }
   for (const x of r.settled) try { settle(x.id, 'done', x.proof); } catch (e) { notes.push(e.message); }
-  clearPending([message.id]);
   const n = doneCount(), need = value('done.times');
   writeJson(DONE, { said: n, need, ok: need !== null && n >= need });
   if (r.done) notes.push(n >= need ? `They have said ${n} times that everybody is done. Now, and only now, h rest all may end the work of the others.` : `That is time ${n} of ${need} that they say everybody is done. Until then the others work on or rest primed. Ask them again, in your own words, whether this is really the end for now.`);

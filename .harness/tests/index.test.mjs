@@ -14,7 +14,7 @@ test('the index finds declarations in every language and prints only their lines
   const p = project(t, FILES);
   const built = p.h(['index']);
   assert.equal(built.code, 0, `${built}`);
-  assert.match(`${built}`, /files?, \d+ declarations?/);
+  assert.match(`${built}`, /files?, [\d,]+ declarations?/);
   assert.match(`${p.h(['find', 'Turret.TryFire'])}`, /src\/Turret\.cs:7/);
   assert.match(`${p.h(['find', 'openStore'])}`, /src\/app\.ts:5/);
   assert.match(`${p.h(['find', 'Builder.run'])}`, /tools\/build\.py:4/);

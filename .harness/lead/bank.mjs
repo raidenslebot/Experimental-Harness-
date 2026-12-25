@@ -153,8 +153,10 @@ export function bank(name, why = '') {
   if (stateOf(m) === 'working') throw new Problem(`${m.name} is at work. They go into the bank after their report. To hold them after this step: h rest ${m.name} "<why>"`);
   const most = value(`bank.${m.tier === 'manager' ? 'manager' : 'worker'}`), there = [...named().values()].filter((x) => x.state === 'banked' && (x.tier === 'manager') === (m.tier === 'manager'));
   if (most !== null && there.length >= most) throw new Problem(`The bank is full (${most}). Those who were used least and know least that others don't:\n${worth(there).slice(0, 5).join('\n')}\nMerge one into another, or delete one: h merge <Name> <into Name> | h delete <Name> "<why>"`);
-  if (m.transcript) keep(m.name, m.transcript, m.id);
+  const saved = m.transcript ? keep(m.name, m.transcript, m.id) : 0, file = path.join(vault(m.name), 'record.jsonl');
   note(m.name, 'bank', { why });
+  if (!saved && fs.existsSync(file)) return `${m.name} is in the bank with what was saved of them until ${fs.statSync(file).mtime.toISOString().slice(0, 16)}Z. Anything after that could not be saved, because the app's record of it is missing. h arm ${m.name} wakes them.`;
+  if (!saved) return `${m.name} is in the bank with the character and ${plural(m.reports.length, 'report')} only. What they lived through could not be saved, because the app's record of it is missing. h arm ${m.name} --light starts them from there.`;
   return `${m.name} is in the bank with everything they know. h arm ${m.name} wakes them.`;
 }
 const worth = (list) => list.map((m) => ({ m, v: m.uses * 10 + m.reports.filter((r) => r.status === 'DONE').length * 5 - (Date.now() - (m.last || 0)) / 864e5 })).sort((a, b) => a.v - b.v).map(({ m }) => `${m.name} (${m.tier}, ${m.field}): ${plural(m.uses, 'use')}, last ${m.last ? new Date(m.last).toISOString().slice(0, 10) : 'never'}, ${short(m.size || 0)}`);
@@ -198,7 +200,9 @@ export function recall(name, query, { budget } = {}) {
 }
 
 // Holding somebody without ending them: they finish the step they are in, report, and stay primed.
-export const resting = () => readJson(RESTING, {});
+// If this file is damaged, what the human ended stays ended: the switch and their word that all is done are noted elsewhere.
+const ended = () => fs.existsSync(path.join(STATE, 'off.json')) || !!readJson(path.join(STATE, 'done.json'), {}).ok;
+export const resting = () => readJson(RESTING, {}, () => (ended() ? { all: { why: 'the human ended the work', t: Date.now() } } : {}));
 export function rest(name, why, doneAllowed = false) {
   if (name === 'all') {
     if (!doneAllowed) throw new Problem(`Nobody ends everybody's work but the human, and they have to say it ${value('done.times')} times. Fewer tokens need fewer new tasks, not fewer minds.`);
