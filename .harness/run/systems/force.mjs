@@ -4,6 +4,7 @@
 import path from 'node:path';
 import { readJson, STATE } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
+import { calls } from '../../prove/shell.mjs';
 import { address, byId, named, resting, stateOf, working } from '../../lead/bank.mjs';
 import { times } from '../memo.mjs';
 
@@ -17,7 +18,17 @@ export function endsWork(text) {
   return false;
 }
 const WHY = 'What it knows and its warm start would be gone, and the next one would pay for both again.';
-const KILL = /\b(?:taskkill|Stop-Process|pkill|killall|kill)\b[^|;&\n]*\b(?:claude|node|electron)\b/i;
+// Ends the app or a process other minds live in, by name: taskkill /im node.exe, Get-Process claude | Stop-Process, and the like.
+const KILLERS = /^(?:taskkill|stop-process|spps|pkill|killall|kill)$/, LIFE = /\b(?:claude|node|electron)\b/i;
+function kills(command) {
+  const list = calls(command);
+  return list.some((c, i) => {
+    if (KILLERS.test(c.name)) return c.args.some((a) => LIFE.test(a)) || (!c.args.some((a) => /^\d+$/.test(a)) && list.slice(0, i).concat(list.slice(i + 1)).some((x) => /^(?:get-process|gps|ps|pgrep|pidof|tasklist|where-object|where|\?|grep|get-ciminstance)$/.test(x.name) && x.args.some((a) => LIFE.test(a))));
+    if (/^\.kill$/.test(c.name)) return list.slice(0, i).some((x) => x.args.some((a) => LIFE.test(a)));
+    if (c.name === 'xargs') return c.args.some((a) => KILLERS.test(a)) && list.slice(0, i).some((x) => x.args.some((a) => LIFE.test(a)));
+    return c.name === 'wmic' && LIFE.test(c.args.join(' ')) && /\b(?:delete|terminate)\b/i.test(c.args.join(' '));
+  });
+}
 export function before(e) {
   const a = e.args;
   if (e.tool === 'TaskStop' || e.tool === 'KillAgent') {
@@ -34,7 +45,7 @@ export function before(e) {
     if (m?.state === 'awake') return { kind: 'force', deny: `${m.name} is awake already (${stateOf(m)}). A second one under that name would replace the first and lose what it knows. Go on with SendMessage to "${m.name}".` };
   }
   if (/(?:archive|delete|interrupt|stop|kill|clear)_(?:session|agent|thread|task)|stop_remote_control/i.test(e.tool) && !finished()) return { kind: 'force', deny: `${e.tool} ends a conversation that may still hold work. Only the human does that, by their own hand.` };
-  if (KILL.test(e.command)) return { kind: 'force', deny: 'This would end the app or the processes other minds live in. Stop only what you started yourself, by its own process number.' };
+  if (e.command && !e.own && kills(e.command)) return { kind: 'force', deny: 'This would end the app or the processes other minds live in. Stop only what you started yourself, by its own process number.' };
   // Whoever was asked to rest finishes the step and reports.
   if (!e.main && !e.own && !['SendMessage', 'SubagentHandback'].includes(e.tool)) { const r = resting(), hold = r[e.agent_id] || r.all; if (hold) return { kind: 'rest', deny: `Bring this to a clean end now: ${hold.why} Report what is finished, what is open, where it is and what you would do next. You stay primed with everything you know and go on from exactly here when you are called.` }; }
   return null;

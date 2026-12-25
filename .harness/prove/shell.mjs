@@ -56,6 +56,16 @@ export function pieces(line) {
 }
 
 const BEFORE = /^(?:sudo|time|nohup|exec|command|builtin|env|if|elif|while|until|do|then|else|!|[A-Za-z_]\w*=.*)$/s, SHELLS = /^(?:ba|z|da|k)?sh$|^(?:pwsh|powershell|cmd)$/, RUN = /^(?:-\w*c|-Command|-EncodedCommand|\/{1,2}c|\/{1,2}k)$/i;
+// What stands behind a command that starts another one: iex "...", wsl rm ..., Start-Process cmd -ArgumentList '...',
+// forfiles /c "...", and PowerShell's encoded form.
+function started(name, args) {
+  if (/^(?:iex|invoke-expression)$/.test(name)) return args.filter((a) => !/^-command$/i.test(a)).join(' ');
+  if (name === 'wsl') { let k = 0; while (args[k]?.startsWith('-')) { if (/^(?:--|-e|--exec)$/.test(args[k])) { k += 1; break; } k += /^(?:-d|--distribution|-u|--user|--cd)$/.test(args[k]) ? 2 : 1; } return args.slice(k).join(' '); }
+  if (/^(?:start-process|saps|start)$/.test(name)) return args.filter((a) => a && !/^-(?:filepath|argumentlist|args|wait|nonewwindow|passthru|windowstyle|verb|workingdirectory)$/i.test(a)).join(' ').replaceAll(',', ' ');
+  if (name === 'forfiles') return args[args.findIndex((a) => /^\/{1,2}c$/i.test(a)) + 1] || '';
+  if (/^(?:pwsh|powershell)$/.test(name)) { const at = args.findIndex((a) => /^-e(?:c|nc\w*)?$/i.test(a)); if (at >= 0) return Buffer.from(args[at + 1] || '', 'base64').toString('utf16le'); }
+  return '';
+}
 // Every command that would run, as { name, args, texts }: also those handed to another shell as a text.
 export function calls(line, deep = 0) {
   const out = [];
@@ -65,7 +75,9 @@ export function calls(line, deep = 0) {
     const name = w[0].replace(/^\{|^.*[\\/]/g, '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase(), args = w.slice(1), at = SHELLS.test(name) ? args.findIndex((a) => RUN.test(a)) : name === 'eval' ? -2 : -1;
     out.push({ name, args, texts });
     if (deep > 4) continue;
-    if (at !== -1) out.push(...calls(at === -2 ? args.join(' ') : args.slice(at + 1).join(' '), deep + 1));
+    const behind = started(name, args);
+    if (behind) out.push(...calls(behind, deep + 1));
+    else if (at !== -1) out.push(...calls(at === -2 ? args.join(' ') : args.slice(at + 1).join(' '), deep + 1));
     else if (SHELLS.test(name)) for (const t of texts) out.push(...calls(t, deep + 1));
   }
   return out;

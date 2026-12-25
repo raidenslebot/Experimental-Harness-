@@ -81,6 +81,7 @@ function never({ name, args }, cwd) {
     if (what === 'clean' && discards({ name, args }) && (has(rest, 'x', 'e') || has(rest, 'X', 'e')) && (all || !rest.some((x) => !x.startsWith('-')))) return 'This also deletes what git ignores, such as this person\'s own settings and what the harness remembers, and no snapshot holds that. Leave out -x, or name the folder.';
   }
   if (/^mkfs|^(?:format-volume|clear-disk|initialize-disk|diskpart)$/.test(name) || (name === 'format' && args.some((a) => /^[a-z]:/i.test(a))) || (name === 'dd' && args.some((a) => /^of=\/dev\/(?!null|zero|std)/.test(a)))) return WHOLE;
+  if (name === 'clear-recyclebin' || (/^(?:vssadmin|wbadmin)$/.test(name) && /^delete$/i.test(args[0] || '')) || (name === 'cipher' && args.some((a) => /^\/{1,2}w/i.test(a))) || (name === 'reg' && /^delete$/i.test(args[0] || '') && !args.some((a) => /^\/{1,2}v$/i.test(a)))) return 'Nothing brings this back, and it reaches beyond the project. That is for the human to do.';
   if (!DEL.test(name) || !args.some((a) => /^-{1,2}\w*r\w*(?::\$?true)?$/i.test(a) || /^\/{1,2}s$/i.test(a))) return '';
   return args.filter((a) => !/^[-<>]/.test(a) && !(OLD.test(name) && /^\/{1,2}[a-z]$/i.test(a))).map((a) => wipes(a, cwd)).find(Boolean) || '';
 }
@@ -108,6 +109,7 @@ const temporary = (target) => target.split(',').every((t) => {
   return temps().some((d) => isInside(p, d) && !samePath(p, d)) && !isInside(p, top) && !isInside(top, p);
 });
 const PROGRAM = /^(?:python[\d.]*|py|node|deno|bun|ruby|perl|php)$/, INSIDE = /\b(?:rmtree|remove_tree|Directory\.Delete)\s*\(|\bFileUtils\.(?:rm_rf?|rmtree|remove_dir|remove_entry\w*)\b|\brm(?:dir)?(?:Sync)?\s*\([^;]*?\brecursive\b|\brimraf\b/;
+const LISTS = /\b(?:listdir|scandir|walk|i?r?glob|iterdir|readdir(?:Sync)?)\b/, ONE = /\b(?:os\.(?:remove|unlink|rmdir)|(?:unlink|rm|rmdir)(?:Sync)?)\s*\(/;
 const FOUND = 'deletes whatever another command finds', FOLDERS = 'deletes whole folders';
 // Every usual way to delete many things at once: what the command at this place does, or nothing when it names single files.
 function wide(list, i) {
@@ -132,8 +134,13 @@ function wide(list, i) {
   }
   if ((name === 'robocopy' && any(/^\/{1,2}(?:mir|purge)$/i)) || (name === 'rsync' && any(/^--del(?:ete.*)?$/))) return 'also deletes whatever the source lacks';
   if (/\bio\.directory\]::delete$/.test(name)) return FOLDERS;
+  // PowerShell: (Get-Item x).Delete($true) and ... | % { $_.Delete() }
+  if (/^\$_?\.delete$/.test(name)) return FOUND;
+  if (/^(?:\$[\w.]+)?\.delete$/.test(name) && /^(?:\$true|1)$/.test(list[i + 1]?.name || '')) return FOLDERS;
+  if (name === 'forfiles' && starts([args[args.findIndex((a) => /^\/{1,2}c$/i.test(a)) + 1] || ''])) return FOUND;
+  if (/^(?:clear-content|clc)$/.test(name) && (!named(name, args).length || any(/[*?]/))) return 'empties whatever it comes across';
   // A text in front of a program, as PowerShell writes it, is run by it too.
-  return PROGRAM.test(name) && !/h\.mjs$/.test(args[0] || '') && [...args, ...texts, ...(list[i - 1]?.name === '' ? list[i - 1].texts : [])].some((t) => INSIDE.test(t)) ? `${FOLDERS} from inside a program` : '';
+  return PROGRAM.test(name) && !/h\.mjs$/.test(args[0] || '') && [...args, ...texts, ...(list[i - 1]?.name === '' ? list[i - 1].texts : [])].some((t) => INSIDE.test(t) || (LISTS.test(t) && ONE.test(t))) ? `${FOLDERS} from inside a program` : '';
 }
 const RUNS = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd|python[\d.]*|py|node|deno|bun|ruby|perl|php)$/;
 
