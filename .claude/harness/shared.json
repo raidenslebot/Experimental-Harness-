@@ -1,0 +1,35 @@
+{
+  "files": [
+    ".gitattributes",
+    "h.mjs",
+    "rules/harness.md",
+    "agents/artist.md",
+    "agents/judge.md",
+    "agents/manager.md",
+    "agents/worker.md",
+    "skills/solve/**",
+    "skills/improve/**",
+    "skills/tailor/**",
+    "harness/**"
+  ],
+  "not": [
+    "harness/state",
+    "harness/state/**",
+    "harness/library",
+    "harness/library/**",
+    "harness/ledger",
+    "harness/ledger/**",
+    "harness/lessons",
+    "harness/lessons/**",
+    "harness/adapters/local-*",
+    "harness/project.json",
+    "harness/base.json"
+  ],
+  "guarded": [
+    "harness/lib/gate.mjs",
+    "harness/lib/git.mjs",
+    "harness/tier0/charter.json",
+    "harness/shared.json",
+    "agents/judge.md"
+  ]
+}

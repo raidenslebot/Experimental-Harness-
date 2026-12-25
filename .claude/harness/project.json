@@ -1,0 +1,6 @@
+{
+  "name": "Agnostic Harness",
+  "harness": "Agnostic Harness",
+  "goals": "A harness that can be put into any project and makes every agent in it cheaper, better informed and more honest: far fewer tokens, sharper judgment, full awareness of very large codebases, no invented facts. It keeps improving for good, from its own weaknesses and from what each project teaches.",
+  "verify": ["\\bnode\\b.*(?:--test|--check|h\\.mjs\\s+(?:test|improve\\s+check))"]
+}

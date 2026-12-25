@@ -1,0 +1,235 @@
+// The code index: every file path, every declaration with its line range, who inherits or changes what,
+// and which file contains which word. One SQLite file that all agents share, so nobody has to guess a path
+// or read whole files to find a few lines.
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { config } from './config.mjs';
+import { value } from './values.mjs';
+import { abs, globRe, HARNESS, isInside, lock, now, Problem, read, rel, ROOT, STATE, words } from './util.mjs';
+import { BRACE_LANGS, extractBraces } from '../extract/brace.mjs';
+import { extractLines, LINE_LANGS } from '../extract/lines.mjs';
+import { extractXml } from '../extract/xml.mjs';
+
+export const DB_FILE = path.join(STATE, 'index.db');
+const FORMAT = '3';
+const XML = new Set(['.xml', '.csproj', '.props', '.targets', '.config', '.xaml', '.plist', '.resx']);
+const PLAIN = new Set(['.txt', '.csv', '.tsv', '.html', '.htm', '.svg', '.css', '.scss', '.less', '.vue', '.svelte', '.proto', '.graphql', '.tf', '.sln', '.editorconfig', '.gitattributes', '.gitignore', '.bat', '.cmd', '.il', '.r', '.jl', '.ex', '.exs', '.erl', '.hs', '.ml', '.clj', '.fs', '.fsx', '.vb', '.pl', '.pm', '.zig', '.nim', '.cmake', '.gradle', '.jsonc', '.json5', '.jsonl']);
+export const isText = (ext) => ext in BRACE_LANGS || ext in LINE_LANGS || XML.has(ext) || PLAIN.has(ext);
+
+let sqlite;
+async function driver() {
+  if (sqlite) return sqlite;
+  const emit = process.emitWarning;
+  process.emitWarning = (w, ...rest) => { if (!String(w).includes('SQLite')) emit.call(process, w, ...rest); };
+  try { sqlite = await import('node:sqlite'); } catch { throw new Problem(`The index needs Node.js 22.13 or later; this is ${process.version}.`); }
+  return sqlite;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS files(id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, base TEXT NOT NULL, ext TEXT, size INTEGER, mtime INTEGER, lines INTEGER, tag TEXT);
+CREATE INDEX IF NOT EXISTS files_base ON files(base);
+CREATE TABLE IF NOT EXISTS symbols(id INTEGER PRIMARY KEY, file INTEGER NOT NULL, kind TEXT, name TEXT COLLATE NOCASE, parent TEXT, line INTEGER, end INTEGER, sig TEXT);
+CREATE INDEX IF NOT EXISTS symbols_name ON symbols(name);
+CREATE INDEX IF NOT EXISTS symbols_file ON symbols(file);
+CREATE TABLE IF NOT EXISTS links(kind TEXT, src TEXT COLLATE NOCASE, dst TEXT COLLATE NOCASE, file INTEGER, line INTEGER, note TEXT);
+CREATE INDEX IF NOT EXISTS links_dst ON links(dst, kind);
+CREATE INDEX IF NOT EXISTS links_src ON links(src, kind);
+CREATE INDEX IF NOT EXISTS links_file ON links(file);
+CREATE VIRTUAL TABLE IF NOT EXISTS names USING fts5(words, content='', contentless_delete=1, detail=none, prefix='3');
+CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(text, content='', contentless_delete=1, detail=none, tokenize="unicode61 tokenchars '_'");
+`;
+
+export async function openIndex({ write = false } = {}) {
+  const { DatabaseSync } = await driver();
+  if (!write && !fs.existsSync(DB_FILE)) return null;
+  fs.mkdirSync(STATE, { recursive: true });
+  const db = new DatabaseSync(DB_FILE, { readOnly: !write });
+  db.exec('PRAGMA busy_timeout=5000');
+  if (write) {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-65536');
+    db.exec(SCHEMA);
+  }
+  return db;
+}
+export async function needIndex() {
+  const db = await openIndex();
+  if (!db) throw new Problem('There is no index yet. Run: node .claude/h.mjs index');
+  return db;
+}
+
+let loaded;
+export async function adapters() {
+  if (loaded) return loaded;
+  loaded = [];
+  for (const name of config().adapters) {
+    const file = path.join(HARNESS, 'adapters', `${name}.mjs`);
+    if (!fs.existsSync(file)) throw new Problem(`project.json names the adapter "${name}", but ${rel(file)} does not exist.`);
+    loaded.push((await import(pathToFileURL(file).href)).default);
+  }
+  return loaded;
+}
+
+function excluder() {
+  const names = new Set();
+  const res = [];
+  for (const g of config().index.exclude) {
+    const m = /^\*\*\/([^*?{}/]+)\/\*\*$/.exec(g);
+    if (m) names.add(m[1].toLowerCase()); else res.push(globRe(g));
+  }
+  return (p, isDir) => (isDir && names.has(p.slice(p.lastIndexOf('/') + 1).toLowerCase())) || res.some((r) => r.test(isDir ? `${p}/` : p) || (isDir && r.test(`${p}/x`)));
+}
+
+function* walk(dir, skip) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  for (const e of entries) {
+    const full = path.join(dir, e.name);
+    const p = rel(full);
+    if (e.isDirectory()) { if (!skip(p, true)) yield* walk(full, skip); } else if (e.isFile() && !skip(p, false)) yield { full, p };
+  }
+}
+
+// Base classes and interfaces named in a type's header.
+function inherits(sig) {
+  const m = /\b(?:class|struct|interface|record|enum|trait|protocol|extension|object)\s+[\w.]+(?:\s*<[^{]*?>)?\s*(?:\([^)]*\))?\s*(?::|extends|implements)\s*(.+)$/.exec(sig);
+  if (!m) return [];
+  const list = m[1].replace(/\bwhere\b.*$/, '').replace(/\b(?:extends|implements|with|public|private|protected|virtual)\b/g, ',');
+  let depth = 0, cur = '';
+  const out = [];
+  for (const c of `${list},`) {
+    if (c === '<' || c === '(') depth += 1;
+    if (c === ',' && depth === 0) { const name = cur.trim().replace(/[<(].*$/s, '').split(/[.:]/).pop().trim(); if (/^\w+$/.test(name)) out.push(name); cur = ''; } else cur += c;
+    if (c === '>' || c === ')') depth -= 1;
+  }
+  return out;
+}
+
+function defaultExtract(text, ext) {
+  if (ext in BRACE_LANGS) {
+    const symbols = extractBraces(text, ext);
+    const links = [];
+    for (const s of symbols) if (/^(class|struct|interface|record|trait|protocol|object|enum)$/.test(s.kind)) for (const b of inherits(s.sig)) links.push({ kind: 'inherits', src: s.name, dst: b, line: s.line });
+    return { symbols, links };
+  }
+  if (ext in LINE_LANGS) return { symbols: extractLines(text, ext) };
+  if (XML.has(ext)) return { symbols: extractXml(text) };
+  return { symbols: [] };
+}
+
+function writer(db, plugs) {
+  const q = {
+    delSym: db.prepare('SELECT id FROM symbols WHERE file=?'), delName: db.prepare('DELETE FROM names WHERE rowid=?'), delSyms: db.prepare('DELETE FROM symbols WHERE file=?'),
+    delLinks: db.prepare('DELETE FROM links WHERE file=?'), delBody: db.prepare('DELETE FROM body WHERE rowid=?'), delFile: db.prepare('DELETE FROM files WHERE id=?'),
+    addFile: db.prepare('INSERT INTO files(path,base,ext,size,mtime,lines,tag) VALUES(?,?,?,?,?,?,?)'), addSym: db.prepare('INSERT INTO symbols(file,kind,name,parent,line,end,sig) VALUES(?,?,?,?,?,?,?)'),
+    addName: db.prepare('INSERT INTO names(rowid,words) VALUES(?,?)'), addLink: db.prepare('INSERT INTO links(kind,src,dst,file,line,note) VALUES(?,?,?,?,?,?)'), addBody: db.prepare('INSERT INTO body(rowid,text) VALUES(?,?)'),
+  };
+  const kb = value('index.file');
+  const limit = kb === null ? Infinity : kb * 1024;
+  function drop(id) {
+    for (const s of q.delSym.all(id)) q.delName.run(s.id);
+    q.delSyms.run(id); q.delLinks.run(id); q.delBody.run(id); q.delFile.run(id);
+  }
+  function add(full, p, st) {
+    const ext = path.extname(p).toLowerCase();
+    const text = isText(ext) && st.size <= limit ? read(full) : null;
+    let found = { symbols: [], links: [] };
+    let tag = '';
+    if (text !== null) {
+      for (const a of plugs) { const r = a.extract?.(p, ext, text, defaultExtract); if (r) { found = r; tag = r.tag || ''; break; } found.none = true; }
+      if (found.none || !plugs.length) found = defaultExtract(text, ext);
+    }
+    let lines = 0;
+    if (text !== null) { lines = 1; for (let k = text.indexOf('\n'); k >= 0; k = text.indexOf('\n', k + 1)) lines += 1; }
+    const id = Number(q.addFile.run(p, path.posix.basename(p).toLowerCase(), ext, st.size, Math.round(st.mtimeMs), lines, tag).lastInsertRowid);
+    for (const s of found.symbols || []) {
+      const sid = Number(q.addSym.run(id, s.kind, s.name, s.parent || '', s.line, s.end, s.sig || '').lastInsertRowid);
+      q.addName.run(sid, words(`${s.name} ${s.label || ''}`).join(' '));
+    }
+    for (const l of found.links || []) q.addLink.run(l.kind, l.src, l.dst, id, l.line || 0, l.note || '');
+    if (text !== null) q.addBody.run(id, text);
+  }
+  return { add, drop };
+}
+
+export async function buildIndex({ full = false, log = () => {} } = {}) {
+  const plugs = await adapters();
+  const started = Date.now();
+  const release = lock('index', { wait: false });
+  try {
+    if (full) for (const s of ['', '-wal', '-shm']) { try { fs.rmSync(DB_FILE + s, { force: true }); } catch { /* another process has it open; rows are replaced below */ } }
+    let db = await openIndex({ write: true });
+    const format = db.prepare("SELECT value FROM meta WHERE key='format'").get()?.value;
+    if (format && format !== FORMAT) {
+      db.close();
+      for (const s of ['', '-wal', '-shm']) fs.rmSync(DB_FILE + s, { force: true });
+      db = await openIndex({ write: true });
+    }
+    const skip = excluder();
+    for (const a of plugs) await a.prepare?.({ root: ROOT, config: config() });
+    const known = new Map(db.prepare('SELECT id,path,size,mtime FROM files').all().map((f) => [f.path, f]));
+    const w = writer(db, plugs);
+    let added = 0, changed = 0, seen = 0, bytes = 0;
+    db.exec('BEGIN');
+    try {
+      for (const r of config().index.roots) {
+        const base = abs(r);
+        if (!fs.existsSync(base)) { log(`Skipped ${r}: it does not exist here.`); continue; }
+        for (const { full: file, p } of walk(base, skip)) {
+          if (plugs.some((a) => a.skip?.(p))) continue;
+          let st;
+          try { st = fs.statSync(file); } catch { continue; }
+          seen += 1;
+          const old = known.get(p);
+          if (old) {
+            known.delete(p);
+            if (!full && old.size === st.size && old.mtime === Math.round(st.mtimeMs)) continue;
+            w.drop(old.id); changed += 1;
+          } else added += 1;
+          w.add(file, p, st);
+          bytes += st.size;
+          if ((added + changed) % 5000 === 0) log(`${added + changed} files indexed, ${Math.round((Date.now() - started) / 1000)} s`);
+        }
+      }
+      for (const f of known.values()) w.drop(f.id);
+      for (const a of plugs) await a.finish?.(db);
+      const set = db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)');
+      set.run('format', FORMAT); set.run('built', now());
+      db.exec('COMMIT');
+    } catch (e) { db.exec('ROLLBACK'); db.close(); throw e; }
+    if (full || added + changed > seen / 2) { db.exec("INSERT INTO names(names) VALUES('optimize')"); db.exec("INSERT INTO body(body) VALUES('optimize')"); db.exec('PRAGMA optimize'); }
+    const symbols = db.prepare('SELECT count(*) n FROM symbols').get().n;
+    db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
+    db.close();
+    return { files: seen, added, changed, removed: known.size, symbols, bytes, ms: Date.now() - started };
+  } finally { release(); }
+}
+
+// Brings single files up to date after an edit. Does nothing when there is no index or a full build is running.
+export async function updateFiles(list) {
+  if (!fs.existsSync(DB_FILE) || fs.existsSync(path.join(STATE, 'index.lock'))) return 0;
+  const plugs = await adapters();
+  const skip = excluder();
+  const roots = config().index.roots.map(abs);
+  const todo = [...new Set(list.map((f) => path.resolve(ROOT, f)))].filter((f) => roots.some((r) => isInside(f, r)));
+  if (!todo.length) return 0;
+  const db = await openIndex({ write: true });
+  let n = 0;
+  try {
+    for (const a of plugs) await a.prepare?.({ root: ROOT, config: config(), light: true });
+    const w = writer(db, plugs);
+    db.exec('BEGIN IMMEDIATE');
+    for (const f of todo) {
+      const p = rel(f);
+      const old = db.prepare('SELECT id FROM files WHERE path=?').get(p);
+      if (old) w.drop(old.id);
+      const parts = p.split('/');
+      const hidden = skip(p, false) || parts.slice(0, -1).some((_, i) => skip(parts.slice(0, i + 1).join('/'), true)) || plugs.some((a) => a.skip?.(p));
+      if (!hidden && fs.existsSync(f) && fs.statSync(f).isFile()) w.add(f, p, fs.statSync(f));
+      n += 1;
+    }
+    db.exec('COMMIT');
+  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } throw e; } finally { db.close(); }
+  return n;
+}
