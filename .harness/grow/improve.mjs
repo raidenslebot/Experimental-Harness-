@@ -4,8 +4,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { caller } from '../core/call.mjs';
 import { config } from '../core/config.mjs';
-import { describe, gate } from './gate.mjs';
+import { describe, gateOf } from './gate.mjs';
 import { publish } from './live.mjs';
 import { accept, ACCEPTED, accepted, exportHarness, git, tryGit } from '../core/git.mjs';
 import { open as openWork } from '../prove/ledger.mjs';
@@ -76,11 +77,12 @@ export function check(id, options) {
 function judge(id, { worth, changed, outside } = {}) {
   const c = find(id);
   if (c.state !== 'open') throw new Problem(`${c.id} is ${c.state}.`);
+  if (outside && caller().session) throw new Problem('--outside belongs to the human and the designer: it lets a change through that opens a guard. Show them your evidence instead.');
   if (config().agnostic) throw new Problem('Changes to the shared harness are accepted by the Agnostic Harness. Run: h sync');
   const ahead = tryGit(ROOT, ['rev-parse', '--verify', '-q', ACCEPTED]);
   if (ahead && tryGit(ROOT, ['merge-base', '--is-ancestor', ACCEPTED, 'HEAD']) === null) throw new Problem(`The accepted version has moved on, because a project sent an improvement. Bring it in first: git merge ${ACCEPTED}`);
   const why = Object.fromEntries([].concat(changed || []).filter((x) => x !== true).map((x) => { const i = x.indexOf(':'); return [x.slice(0, i).trim(), x.slice(i + 1).trim()]; }));
-  const r = withVersions((base) => gate({ candidate: HOME, base, kase: c.kase, worth: worth === true ? '' : worth, changed: why, outside: !!outside }));
+  const r = withVersions((base) => gateOf(base, { candidate: HOME, kase: c.kase, worth: worth === true ? '' : worth, changed: why, outside: !!outside }));
   put({ t: 'check', id: c.id, ok: r.ok, problems: r.problems, notes: r.notes, numbers: r.numbers });
   count(r.ok ? 'change-accepted' : 'change-refused');
   if (!r.ok) return `Refused:\n- ${r.problems.join('\n- ')}\nThis is not a failure of the idea yet. Fix what is measured, or drop it: h improve drop ${c.id} "<what was learned>"`;

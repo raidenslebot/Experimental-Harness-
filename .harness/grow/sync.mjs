@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { copyHarness, gate } from './gate.mjs';
+import { copyHarness, gateOf } from './gate.mjs';
 import { generate } from './host.mjs';
 import { publish, renewed } from './live.mjs';
 import { accept, accepted, commitFiles, exportHarness } from '../core/git.mjs';
@@ -120,7 +120,7 @@ export function sync({ dry = false, worth, changed } = {}) {
       copyHarness(there, next);
       for (const [f, content] of files) write(path.join(next, f), content);
       const why = Object.fromEntries([].concat(changed || []).filter((x) => x !== true).map((x) => { const i = x.indexOf(':'); return [x.slice(0, i).trim(), x.slice(i + 1).trim()]; }));
-      const r = gate({ candidate: next, base: there, worth: worth === true ? '' : worth, changed: why });
+      const r = gateOf(there, { candidate: next, worth: worth === true ? '' : worth, changed: why });
       if (!r.ok) { failed.push(`The Agnostic Harness refuses ${[...files.keys()].join(', ')}:\n- ${r.problems.join('\n- ')}`); files.clear(); }
     }
     let commit = u.commit;
