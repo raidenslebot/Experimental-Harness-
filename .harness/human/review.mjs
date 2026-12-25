@@ -196,7 +196,8 @@ export function review(messageId, text) {
   });
   // A standing rule becomes a trusted lesson, so every mind whose task it touches gets it.
   const oneLine = (t) => t.replace(/([.!?])\s+(?=\S)/g, '; ');
-  for (const x of r.items.filter((i) => i.t === 'rule')) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
+  // A rule taken from their statements without a line of its own has no name: it is kept as an ask above, and no lesson is made of it.
+  for (const x of r.items.filter((i) => i.t === 'rule' && i.name)) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
   for (const x of r.learned) try { const l = addLesson(oneLine(x.text), { id: `${x.scope === 'everywhere' ? 'user-' : ''}${words(x.text).slice(0, 4).join('-')}`, when: x.when, proof: `the review of ${message.id}`, scope: { here: 'project', everywhere: 'user', harness: 'agnostic' }[x.scope] }); notes.push(`Learned (${x.scope}): ${l.id}`); } catch (e) { notes.push(`Learned: ${e.message}`); }
   for (const x of r.settled) try { settle(x.id, 'done', x.proof); } catch (e) { notes.push(e.message); }
   // New work ends the end: whoever was sent to rest because all was done may go on.
