@@ -47,3 +47,27 @@ test('what the harness made in the temp folder is moved to a bin and back; a fre
   back(id); assert.equal(fs.readFileSync(path.join(mine, 'f.txt'), 'utf8'), 'x');
   for (const d of [mine, fresh, other]) fs.rmSync(d, { recursive: true, force: true });
 });
+
+// Nothing raises the alarm that does not reach in: instructions the folder shuts out, a hook that a gate in front of it ends for this
+// folder, a skill that is switched off, that we wrote ourselves, or that is simply the person's own. The same things without the lock still do.
+test('what is shut out of a folder is not named as reaching in, and is named again where the lock is missing', async (t) => {
+  const { reaches } = await mod('prove/reach.mjs'), home = scratch(t, 'h-test-home-'), was = process.env.CLAUDE_CONFIG_DIR, put = (f, x) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, x); };
+  const locked = scratch(t, 'h-test-locked-'), open = scratch(t, 'h-test-open-'), gate = path.join(home, 'gate.cmd'), law = path.join(home, 'CLAUDE.md'), skill = (about) => `---\nname: x\ndescription: ${about}\n---\nText.\n`;
+  put(law, '# The other harness\nFollow this harness.\n');
+  put(gate, `@echo off\r\nset "P=%CLAUDE_PROJECT_DIR:/=\\%"\r\nrem never in ${open}, only words\r\nif /i "%P%"=="${locked}" exit /b 0\r\n%*\r\n`);
+  put(path.join(home, 'settings.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: `cmd /d /s /c call "${gate}" node "C:/tools/otherharness/hook.js" stop` }] }] } }));
+  put(path.join(home, 'skills', 'draws', 'SKILL.md'), skill('Draws pictures.'));
+  put(path.join(home, 'skills', 'swarm', 'SKILL.md'), skill('Runs the other harness.'));
+  put(path.join(locked, '.claude', 'settings.local.json'), JSON.stringify({ claudeMdExcludes: [law.replaceAll('\\', '/')], skillOverrides: { swarm: 'off' } }));
+  put(path.join(locked, '.claude', 'skills', 'solve', 'SKILL.md'), skill('Solves with the harness.'));
+  put(path.join(locked, '.harness', 'state', 'generated.json'), JSON.stringify({ files: { 'skills/solve/SKILL.md': 'x' } }));
+  // The temp folder may lie below the real home of whoever runs this: only what the test itself made counts.
+  const found = (d) => reaches(d).filter((x) => x.file.startsWith(SCRATCH)).map((x) => `${x.how} ${path.basename(x.file)}`).sort();
+  process.env.CLAUDE_CONFIG_DIR = home;
+  try {
+    assert.deepEqual(found(locked), [], 'everything is shut out here');
+    // The gate ends for another folder and only speaks of this one, and a skill that says it belongs to a harness counts while
+    // it is on. The person's own skill is no harness.
+    assert.deepEqual(found(open), ['hook settings.json', 'instructions CLAUDE.md', 'skill swarm'], 'the same things count where no lock is');
+  } finally { process.env.CLAUDE_CONFIG_DIR = was; }
+});
