@@ -22,7 +22,7 @@ test('a step of the guard that fails, an adapter that does not load, a broken co
   assert.equal(ask(p, 'Bash', { command: 'echo x > a.txt' }), 'yes');
 });
 test('in a reopened chat the tools that change files are looked at by a process of their own', (t) => {
-  const p = project(t); p.h(['repair']); const g = JSON.parse(p.read('.claude/settings.json')).hooks.PreToolUse.filter((x) => /harness|"h"/.test(JSON.stringify(x)) && !x.hooks[0].async);
+  const p = project(t); p.h(['repair']); const g = JSON.parse(p.read('.claude/settings.json')).hooks.PreToolUse.filter((x) => /harness|"h"/.test(JSON.stringify(x)) && !/"seat"/.test(JSON.stringify(x.hooks)));
   const who = (tool) => g.filter((x) => !x.matcher || new RegExp(/^[\w|]+$/.test(x.matcher) ? `^(?:${x.matcher})$` : x.matcher).test(tool)).flatMap((x) => x.hooks.map((h) => h.type));
   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'SendMessage', 'TaskStop', 'mcp__x__Edit', 'BashOutput', 'SubagentHandback', 'LSP', 'a tool nobody knows yet']) assert.deepEqual(who(tool), ['command'], tool);
   for (const x of g) assert.equal(x.hooks[0].onFailure, x.hooks[0].type === 'command' ? 'block' : undefined);
