@@ -1,6 +1,7 @@
 // Questions to the index. Answers are ranked, carry path:line, stop at a budget and say loudly how much was left out, because
 // half an answer that looks whole is what false conclusions are built on. The budget is the caller's (--budget) or the one
 // tier 1 decided. Nothing else limits an answer.
+import { where } from './where.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
@@ -117,6 +118,8 @@ function countWord(db, text) {
 }
 
 // Where a name or a piece of text occurs. Files are read until the budget is used, the likeliest first.
+// Pool.Shared is also written Pool<char>.Shared or pool?.Shared. Leaving those out would pass off a few uses as all of them.
+const GENERIC = '(?:<[^;(){}=]*>)?[?!]?\\.';
 export async function uses(text, options = {}) {
   const budget = need('answer.size', options.budget);
   const db = await needIndex();
@@ -125,7 +128,7 @@ export async function uses(text, options = {}) {
     if (!q) throw new Problem('Give a name or a piece of text to look for.');
     const keep = filters({ in: options.in });
     const single = /^[\w$]+$/.test(text);
-    const re = new RegExp(`${single ? '(?<![\\w$])' : ''}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${single ? '(?![\\w$])' : ''}`, options.case || single ? '' : 'i');
+    const re = new RegExp(`${single ? '(?<![\\w$])' : ''}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/(?<=\w)\\\./g, GENERIC)}${single ? '(?![\\w$])' : ''}`, options.case || single ? '' : 'i');
     const decl = new Set(), home = new Set();
     for (const s of db.prepare('SELECT f.path, s.line FROM symbols s JOIN files f ON f.id=s.file WHERE s.name=?').all(text)) { decl.add(`${s.path}:${s.line}`); home.add(s.path); }
     const near = [...home].map((p) => path.posix.dirname(p).split('/'));
@@ -364,9 +367,11 @@ export async function pack(task, options = {}) {
     for (const n of names) {
       if (/[\\/]|\.\w+$/.test(n)) { try { const f = resolveFile(db, n.replace(/:\d+.*$/, '')); rows.push(`file ${f}`); const t = noteText(f); if (t) rows.push(`  ${t}`); continue; } catch { /* not a file */ } }
       const hits = match(db, n, { exact: true }).filter((s) => s.tier === 0);
-      if (hits.length) rows.push(...hits.map(row)); else rows.push(`${n}: ${countWord(db, n) ? 'not declared here, but used' : 'found nowhere'}`);
+      if (hits.length) for (const h of hits) rows.push(row(h)); else rows.push(`${n}: ${countWord(db, n) ? 'not declared here, but used' : 'found nowhere'}`);
     }
-    if (!names.length) { const hits = match(db, task).slice(); rows.push(...hits.map(row)); }
+    // Where the work probably is: files by how rare the task's words are in them. Exact names come first.
+    const likely = where(db, task).map((f) => `${f.path}  (${f.why.join(', ')})`);
+    if (likely.length) rows.push('Files that probably matter:', ...likely);
     return rows.length ? fill(rows, budget, 'Raise --budget.').text : '';
   } finally { db.close(); }
 }
