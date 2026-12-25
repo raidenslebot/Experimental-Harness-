@@ -1,0 +1,29 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>The harness space by itself</title>
+<style>html,body{margin:0;height:100%;background:#171716;color:#eceae4;font:13px/19px "Segoe UI",Inter,system-ui,sans-serif}body{display:grid;grid-template-columns:minmax(0,1fr) 380px}#side{border-left:1px solid #33322f;padding:16px 18px;overflow:auto;box-sizing:border-box}h1{font-size:15px;margin:0 0 4px}p{margin:0 0 10px;color:#a19f96}ol{list-style:none;margin:0;padding:0}li{padding:8px 0;border-top:1px solid #2b2a27}li b{display:block;font-weight:600}li span{color:#a19f96}.words{white-space:pre-line;margin:5px 0;padding-left:11px;border-left:2px solid #3a3936}.words.on{border-color:#eceae4}a{display:block;font-weight:600;color:#eceae4;cursor:pointer}a:hover{text-decoration:underline}button{font:inherit;color:inherit;background:none;border:1px solid #4a4945;border-radius:7px;padding:3px 11px;margin:0 4px 10px 0;cursor:pointer}@media(max-width:760px){body{grid-template-columns:1fr;grid-template-rows:62vh 1fr}#side{border-left:0;border-top:1px solid #33322f}}</style>
+<div id="space"></div><div id="side"></div><script>/*SPACE*/</script><script id="sample" type="application/json">/*SAMPLE*/</script>
+<script>
+// Everything here is made up, only to show the drawing. The page that takes it over hands in its own facts in the same form.
+const d = JSON.parse(document.getElementById('sample').textContent), S = HarnessSpace, side = document.getElementById('side'), add = (t, x, up = side) => { const e = document.createElement(t); if (x) e.textContent = x; up.append(e); return e }
+d.steps = new Map(Object.entries(d.steps)); let F = null, space = null
+const name = (i) => (i === 'lead' ? 'Tier 1' : F.by.get(i)?.name || 'A mind'), time = (t) => S.clock(t, d.zone, d.now), base = (f) => f.split('/').pop()
+function tell(p) {
+  side.replaceChildren(); F = space.facts(); const who = p?.who
+  if (!who || (who === 'lead' && p.from == null)) { add('h1', 'The harness space'); add('p', 'A made-up chat, to show the drawing by itself. Drag to turn it, use the wheel to come closer, press a mind, a thread or an arrow on it.'); return }
+  const back = add('button', '‹ Everything'); back.onclick = () => { space.pick(null); tell(null) }
+  if (who[0] === 'k' && who[1] === ':') {
+    const l = F.links.get(who.slice(2)); add('h1', 'What these two told each other'); for (const i of [l.a, l.b]) { const e = add('p'), x = F.by.get(i); const n = add('a', name(i), e); n.onclick = () => { space.pick({ who: i, from: null }); tell({ who: i, from: null }) }; add('span', x ? 'Tier ' + x.tier + '. ' + (x.task || '') : 'The chat itself', e) }
+    const o = add('ol'), got = (w) => (F.of.get(w) || []).flatMap((k) => F.links.get(k).list).filter((t) => t.to === w).map((t) => t.t).sort((x, y) => x - y)
+    for (const t of l.list) {
+      const i = add('li', '', o); add('b', name(t.from) + (t.kind === 'task' ? ' handed out to ' : t.kind === 'answer' ? ' answered ' : ' wrote to ') + name(t.to), i); add('span', time(t.t), i); const w = add('div', t.words || t.text || 'The record holds no words for it.', i); w.className = 'words' + (t.id === p.from ? ' on' : '')
+      const rows = t.to === 'lead' ? F.lead : d.steps.get(t.to) || [], end = got(t.to).find((x) => x > t.t + 1) ?? Infinity, part = rows.filter((r) => r[0] >= t.t && r[0] < end && S.isStep(r)), wrote = [...new Set(part.filter((r) => r[2] === 'write' && !r[4]).map((r) => r[3].replace('Changed ', '')))]
+      add('span', part.length ? name(t.to) + ' then took ' + part.length + (part.length === 1 ? ' step' : ' steps') + (part.some((r) => r[4]) ? ', ' + part.filter((r) => r[4]).length + ' failed' : '') + (wrote.length ? ', and changed ' + wrote.join(', ') : '') + '.' : 'Nothing was done after it yet.', i); if (t.id === p.from) i.scrollIntoView({ block: 'nearest' })
+    } return
+  }
+  if (who[0] === 'f' && who[1] === ':') { const k = F.ties.get(who); add('h1', 'Where these two met'); add('p', name(k.a) + ', and ' + name(k.b) + '. They had the same files open; nobody handed anything over here.'); const o = add('ol'); for (const f of S.common(F, k.a, k.b)) { const i = add('li', '', o); add('b', base(f.f) + (f.rank > 1 ? ': both changed it' : ''), i); for (const e of f.list) { add('span', time(e[1]) + ' ' + name(e[0]) + (e[2] === 'w' ? ' changed it' : ' read it'), i); add('br', '', i) } } return }
+  if (who[0] === 'b' && who[1] === ':') { const n = space.world().pts.find((x) => x.id === who); add('h1', n.name); const o = add('ol'); for (const id of n.ids) { const i = add('li', '', o); add('b', name(id), i); i.style.cursor = 'pointer'; i.onclick = () => { space.pick({ who: id, from: null }); tell({ who: id }) } } return }
+  if (who === 'lead') { const r = F.lead[F.where.get(p.from)]; add('h1', r[2] === 'you' ? 'Your message' : 'A step of tier 1'); add('p', time(r[0]) + '. ' + r[3]); return }
+  const m = F.by.get(who); add('h1', m.name); add('p', 'Tier ' + m.tier + ', ' + m.steps + ' steps' + (m.failed ? ', ' + m.failed + ' failed' : '') + '. ' + (m.task || '')); const o = add('ol'), runs = []; for (const r of (d.steps.get(who) || []).slice().reverse()) { const z = runs[runs.length - 1]; if (z && z[0][3] === r[3]) z.push(r); else runs.push([r]) }
+  for (const g of runs) { const i = add('li', '', o), bad = g.filter((r) => r[4]).length, r = g[0]; add('b', r[3], i); add('span', (g.length > 1 ? g.length + ' times, ' + (bad ? bad + ' failed' : 'none failed') + ', ' : bad ? 'Failed, ' : '') + time(g[g.length - 1][0]) + (g.length > 1 ? ' to ' + time(r[0]) : '') + (r[8] ? '. ' + r[8] : ''), i) }
+}
+space = S.mount(document.getElementById('space'), { data: d, onPick: tell, onStretch: (i) => { d.at = i; space.set(d); tell(null) } }); tell(null)
+</script></html>

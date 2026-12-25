@@ -1,0 +1,1 @@
+{ "description": "The harness panel", "modules": ["./register.js"] }

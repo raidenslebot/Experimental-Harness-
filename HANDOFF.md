@@ -7,7 +7,7 @@ For whoever goes on with this harness and knows nothing of the work so far.
 |---|---|
 | `main` | the last released version |
 | `claude/stage1` at `bdc9625` | the first stage, the base of everything here |
-| `claude/duet-handoff` (this one) | `bdc9625` plus 23 changes, one commit each, plus these notes |
+| `claude/duet-handoff` (this one) | `bdc9625` plus 24 changes, one commit each, plus these notes, `panel/` and `deepseek/` |
 
 Read the code in `.harness/`: `core` storage, locks, clock and values; `run` events, the process that stays, systems; `human` what the human said, reviews, complaints; `lead` slots, bank, limits, who leads; `prove` guards, claims, attempts; `know` index and search; `grow` changing itself and the gate; `host` what is written for the app; `tests`, `bench`.
 
@@ -17,9 +17,13 @@ Read the code in `.harness/`: `core` storage, locks, clock and values; `run` eve
 - **Not merged.** `main` and `claude/stage1` are untouched.
 - **Known faults:** 17, in `notes/open-faults.md`. Twelve have a test that fails today, in `notes/faults/`. They stand apart so that the normal run stays green.
 
-## The 23 changes
-1 to 3 guards: a broken harness never lets a risky step through; harm hidden inside another command is refused; a second conversation is only guarded. 4 to 6 locks, the process that stays, notes for tier 1. 7 overlapping work is seen before it is given out. 8 to 10 honest reviews and complaints. 11 to 19 slots, bank, judge, values, gate. 20 to 22 full disk, power cut, records of any length. 23 after the human's Stop nothing wakes anybody until they write again.
+## The 24 changes
+1 to 3 guards: a broken harness never lets a risky step through; harm hidden inside another command is refused; a second conversation is only guarded. 4 to 6 locks, the process that stays, notes for tier 1. 7 overlapping work is seen before it is given out. 8 to 10 honest reviews and complaints. 11 to 19 slots, bank, judge, values, gate. 20 to 22 full disk, power cut, records of any length. 23 after the human's Stop nothing wakes anybody until they write again. 24 the proof no longer takes a resting conversation for a busy one.
 Details, measurements and limits: `notes/scoring.md`, `notes/slots.md`, `notes/stress.md`, `notes/research.md`.
+
+## Beside the code
+- `panel/`: version 3 of the status panel for the desktop app (`panel/NOTES.md` first). 32 of 32 tests on Linux in a stand-in, never run on Windows in this version.
+- `deepseek/`: patches to put on top with `git am -3`, and their notes. Not in the code of this branch yet.
 
 ## Testing
 From the root, Node 22.13 or later and git:
