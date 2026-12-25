@@ -180,9 +180,6 @@ export function compare(signals, history) {
   });
 }
 
-// Signals that can hide a complaint in a message that reads as neutral. The review has to answer each of them.
-export const WARNINGS = ['presuppositions', 'having to say it again', 'stopped the work', 'negative words', 'praise or blame by negation', 'statements that end as questions', 'laughter next to criticism', 'flat reply', 'praise and criticism in one sentence', 'swearing', 'self-corrections'];
-
 // What each signal can mean, for the review sheet. 
 export const MEANING = {
   'sentence length': 'short: certain, urgent or annoyed; long: nuance or thinking aloud',

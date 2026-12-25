@@ -5,7 +5,7 @@ import { cost, now, read, sha, write } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import * as record from '../../human/record.mjs';
 import { judged as readScores, packet, sheet } from '../../human/review.mjs';
-import { asks, lastReview, readingDue, score } from '../../human/score.mjs';
+import { asks, lastReview, lock, readingDue, score } from '../../human/score.mjs';
 import { line as voice } from '../../human/voice.mjs';
 import { meet } from '../../human/takeover.mjs';
 import { fit } from '../host.mjs';
@@ -38,6 +38,8 @@ export function said(e) {
   const typed = /^\/[\w:-]+\s*([\s\S]*)$/.exec(text.trim());
   if (typed && !typed[1].trim()) return null;
   const rec = record.record(text, { session: e.session_id, attachments: (Array.isArray(e.attachments) ? e.attachments : []).map((a) => ({ type: a.type, file_path: a.file_path })) });
+  // Until it is reviewed, nobody can know whether it brings new work.
+  lock();
   // The last words before the work are the ones that carry furthest.
   e.notes.push(sheet(rec, { full: once(e.session_id, 'form') }), voice('human', e.session_id));
   return null;
@@ -74,6 +76,7 @@ function missed(e) {
   const file = seen(e.session_id, 'scan'), place = { from: Number(read(file) || 0) }, said = [];
   for (const line of events(e.transcript_path || '', place)) { const x = typed(line, e.session_id); if (x) said.push(x); }
   const out = record.hear(said, { session: e.session_id, whileWorking: true });
+  if (out.length) lock();
   // Noted only now: if this is cut off in the middle, the next time reads the same part again.
   write(file, String(place.next));
   return out;

@@ -18,7 +18,7 @@ const DECIDED = {
   'effort.manager': 'high', 'effort.worker': 'xhigh', 'effort.artist': 'high', 'effort.judge': 'high', 'effort.dreamer': 'high',
   'cache.manager': '1h', 'cache.worker': '5m', 'cache.artist': '5m', 'heat.gain': 1000, 'heat.full': 120000,
   'compact.main': 200000, 'compact.manager': 150000, 'compact.worker': 100000, 'compact.artist': 200000, 'shell.chars': 30000,
-  'human.sheet': 600, 'human.audit': 1, 'voice.steps': 100, 'usage.target': 95, 'usage.lead': 15, 'usage.window': 30, 'usage.fresh': 20,
+  'human.sheet': 600, 'human.audit': 1, 'score.drift': 5, 'voice.steps': 100, 'usage.target': 95, 'usage.lead': 15, 'usage.window': 30, 'usage.fresh': 20,
   'watch.seconds': 1, 'watch.silent': 10, 'watch.drift': 10, 'watch.round': 0, 'repeat.times': 3, 'dream.seeds': 3, 'dream.odds': 30,
   'gold.proofs': 2, 'trial.pairs': 3, 'serve.patience': 1000, 'slots.manager': 7, 'slots.worker': 28, 'slots.own': 3,
   'bank.manager': 100, 'bank.worker': 100, 'bank.review': 1000, 'done.times': 3, 'persona.size': 40,

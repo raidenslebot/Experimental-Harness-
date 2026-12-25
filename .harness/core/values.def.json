@@ -306,6 +306,10 @@
   "what": "How many reviews with a higher score may wait before the judge scores the same messages.",
   "judge": "A rise counts only after that reading. 1 is the most honest, a higher number is cheaper."
  },
+ "score.drift": {
+  "what": "Most points that one message without a good word and without a complaint may move the score towards the middle of its scale.",
+  "judge": "The human's order: slowly, and every point hard earned. Count how many calm messages in a row should lead from the bottom to the middle, and divide. While it is undecided, neutrality earns nothing."
+ },
  "voice.steps": {
   "what": "After how many steps a mind that lives long hears one more line of the voice.",
   "judge": "What was said once fades with every step that follows. Too often, and it becomes noise."

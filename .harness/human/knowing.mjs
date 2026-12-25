@@ -5,9 +5,8 @@ import { plural } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { measured, message, messages } from './record.mjs';
 import { asks, charter, openAsks, readings, reviews, score } from './score.mjs';
+import { norm } from './form.mjs';
 import { compare } from './signals.mjs';
-
-export const norm = (t) => t.toLowerCase().replace(/[‘’`]/g, "'").replace(/[“”]/g, '"').replace(/\s+/g, ' ').trim();
 
 // Earlier messages and requests that sound like this one: the sign that something had to be said twice.
 export function related(m, own) {
