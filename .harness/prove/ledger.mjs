@@ -73,7 +73,10 @@ export function keepState(name) {
   if (!top) return '';
   try {
     fs.mkdirSync(STATE, { recursive: true });
-    if (fs.existsSync(path.resolve(ROOT, top))) fs.copyFileSync(path.resolve(ROOT, top), index);
+    // The copy keeps its age: by that git knows which files may have changed in the moment the index was written, and looks at
+    // their content. A younger copy would hide an edit that left the size as it was.
+    const from = path.resolve(ROOT, top), was = fs.statSync(from, { throwIfNoEntry: false });
+    if (was) { fs.copyFileSync(from, index); fs.utimesSync(index, was.atime, was.mtime); }
     at('add', '-A', '--', '.');
     const tree = at('write-tree');
     if (!tree) return '';
