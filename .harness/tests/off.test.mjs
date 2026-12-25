@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { project, refusal } from './helper.mjs';
 
 const settings = (p) => JSON.parse(p.read('.claude/settings.json')), hooks = (p) => JSON.stringify(settings(p).hooks);
-const said = (p, prompt, extra = {}) => { const r = spawnSync('node', [p.at('.harness/off.mjs'), 'said'], { cwd: p.dir, input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's', prompt, ...extra }), encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout ? JSON.parse(r.stdout) : null; };
+const said = (p, prompt, extra = {}) => { const r = spawnSync('node', [p.at('.harness/off.mjs'), 'said'], { cwd: p.dir, env: { ...process.env, ...p.env }, input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's', prompt, ...extra }), encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout ? JSON.parse(r.stdout) : null; };
 const others = { permissions: { allow: ['Bash(ls)'] }, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'theirs.sh' }] }] } };
 
 test('off takes only the harness out, and on brings all of it back', (t) => {

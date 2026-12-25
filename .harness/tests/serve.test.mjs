@@ -14,7 +14,7 @@ function line(t, p, env = {}) {
   c.stdout.on('data', (d) => { rest += d; const all = rest.split('\n'); rest = all.pop(); for (const l of all) { const m = JSON.parse(l); open.get(m.id)(m.result ?? m.error); open.delete(m.id); } });
   c.stderr.on('data', (d) => { err += d; });
   const ended = new Promise((done) => { c.on('exit', (code) => done(code)); });
-  t.after(async () => { c.stdin.end(); await ended; });
+  p.ends.push(async () => { c.stdin.end(); await ended; });
   const send = (method, params) => new Promise((done) => { n += 1; open.set(n, done); c.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: n, method, params })}\n`); });
   const event = async (hook_event_name, input) => JSON.parse((await send('tools/call', { name: 'event', arguments: { session_id: 's1', transcript_path: p.transcript, cwd: p.dir, hook_event_name, ...input } })).content[0].text);
   // The app announces each call of the tool with an event, and that is how the harness knows who asks.

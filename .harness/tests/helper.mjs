@@ -58,7 +58,9 @@ export function project(t, files = {}, { values = VALUES, own = {}, git = false,
   // Outside the project, as in real life; otherwise the project's own index and snapshots would see it change.
   const app = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'h-home-')));
   let inside = null;
-  t.after(async () => { await inside?.close(); for (const d of [dir, app]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
+  // Windows deletes no folder that a process still stands in, so whatever a test started ends first.
+  const ends = [];
+  t.after(async () => { for (const end of ends) await end(); await inside?.close(); for (const d of [dir, app]) fs.rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); });
   copyHarness(SOURCE, home);
   fs.rmSync(path.join(home, 'base.json'), { force: true });
   const put = (f, text) => { fs.mkdirSync(path.dirname(at(f)), { recursive: true }); fs.writeFileSync(at(f), text); };
@@ -97,7 +99,7 @@ export function project(t, files = {}, { values = VALUES, own = {}, git = false,
     return { session, transcript, agentFile, hook, pipe, ask, meta, birth, report };
   }
   const errors = () => { try { return fs.readFileSync(at('.harness/state/errors.log'), 'utf8'); } catch { return ''; } };
-  return { dir, app, env, at, put, run, h, chat, lines, errors, ...chat('s1'), read: (f) => fs.readFileSync(at(f), 'utf8'), exists: (f) => fs.existsSync(at(f)) };
+  return { dir, app, env, ends, at, put, run, h, chat, lines, errors, ...chat('s1'), read: (f) => fs.readFileSync(at(f), 'utf8'), exists: (f) => fs.existsSync(at(f)) };
 }
 export const context = (r) => r?.hookSpecificOutput?.additionalContext || '';
 export const refusal = (r) => (r?.hookSpecificOutput?.permissionDecision === 'deny' ? r.hookSpecificOutput.permissionDecisionReason : '');
