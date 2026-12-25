@@ -3,7 +3,7 @@
 // Works on the index the harness has already; no model, no extra table.
 import { words } from '../core/util.mjs'
 const SMALL = new Set('a an and are as at be by for from in into is it its no not of on or so that the then this to up use was when with without fix fixes add adds remove allow make support update improve change set get new when only more'.split(' '))
-const COPY = /(^|\/)(tests?|specs?|samples?|examples?|ref|docs?|bench\w*|fuzz\w*)\//i
+export const COPY = /(^|\/)(tests?|specs?|samples?|examples?|ref|docs?|bench\w*|fuzz\w*)\//i
 // How much a word in the text counts against one in a name. 0.7 did best on 100 changes and held on 200 others.
 const TEXT = 0.7
 // How much a word of the first line, the headline of a task, counts against one of the long text below it. Without it the many

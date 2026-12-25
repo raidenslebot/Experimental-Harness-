@@ -1,7 +1,7 @@
 // Questions to the index. Answers are ranked, carry path:line, stop at a budget and say loudly how much was left out, because
 // half an answer that looks whole is what false conclusions are built on. The budget is the caller's (--budget) or the one
 // tier 1 decided. Nothing else limits an answer.
-import { where } from './where.mjs';
+import { COPY, where } from './where.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
@@ -12,9 +12,11 @@ import { abs, cost, globRe, plural, Problem, rel, short, similarity, words } fro
 import { need, value } from '../core/values.mjs';
 
 const TYPES = ['class', 'struct', 'interface', 'record', 'enum', 'trait', 'type'];
-const SMALL = [['field', 'const'], ['property', 'event'], ['method', 'def', 'function', 'constructor']];
-const KIND_ORDER = [...TYPES, 'function', 'def', 'method', 'property', 'field', 'const', 'event', 'delegate'];
-const kindRank = (k) => { const i = KIND_ORDER.indexOf(k); return i < 0 ? 0 : i; };
+const SMALL = [['field', 'const', 'member', 'variable', 'macro', 'signal', 'key'], ['property', 'event'], ['method', 'def', 'function', 'constructor']];
+const KIND_ORDER = [...TYPES, 'macro', 'function', 'def', 'method', 'property', 'field', 'const', 'variable', 'member', 'event', 'delegate', 'impl', 'mod', 'namespace', 'section', 'key'];
+// Headings of documents come last. A kind nobody knows is an element of a data file, and there it is the thing itself.
+const kindRank = (k) => { const i = KIND_ORDER.indexOf(k); return /^h\d$/.test(k) ? KIND_ORDER.length : i < 0 ? 0 : i; };
+const isDocument = (k) => kindRank(k) >= KIND_ORDER.indexOf('section');
 const full = (s) => (s.parent ? `${s.parent}.${s.name}` : s.name);
 const span = (s) => `${s.line}${s.end > s.line ? `-${s.end}` : ''}`;
 const cut = (l) => { const n = need('answer.line'); return l.length > n ? `${l.slice(0, n)}...` : l; };
@@ -46,7 +48,9 @@ export function match(db, query, options = {}) {
   const seen = new Set();
   const out = [];
   const take = (rows, tier) => { for (const s of rows) { if (seen.has(s.id) || !keep(s)) continue; seen.add(s.id); out.push({ ...s, tier }); } };
-  const owned = (rows) => (owner ? rows.filter((s) => `.${s.parent.toLowerCase()}`.endsWith(`.${owner}`) || s.parent.toLowerCase().includes(owner)) : rows);
+  // The owner as it was written, or one of the types an "impl A for B<T>" names. Only without any, one that contains the word.
+  const plain = (s) => s.parent.toLowerCase().replace(/<[^<>]*>/g, '').replace(/<.*>/g, ''), whose = (s) => plain(s).split(' for ').some((x) => `.${x.trim()}`.endsWith(`.${owner}`));
+  const owned = (rows) => { if (!owner) return rows; const own = rows.filter(whose); return own.length ? own : rows.filter((s) => plain(s).includes(owner)); };
   if (!/\s/.test(name)) {
     take(owned(db.prepare(`${SELECT} WHERE s.name=?`).all(name)), 0);
     if (owner && !out.length) take(db.prepare(`${SELECT} WHERE s.name=?`).all(q), 0);
@@ -59,7 +63,9 @@ export function match(db, query, options = {}) {
     take(run(terms.join(' AND ')), 2);
     if (!out.length && terms.length > 1) take(run(terms.join(' OR ')).map((s) => { const own = words(s.name); return { ...s, hits: w.filter((x) => own.some((y) => y.startsWith(x))).length }; }), 3);
   }
-  return out.sort((a, b) => a.tier - b.tier || (b.hits || 0) - (a.hits || 0) || kindRank(a.kind) - kindRank(b.kind) || a.name.length - b.name.length || a.path.length - b.path.length);
+  // Written exactly like this comes before another case, code before documents, the thing itself before its tests and copies.
+  const order = (s) => (s.name === name || s.name === q ? 0 : 1), copy = new Map(), isCopy = (p) => { if (!copy.has(p)) copy.set(p, COPY.test(p) ? 1 : 0); return copy.get(p); };
+  return out.sort((a, b) => a.tier - b.tier || (b.hits || 0) - (a.hits || 0) || order(a) - order(b) || isDocument(a.kind) - isDocument(b.kind) || isCopy(a.path) - isCopy(b.path) || kindRank(a.kind) - kindRank(b.kind) || a.name.length - b.name.length || a.path.length - b.path.length || a.line - b.line);
 }
 
 // Real paths that a wrong path may have meant, best first: the same file name, then similar names; shared folder names decide ties.
