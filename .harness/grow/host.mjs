@@ -7,6 +7,7 @@ import { config, human } from '../core/config.mjs';
 import { APP, CODE, isInside, read, readJson, readSure, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { lines } from '../human/voice.mjs';
+import { isOff } from '../off.mjs';
 import { anyOpen, arrive } from '../run/open.mjs';
 
 export const SETTINGS = path.join(APP, 'settings.json');
@@ -16,8 +17,11 @@ const through = { type: 'mcp_tool', server: 'h', tool: 'event', input: Object.fr
 // At its start and with the human's message a conversation gets an answer even where the running process isn't there yet. The
 // app starts it in whatever folder tier 1 stands in just then, so the path is whole; and no shell has to start in between.
 const fresh = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.harness/h.mjs', 'hook'], timeout: 60 };
+// Heard even while the harness is off: "harness on", "harness off" and "harness working" in the human's message.
+const switches = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DIR}/.harness/off.mjs', 'said'], timeout: 70 };
 const EVENTS = { SessionStart: fresh, UserPromptSubmit: fresh, PreToolUse: through, PostToolUse: through, PostToolUseFailure: through, SubagentStart: through, SubagentStop: through, Stop: through, Interrupt: through, StopFailure: through, PreCompact: through };
-export const isOurs = (h) => /harness[\\/]+(?:hook\.mjs|h\.mjs)|"server":"h"/.test(JSON.stringify(h));
+// Also the ones a project adds through its project.json: whatever runs from .harness is written anew each time.
+export const isOurs = (h) => /\.harness[\\/]|harness[\\/]+(?:hook|h)\.mjs|"server":"h"/.test(JSON.stringify(h));
 
 const merge = (a, b) => { if (Array.isArray(a) && Array.isArray(b)) return [...a, ...b.filter((x) => !a.some((y) => JSON.stringify(y) === JSON.stringify(x)))]; if (a && b && typeof a === 'object' && typeof b === 'object') { const o = { ...a }; for (const [k, v] of Object.entries(b)) o[k] = k in o ? merge(o[k], v) : v; return o; } return a === undefined ? b : a; };
 export function settings() {
@@ -28,6 +32,7 @@ export function settings() {
     env: { CLAUDE_CODE_FORK_SUBAGENT: '1', CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3' },
     hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => [e, [{ hooks: [open ? fresh : h] }]])),
   };
+  s.hooks.UserPromptSubmit.push({ hooks: [switches] });
   const main = value('compact.main'), chars = value('shell.chars');
   if (main !== null) {
     s.autoCompactWindow = main;
@@ -77,6 +82,7 @@ export function wanted() {
   return out;
 }
 export function generate({ onlyIfChanged } = {}) {
+  if (isOff()) return 'The harness is switched off, so nothing was written for the app. The human switches it on again: node .harness/off.mjs on';
   if (!fs.existsSync(DONE)) arrive();
   const want = wanted(), ours = settings(), last = readSure(DONE, { files: {}, settings: {} }), mark = sha(JSON.stringify([...want]) + JSON.stringify(ours));
   if (onlyIfChanged && last.mark === mark && fs.existsSync(SETTINGS)) return '';
