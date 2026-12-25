@@ -89,5 +89,6 @@ export function lost(old, fresh) {
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   const [what, home, name] = process.argv.slice(2);
   if (what === 'play') { console.log(JSON.stringify(await play(home, name))); process.exit(0); }
-  const { copyHarness } = await import('./gate.mjs'); console.log(JSON.stringify(rehearse(path.resolve(what), copyHarness), null, 1));
+  // Not awaited: the gate itself waits for this file.
+  import('./gate.mjs').then(({ copyHarness }) => console.log(JSON.stringify(rehearse(path.resolve(what), copyHarness), null, 1)));
 }
