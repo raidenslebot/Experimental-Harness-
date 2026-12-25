@@ -1,11 +1,10 @@
 // What the human said, word for word, and what happened around it. Everything else about them rests on this.
 import path from 'node:path';
-import { appendLine, LEDGER, now, plural, Problem, readJson, readLines, STATE, withLock, writeJson } from '../core/util.mjs';
+import { appendLine, LEDGER, newId, now, plural, Problem, readJson, readLines, STATE, withLock, writeJson } from '../core/util.mjs';
 import { measure } from './signals.mjs';
 
 export const DIR = path.join(LEDGER, 'human');
-const MESSAGES = path.join(DIR, 'messages.jsonl'), PENDING = path.join(STATE, 'human-pending.json'), AROUND = path.join(STATE, 'human-around.json');
-export const newId = (kind) => `${kind}-${Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0')}`;
+const MESSAGES = path.join(DIR, 'messages.jsonl'), REVIEWS = path.join(DIR, 'reviews.jsonl'), PENDING = path.join(STATE, 'human-pending.json'), AROUND = path.join(STATE, 'human-around.json');
 export const messages = () => readLines(MESSAGES);
 export function message(key) {
   const m = messages().find((x) => x.id === key || (key && x.id.endsWith(key)));
@@ -16,7 +15,12 @@ export const measured = (m) => measure(m.text, m.context);
 
 // Stops, refusals, the last answer and when it was given: the ground on which the next message is read.
 export function around(change) { const c = readJson(AROUND, {}); writeJson(AROUND, { ...c, ...change(c) }); }
-export const pending = () => readJson(PENDING, []);
+// Who waits for a review. Where that list is missing or damaged, it follows from the record: what has no review yet.
+export const pending = () => readJson(PENDING, null) ?? unreviewed();
+function unreviewed() {
+  const done = new Set(readLines(REVIEWS).filter((r) => r.by !== 'judge').map((r) => r.id));
+  return messages().filter((m) => !done.has(m.id)).map((m) => (m.source === 'import' ? { id: m.id, session: '', at: m.at, old: true } : { id: m.id, session: m.session, at: m.at }));
+}
 export const clearPending = (ids) => writeJson(PENDING, pending().filter((p) => !ids.includes(p.id)));
 
 // Turns that the app or another program starts are not the human speaking. "<designer>" marks whoever maintains the harness.
@@ -25,7 +29,7 @@ export const isAutomatic = (text) => PROGRAM.test(text);
 
 // Whether these words were recorded for this moment already. The app and the harness note the time a little apart, and the same
 // words said again later ("go on") are a message of their own.
-export const heard = (text, at) => messages().find((m) => m.text.trim() === text.trim() && (!at || Math.abs(Date.parse(m.at) - Date.parse(at)) < 12e4));
+export const heard = (text, at, except = new Set()) => messages().find((m) => !except.has(m.id) && m.text.trim() === text.trim() && (!at || Math.abs(Date.parse(m.at) - Date.parse(at)) < 12e4));
 export function record(text, { session = '', at: said, source = 'live', attachments = [], whileWorking = false, old = false } = {}) {
   const live = source !== 'import', at = said || now();
   const twin = live ? messages().find((m) => m.text === text && m.session === session && m.at === at) : heard(text, said);
@@ -33,8 +37,8 @@ export function record(text, { session = '', at: said, source = 'live', attachme
   const c = live ? readJson(AROUND, {}) : {};
   const context = { gapMinutes: c.answeredAt ? Math.round((Date.parse(at) - Date.parse(c.answeredAt)) / 6e4) : undefined, interrupts: c.interrupts || [], attachments, whileWorking };
   const m = measure(text, context);
-  const row = { id: newId('M'), at, session, source, text, context, answered: !!c.answeredAt, after: c.answer || '', signals: Object.fromEntries(m.signals.map((s) => [s.id, s.value])) };
-  withLock('human', () => { appendLine(MESSAGES, row); writeJson(PENDING, [...pending(), { id: row.id, session: old ? '' : session, at: now(), ...(old ? { old: true } : {}) }]); });
+  const row = { id: '', at, session, source, text, context, answered: !!c.answeredAt, after: c.answer || '', signals: Object.fromEntries(m.signals.map((s) => [s.id, s.value])) };
+  withLock('human', () => { row.id = newId('M', messages().map((x) => x.id)); const waiting = pending(); appendLine(MESSAGES, row); writeJson(PENDING, [...waiting, { id: row.id, session: old ? '' : session, at: now(), ...(old ? { old: true } : {}) }]); });
   if (live) writeJson(AROUND, { ...c, interrupts: [], answeredAt: '', answer: '' });
   return { message: row, measured: m };
 }

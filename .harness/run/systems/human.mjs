@@ -1,22 +1,32 @@
 // Everything the human says or does passes here first.
 import fs from 'node:fs';
 import { tail, textOf } from '../../core/transcript.mjs';
-import { now, read, write } from '../../core/util.mjs';
+import { cost, now, read, write } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import * as record from '../../human/record.mjs';
 import { judged as readScores, packet, sheet } from '../../human/review.mjs';
-import { lastReview, readingDue, score } from '../../human/score.mjs';
+import { asks, lastReview, readingDue, score } from '../../human/score.mjs';
 import { line as voice } from '../../human/voice.mjs';
 import { meet } from '../../human/takeover.mjs';
 import { fit } from '../host.mjs';
 import { ERRORS, forget, mail, once, post, quiet, seen, times } from '../memo.mjs';
 
+// What the human asked for and has not got yet, and the rules that hold: a conversation that starts, or forgot, needs both.
+function wishes() {
+  const all = asks().filter((a) => a.state === 'open'), most = value('answer.size') ?? Infinity, out = [];
+  let used = 0;
+  for (const [t, title, more] of [['rule', 'Rules of the human that hold', 'h human'], ['ask', 'Open requests of the human, newest first', 'h asks']]) {
+    const rows = all.filter((a) => a.t === t).reverse().map((a) => `${a.id} ${a.text}`), shown = rows.filter((r) => (used += cost(r)) <= most);
+    if (rows.length) out.push(`${title}: ${shown.join('; ')}${shown.length < rows.length ? `${shown.length ? '; ' : ''}${rows.length - shown.length} more: ${more}` : ''}`);
+  }
+  return out.join('\n');
+}
 export function start(e) {
   // After a start or a condensing the conversation no longer holds what was said once.
   for (const key of ['form', 'orders']) forget(e.session_id, key);
   if (!fs.existsSync(seen(e.session_id, 'scan'))) { let size = 0; try { size = fs.statSync(e.transcript_path).size; } catch { /* a new conversation */ } write(seen(e.session_id, 'scan'), String(size)); }
   const waiting = record.pending(), old = waiting.filter((p) => p.old), now_ = waiting.filter((p) => !p.old);
-  e.notes.push(meet(e.caller, true), voice('start', e.session_id), now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : '');
+  e.notes.push(meet(e.caller, true), voice('start', e.session_id), wishes(), now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : '');
 }
 export function said(e) {
   const text = e.prompt || '';
@@ -58,10 +68,16 @@ export function judged(e) {
 }
 // What the human wrote while tier 1 was working can reach the conversation without passing the entrance.
 function missed(e) {
-  const file = seen(e.session_id, 'scan'), { text, next } = tail(e.transcript_path || '', Number(read(file) || 0));
-  write(file, String(next));
-  const known = new Set(record.messages().map((m) => m.text.trim())), out = [];
-  for (const x of fromTranscript(text)) { if (known.has(x.text)) continue; known.add(x.text); out.push(record.record(x.text, { session: e.session_id, at: x.at, whileWorking: true })); }
+  const file = seen(e.session_id, 'scan'), found = seen(e.session_id, 'found'), { text, next } = tail(e.transcript_path || '', Number(read(file) || 0));
+  // Each message on record stands for one in the conversation. The same words said again are a second message, and often the
+  // clearest complaint there is.
+  const taken = new Set((read(found) || '').split('\n').filter(Boolean)), out = [];
+  for (const x of fromTranscript(text)) {
+    const there = record.heard(x.text, x.at, taken), r = there ? null : record.record(x.text, { session: e.session_id, at: x.at, whileWorking: true });
+    taken.add((there || r.message).id); if (r && !r.known) out.push(r);
+  }
+  // Noted only now: if this is cut off in the middle, the next time reads the same part again.
+  write(found, `${[...taken].slice(-200).join('\n')}\n`); write(file, String(next));
   return out;
 }
 // Everything the human typed into a conversation, out of the app's own record of it.
