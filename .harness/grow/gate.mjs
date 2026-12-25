@@ -6,8 +6,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { lost, rehearse } from './rehearse.mjs';
 import { privateIn } from '../prove/lessons.mjs';
-import { cost, globRe, readJson, sha } from '../core/util.mjs';
+import { cost, globRe, HOME, readJson, sha } from '../core/util.mjs';
 
 // Without the variables of a test run around this one, or a test runner started here would silently run nothing.
 const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$)/.test(k)));
@@ -36,8 +37,19 @@ export function weigh(dir) {
 }
 
 export const TESTS = '.harness/tests/**/*.test.mjs';
-const runTests = (root, only) => { const r = node(root, ['--test', '--test-reporter=tap', ...(only || [TESTS])]); return { ok: r.status === 0, failed: [...`${r.stdout}`.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map((m) => m[1]), text: `${r.stdout || ''}${r.stderr || ''}` }; };
+// A version whose tests never end is refused like one whose tests fail.
+const PATIENCE = 10 * 60000;
+const runTests = (root, only) => { const r = node(root, ['--test', '--test-reporter=tap', ...(only || [TESTS])], { timeout: PATIENCE, killSignal: 'SIGKILL' }); if (r.error?.code === 'ETIMEDOUT') return { ok: false, failed: [`they had not ended after ${PATIENCE / 60000} minutes`], text: '' }; return { ok: r.status === 0, failed: [...`${r.stdout}`.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map((m) => m[1]), text: `${r.stdout || ''}${r.stderr || ''}` }; };
 const firstError = (t) => (/^\s*error: (.+)$/m.exec(t)?.[1] || t.split('\n').find((l) => /error/i.test(l)) || '').trim();
+
+const names = (dir) => { const out = new Map(); for (const f of files(dir).filter((x) => /^tests\/.*\.test\.mjs$/.test(x))) for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/(?<![\w.])test\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g)) out.set(m[2], f); return out; };
+
+// The accepted version's own gate judges what wants to replace it, so nobody is examined by rules they brought along.
+export function gateOf(base, options) {
+  const own = path.join(base, 'grow', 'gate.mjs');
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const { gate } = await import(process.argv[1]); let t = ''; for await (const d of process.stdin) t += d; process.stdout.write(JSON.stringify(gate(JSON.parse(t))));`, pathToFileURL(own).href], { cwd: path.dirname(base), input: JSON.stringify({ ...options, base }), encoding: 'utf8', windowsHide: true, maxBuffer: Infinity, env: { ...process.env, HARNESS_HOME: HOME } });
+  try { return JSON.parse(r.stdout); } catch { return { ok: false, problems: [`The accepted version's gate gave no answer: ${(r.stderr || r.error?.message || '').split('\n').find((l) => /error/i.test(l)) || 'it ended'}`], notes: [], numbers: {} }; }
+}
 
 // candidate and base are .harness folders. kase is a test file, relative to them, that shows the weakness.
 // changed: reasons for tests of the old version that had to change. worth: why more to carry at every step is worth it.
@@ -82,12 +94,26 @@ export function gate({ candidate, base, kase = '', worth = '', changed = {}, out
       fs.mkdirSync(path.dirname(path.join(a, f)), { recursive: true });
       fs.copyFileSync(path.join(b, f), path.join(a, f));
     }
+    // Whoever makes a change may improve a test, but what it stands for has to stay.
+    const kept = names(a), away = [...names(b)].filter(([n]) => !kept.has(n));
+    if (away.length && !outside) problems.push(`${away.length === 1 ? 'A test is gone or has' : 'Tests are gone or have'} another name: ${away.map(([n, f]) => `"${n}" (${f})`).join(', ')}. Bring ${away.length === 1 ? 'it' : 'them'} back. Only the human or the designer decides that something no longer has to hold.`);
+    // An old test that was rewritten is asked once more as it was, and what it says is written down for whoever looks later.
+    for (const f of [...before].filter((x) => /^tests\/.*\.test\.mjs$/.test(x) && x !== kase && now.includes(x) && !same(path.join(a, x), path.join(b, x)))) {
+      const at = path.join(a, f), mine = fs.readFileSync(at); fs.copyFileSync(path.join(b, f), at);
+      const r = runTests(path.dirname(a), [`.harness/${f}`]); fs.writeFileSync(at, mine);
+      if (!r.ok) notes.push(`As they were before, these would fail now: ${r.failed.join('; ') || path.basename(f)}`);
+    }
+    // Guards that no test looks at are seen here.
+    const opened = lost(rehearse(b, copyHarness), rehearse(a, copyHarness));
+    if (opened.length && !outside) problems.push(`In the rehearsal ${opened.join('; ')}.`); else if (opened.length) notes.push(`Rehearsal: ${opened.join('; ')}`);
     const tests = runTests(path.dirname(a));
     if (!tests.ok) problems.push(`Tests fail: ${tests.failed.join('; ') || firstError(tests.text)}`);
 
     const [old, fresh] = [weigh(b), weigh(a)];
     const heavier = Object.keys(fresh).filter((k) => k !== 'ms per event' && fresh[k] > (old[k] || 0) + (/^a /.test(k) ? 40 : 0));
     if (heavier.length && !worth) problems.push(`What everybody carries grew: ${heavier.map((k) => `${k} ${old[k] || 0} -> ${fresh[k]} tokens`).join(', ')}. Shorten something else, or say what it buys: --worth "why"`);
+    const silent = Object.keys(old).filter((k) => old[k] > 0 && !fresh[k]);
+    if (silent.length && !worth) problems.push(`Nothing is left of what everybody is told at: ${silent.join(', ')}. If that is meant, say why: --worth "why"`);
     if (worth) notes.push(`More always-on text, because ${worth}`);
     return { ok: !problems.length, problems, notes, moved: [...moved, ...gone], numbers: { old, new: fresh } };
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
