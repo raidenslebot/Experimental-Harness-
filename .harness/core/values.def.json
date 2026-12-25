@@ -80,17 +80,9 @@
   "judge": "The second try can be a correction. After that it is usually repetition."
  },
  "skills.line": { "what": "Most characters that a skill from outside this project keeps in the list tier 1 carries. This project's own skills keep every word.", "judge": "What it is for must still be clear; all the rest is read when the skill is used. An app with a hundred skills carries their full texts in every step.", "app": true },
-  "steps.single": {
-  "what": "How many steps in a row may hold only one lookup before the harness points out that one call can hold many.",
-  "judge": "Every step takes in everything the mind holds again. Low enough to save the next ones, high enough not to nag where each answer really decides the next question."
- },
  "report.returns": {
   "what": "How often a report goes back to its author for mistakes that the check found.",
   "judge": "Each return costs a step. A report that is still wrong after that needs a reviewer, not another loop."
- },
- "hands.steps": {
-  "what": "How many steps of its own work (reading, building, changing) tier 1 may take after a message before it must hand the work to others or say why it does it itself.",
-  "judge": "Tier 1 carries the whole conversation in every step, so its hands are the most expensive ones here. Enough for a glance, too few for a task."
  },
  "budget.manager": {
   "what": "Tokens one manager may use. What it reads again from the cache doesn't count.",
