@@ -6,6 +6,7 @@ import { caller, within } from '../core/call.mjs';
 import { count } from '../lead/meter.mjs';
 import { abs, cost, HOME, now, parseArgs, plural, Problem, read, readJson, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { isOff } from '../off.mjs';
 import { logError } from './memo.mjs';
 import { part } from './parts.mjs';
 import { adapters } from '../know/index.mjs';
@@ -39,6 +40,8 @@ export const commands = {
   dream: { use: 'dream start "<what should become possible>" | add "<about>" (dreams as the text) | cross | kill <D-id> "<evidence>" | survives <D-id> "<evidence>" | list', run: async (a) => { const d = await part('dream'); return act(a, { start: () => d.start(said(a, 1)), add: () => d.add(said(a, 1), given()), cross: () => d.cross(), kill: () => d.settle(a._[1], 'dead', said(a, 2)), survives: () => d.settle(a._[1], 'survived', said(a, 2)), list: () => d.list() }, commands.dream.use); } },
   decide: { use: 'decide "<decision>" --why "<reason>"', run: async (a) => (await part('ledger')).decide(said(a), a.why === true ? '' : a.why) },
   snap: { heavy: true, use: 'snap "<what this state is>"  keeps the current files, so that nothing is lost by trying', run: async (a) => (await part('ledger')).snap(said(a)) },
+  away: { use: 'away <exact name> [<more>...]  takes files or folders out of the project; they can be taken back | away list  what is away, and where', run: async (a) => { const w = await part('away'), other = Object.keys(a).find((k) => k !== '_'); if (a._.length === 1 && a._[0] === 'list') return w.list(a.budget); if (other) throw new Problem(`--${other} is no name. If a file is called that, write ./--${other}`); if (!a._.length) throw new Problem(commands.away.use); return w.away(a._); } },
+  back: { use: 'back <id>  puts what was moved away where it came from', run: async (a) => (await part('away')).back(a._[0]) },
   now: { use: 'now  what the next conversation starts from; with text it is replaced', run: async (a) => { const l = await part('ledger'), t = said(a) || given(); return t.trim() ? l.setNow(t) : l.resume(a.budget ? Number(a.budget) : undefined) || 'Nothing recorded yet.'; } },
   // Learning
   learn: { use: 'learn "<rule in one sentence>" --id <short-name> --when "<situation>" --proof "<evidence>" [--scope agnostic|user] [--files a,b] [--body "..."] [--expires 2027-01-31]', flags: ['force'], run: async (a) => { const r = (await part('lessons')).add(said(a), a); return `Recorded as "${r.id}" (${r.status}, ${r.scope}).${r.scope === 'agnostic' ? ' The Agnostic Harness gets it with the next exchange.' : ''}`; } },
@@ -138,8 +141,12 @@ async function coverage(a) {
   return `${done.length} of ${files.length} files were opened${left.length ? `. Not opened:\n${fill(left, need('answer.size', a.budget), 'Narrow the pattern, or raise --budget.').text}` : '.'}`;
 }
 async function background() {
-  const step = async (what, fn) => { try { await fn(); } catch (e) { if (!(e instanceof Problem)) logError(e, `background ${what}`); } };
-  fs.mkdirSync(STATE, { recursive: true });
+  // Once the harness is switched off or taken out, whatever is left here stays undone. The mark tells whoever takes it out
+  // to wait for the step at hand, which would otherwise write into a folder that is gone.
+  const over = () => isOff() || !fs.existsSync(path.join(HOME, 'h.mjs')), step = async (what, fn) => { if (over()) return; try { await fn(); } catch (e) { if (!(e instanceof Problem) && !over()) logError(e, `background ${what}`); } };
+  if (over()) return '';
+  const mark = path.join(STATE, 'background', String(process.pid)); fs.mkdirSync(path.dirname(mark), { recursive: true }); fs.writeFileSync(mark, '');
+  process.on('exit', () => fs.rmSync(mark, { force: true }));
   await step('clock', async () => (await part('usage')).checkClock());
   await step('usage', async () => (await part('usage')).estimate());
   await step('index', async () => (await part('index')).buildIndex());

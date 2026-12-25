@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { follow } from '../core/transcript.mjs';
+import { follow, parts } from '../core/transcript.mjs';
 import { appendLine, HOME, now, plural, Problem, read, readJson, readLines, rel, STATE, words, writeJson } from '../core/util.mjs';
 import { checkText } from '../prove/check.mjs';
 import { decide, resume, setNow, start as openProblem } from '../prove/ledger.mjs';
@@ -28,7 +28,7 @@ function takeOver({ session, transcript, before }) {
   const to = path.join(STATE, 'conversations', `${session}.jsonl`);
   fs.mkdirSync(path.dirname(to), { recursive: true }); fs.copyFileSync(transcript, to);
   // Everything the human ever said here, in order. These wait for a review without holding up the work.
-  const said = fromTranscript(fs.readFileSync(transcript, 'utf8'), session), fresh = hear(said, { session, source: 'import' });
+  const said = [...parts(transcript)].flatMap((p) => fromTranscript(p.text, session)), fresh = hear(said, { session, source: 'import' });
   // Whoever is at work stays at work, protected like everybody else.
   const dir = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents'), minds = [];
   for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter((x) => x.endsWith('.meta.json')) : []) {
