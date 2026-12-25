@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { appendLine, globRe, lock, readLines, splitLine } from '../core/util.mjs';
+import { appendLine, globRe, lock, readLines, sha, signature, splitLine } from '../core/util.mjs';
 
 const UTIL = pathToFileURL(path.join(import.meta.dirname, '..', 'core', 'util.mjs')).href;
 const folder = (t) => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'h-core-')); t.after(() => fs.rmSync(d, { recursive: true, force: true })); return d; };
@@ -34,6 +34,43 @@ test('a lock belongs to one at a time, and nobody waits for the dead', async (t)
   const code = `import(${JSON.stringify(UTIL)}).then(({ withLock }) => { const fs = require('node:fs'), f = ${JSON.stringify(n)}; for (let i = 0; i < 25; i += 1) withLock('n', () => fs.writeFileSync(f, String(+fs.readFileSync(f, 'utf8') + 1)), { dir: ${JSON.stringify(dir)} }); })`;
   await Promise.all(Array.from({ length: 6 }, () => new Promise((done) => { spawn(process.execPath, ['-e', code], { stdio: 'inherit' }).on('exit', done); })));
   assert.equal(fs.readFileSync(n, 'utf8'), '150');
+});
+test('whoever is slow between looking and taking over does not take the lock from whoever was faster', async (t) => {
+  const dir = folder(t), f = path.join(dir, 'x.lock'), at = (n) => path.join(dir, n), quiet = new Int32Array(new SharedArrayBuffer(4)), until = (n, most) => { for (let i = 0; i < most / 5 && !fs.existsSync(at(n)); i += 1) Atomics.wait(quiet, 0, 0, 5); return fs.existsSync(at(n)); };
+  for (const look of [1, 2]) {
+    fs.writeFileSync(f, '4194305 dead');
+    const c = spawn(process.execPath, ['-e', `import(${JSON.stringify(UTIL)}).then(({ lock, sleep }) => { const fs = require('node:fs'), at = (n) => ${JSON.stringify(dir)} + '/' + n + ${look}; fs.writeFileSync(at('here'), ''); while (!fs.existsSync(at('go'))) sleep(2); const free = lock('x', { dir: ${JSON.stringify(dir)} }); fs.writeFileSync(at('inside'), ''); while (!fs.existsSync(at('end'))) sleep(2); free(); })`], { stdio: 'inherit' }), ended = new Promise((done) => { c.on('exit', done); }); t.after(() => c.kill('SIGKILL'));
+    assert.ok(until(`here${look}`, 20000)); const really = fs.readFileSync; let n = 0;
+    t.mock.method(fs, 'readFileSync', (file, ...more) => { const r = really(file, ...more); if (file === f && r === '4194305 dead' && (n += 1) === look) { fs.writeFileSync(at(`go${look}`), ''); until(`inside${look}`, 700); } return r; });
+    let free = null; try { free = lock('x', { dir, wait: false }); } catch (e) { assert.match(e.message, /Another process is busy/); }
+    assert.ok(!(free && fs.existsSync(at(`inside${look}`))), `both are inside, look ${look}`); t.mock.restoreAll(); free?.(); assert.ok(until(`inside${look}`, 20000), 'the other one gets its turn'); fs.writeFileSync(at(`end${look}`), ''); await ended;
+  }
+});
+// Several processes take one lock and are killed while they hold it, while they take over and at any moment in between. Each
+// one that is inside writes signs of life. Two were inside at once when one came in and another one still gave a sign after it.
+test('however many die holding a lock, two are never inside at once, and nobody waits for a dead one', async (t) => {
+  const dir = folder(t), log = path.join(dir, 'log'), until = Date.now() + 2500; let deaths = 0;
+  const code = `import(${JSON.stringify(UTIL)}).then(({ lock }) => { const fs = require('node:fs'), log = fs.openSync(${JSON.stringify(log)}, 'a'), say = (w) => fs.writeSync(log, w + ' ' + process.pid + '\\n'); process.stdout.write('here');
+    while (Date.now() < ${until}) { const free = lock('x', { dir: ${JSON.stringify(dir)} }); say('in'); if (Math.random() < 0.2) process.kill(process.pid, 'SIGKILL'); for (let i = 0; i < 3; i += 1) say('on'); say('out'); free(); } })`;
+  await Promise.all(Array.from({ length: 8 }, () => new Promise((done) => {
+    const go = () => { if (Date.now() >= until) { done(); return; } const c = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] }); let shot = null; c.stdout.once('data', () => { shot = setTimeout(() => c.kill('SIGKILL'), Math.random() * 200); }); c.on('exit', (n) => { clearTimeout(shot); if (n !== 0) deaths += 1; go(); }); };
+    go();
+  })));
+  const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ')), entries = rows.filter(([w]) => w === 'in').length; let inside = '';
+  rows.forEach(([w, who], i) => { if (w === 'in') inside = who; else assert.equal(who, inside, `line ${i}: ${who} is still inside after ${inside} came in`); });
+  assert.ok(deaths > 10 && entries > 20, `${entries} entries, ${deaths} deaths`);
+});
+test('neither the clock, nor a number from elsewhere, nor a folder that takes nothing holds anybody up or lets two in', (t) => {
+  const dir = folder(t), f = path.join(dir, 'x.lock'), at = (s) => fs.utimesSync(f, Date.now() / 1000 + s, Date.now() / 1000 + s), took = (o) => { const from = performance.now(); lock('x', { dir, ...o })(); return performance.now() - from; };
+  fs.writeFileSync(f, ''); at(86400 * 365); assert.ok(took() < 3000, 'left behind while the clock was a year ahead');
+  // The clock jumps ahead while somebody holds it: they get a moment to finish.
+  fs.writeFileSync(f, `${process.ppid} other`); at(-3600); assert.ok(took() >= 400);
+  fs.writeFileSync(f, '4194305 other elsewhere'); assert.throws(() => took({ wait: false }), /Another process is busy/, 'nobody has that number here, but it was given elsewhere'); fs.rmSync(f);
+  // Whoever dies while they take over holds nobody up either.
+  fs.writeFileSync(f, '4194305 dead'); const id = `4194305 dead ${signature(f)}`; fs.writeFileSync(path.join(dir, `turn-${sha(`${f} ${id}`)}.lock`), '4194304 dead'); assert.ok(took() < 300);
+  assert.deepEqual(fs.readdirSync(dir), []);
+  t.mock.method(fs, 'openSync', () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); }); assert.throws(() => took(), /EPERM/, 'waiting for a folder that takes nothing would never end'); t.mock.restoreAll();
+  t.mock.method(fs, 'writeSync', () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); }); assert.throws(() => took(), /ENOSPC/); t.mock.restoreAll(); assert.deepEqual(fs.readdirSync(dir), [], 'a full disk leaves no empty lock behind');
 });
 test('patterns match names as they are written', () => {
   for (const [glob, yes, no] of [['**/*.js', 'a/b/c.js', 'a.ts'], ['src/*.js', 'src/a.js', 'src/b/a.js'], ['x/{a,b}/**', 'x/b/c/d', 'x/c/d'], ['**/lib{,/**}', 'q/lib', 'q/library'], ['Foo, Bar/*.xml', 'Foo, Bar/a.xml', 'Foo'], ['[1.6] Mod (new)/*', '[1.6] Mod (new)/x', '1/x'], ['a}b{c', 'a}b{c', 'abc'], ['a?c', 'abc', 'a/c']]) {

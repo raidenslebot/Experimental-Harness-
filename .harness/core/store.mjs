@@ -1,9 +1,11 @@
 // Reading and writing files that several processes share. What was read stays in memory and is read again only when the
 // file has changed, so a process that keeps running answers from memory and is never out of date.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { isInside, rel, STATE } from './places.mjs';
-import { Problem } from './text.mjs';
+import { beat } from './pulse.mjs';
+import { Problem, sha } from './text.mjs';
 
 const stat = (file) => { try { return fs.statSync(file); } catch { return null; } };
 const sign = (s) => (s ? `${s.ino}:${s.size}:${s.mtimeMs}` : '');
@@ -91,46 +93,76 @@ export function appendLine(file, ...values) {
 }
 
 export function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
-// Write next to the target and rename, so that a reader never sees half a file. Windows can refuse a rename for a moment
-// while another process has the file open, so retry briefly.
+// Windows can refuse to rename or remove a file for a moment while another process has it open, so try again briefly.
+function patient(fn) {
+  for (let pause = 1; ; pause *= 2) try { return fn(); } catch (e) { if (pause > 1024 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; sleep(pause); }
+}
+// Write next to the target and rename, so that a reader never sees half a file.
 export function write(file, content) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 7)}.tmp`;
   fs.writeFileSync(tmp, content);
-  for (let pause = 1; ; pause *= 2) {
-    try { fs.renameSync(tmp, file); return; } catch (e) {
-      if (pause > 1024 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) { fs.rmSync(tmp, { force: true }); throw e; }
-      sleep(pause);
-    }
-  }
+  try { patient(() => fs.renameSync(tmp, file)); } catch (e) { fs.rmSync(tmp, { force: true }); throw e; }
 }
 export const writeJson = (file, value) => write(file, `${JSON.stringify(value, null, 2)}\n`);
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
-const mine = new Set(), ME = `${process.pid} ${Math.random().toString(36).slice(2)}`;
-const age = (file) => { const s = stat(file); return s ? Date.now() - s.mtimeMs : 0; };
+// A process number says something only where it was given: the same folder can be open in Windows and in a Linux beside it.
+const HERE = sha(`${process.platform} ${os.hostname()}`, 6), mine = new Set(), ME = `${process.pid} ${Math.random().toString(36).slice(2)} ${HERE}`;
+const LEFT = 30000, LONG = 40 * LEFT, LOOK = LEFT / 60, GIVE_UP = 3000;
+// Whose lock this is and which one: a lock that was given back and taken again is another one, also for the same process.
+function holder(file) {
+  const s = stat(file), by = read(file); if (!s || by === null) return null;
+  const [pid, , where] = by.split(' ');
+  return { by, id: `${by} ${sign(s)}`, pid: Number.parseInt(pid, 10), here: !where || where === HERE, age: Math.abs(Date.now() - s.mtimeMs) };
+}
+function put(file) {
+  const fd = fs.openSync(file, 'wx');
+  // On a full disk the file is there and empty. Left like that it would hold everybody up.
+  try { fs.writeSync(fd, ME); } catch (e) { fs.rmSync(file, { force: true }); throw e; } finally { fs.closeSync(fd); }
+}
+// Removes this very lock and no other. Between looking and removing, somebody else may have removed it, and a third one holds
+// the next one by now. So there is one turn for each lock that was left behind: whoever has it looks again, and nobody else
+// may remove that lock. Whoever dies in their turn leaves a lock like any other, and that one goes the same way.
+function clear(file, id) {
+  const free = lock(`turn-${sha(`${file} ${id}`)}`, { dir: path.dirname(file) });
+  try { if (holder(file)?.id === id) patient(() => fs.rmSync(file, { force: true })); } finally { free(); }
+}
 // Takes a named lock and returns the function that releases it. Short work waits for its turn; long work (wait: false) says
-// that somebody else is at it. A lock whose process died, or that was left behind, is taken over. Never hold one across an
-// await in code that serves many callers: inside one process nobody else could release it.
-const LEFT = 30000, LONG = 40 * LEFT;
+// that somebody else is at it. A lock whose process died is taken over at once. One whose process seems to live is taken over
+// when it is far too old, but not on the word of the clock alone, which somebody may just have set: it has to stand there
+// unchanged for a while too. Never hold one across an await in code that serves many callers: inside one process nobody else
+// could release it.
 export function lock(name, { wait = true, dir = STATE } = {}) {
   const file = path.join(dir, `${name}.lock`);
   if (mine.has(file)) throw new Problem(`"${name}" is already under way here. Try again in a moment.`);
   fs.mkdirSync(dir, { recursive: true });
-  for (let pause = 1; ; pause = Math.min(pause * 2, 256)) {
-    try { fs.writeFileSync(file, ME, { flag: 'wx' }); break; } catch (e) {
-      if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-      const by = read(file), pid = Number.parseInt(by, 10), left = age(file) > (wait || !pid || pid === process.pid ? LEFT : LONG);
-      // Between looking and taking over, somebody else may have done the same: then it is theirs.
-      if ((left || (pid && !alive(pid))) && read(file) === by) { fs.rmSync(file, { force: true }); continue; }
-      if (!wait) throw new Problem(`Another process is busy with "${name}". Try again in a moment.`);
-      sleep(pause);
+  for (let pause = 1, seen = null, since = performance.now(); ; pause = Math.min(pause * 2, 256)) {
+    try { put(file); break; } catch (e) {
+      if (!['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e;
+      const h = holder(file); if ((h?.id || '') !== seen) { seen = h?.id || ''; since = performance.now(); }
+      const watched = performance.now() - since, old = h && h.age > (wait || !h.pid || h.pid === process.pid ? LEFT : LONG);
+      if (h && ((h.pid && h.here && !alive(h.pid)) || (old && watched >= LOOK))) { clear(file, h.id); continue; }
+      // Nobody holds it, and still it can't be taken: nobody may write here, and waiting would never end.
+      if (!h && watched > GIVE_UP) throw e;
+      if (!wait && h && !old) throw new Problem(`Another process is busy with "${name}". Try again in a moment.`);
+      sleep(Math.min(pause, LOOK)); beat();
     }
   }
-  mine.add(file);
-  return () => { mine.delete(file); if (read(file) === ME) fs.rmSync(file, { force: true }); };
+  const since = performance.now(); mine.add(file);
+  return () => {
+    mine.delete(file); const h = holder(file); if (h ? h.by !== ME : !fs.existsSync(file)) return;
+    // Held for so long that somebody may be taking it over right now: then one after the other.
+    if (!h || performance.now() - since < LOOK / 2) patient(() => fs.rmSync(file, { force: true })); else clear(file, h.id);
+  };
+}
+// What a thread that was cut off in the middle held. Its process lives on, so nobody could see by its number that it is gone.
+export const HOLDER = ME;
+export function release(who, dir = STATE) {
+  let all = []; try { all = fs.readdirSync(dir).filter((f) => f.endsWith('.lock')); } catch { /* nothing was ever held here */ }
+  for (const f of all.map((x) => path.join(dir, x))) { const h = holder(f); if (who && h?.by === who) clear(f, h.id); }
 }
 export function withLock(name, fn, options) {
-  const release = lock(name, options);
-  try { return fn(); } finally { release(); }
+  const free = lock(name, options);
+  try { return fn(); } finally { free(); }
 }
