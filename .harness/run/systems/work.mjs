@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { problem as brace } from '../syntax.mjs';
-import { agentFile, follow, isAgentFile } from '../../core/transcript.mjs';
+import { agentFile, agentMeta, follow, isAgentFile } from '../../core/transcript.mjs';
 import { cost, isInside, plural, read, rel, ROOT, sha, STATE, appendLine, readLines, abs } from '../../core/util.mjs';
 import { undecided, value } from '../../core/values.mjs';
 import { openIndex } from '../../know/index.mjs';
@@ -12,6 +12,7 @@ import { step, told } from '../../lead/ground.mjs';
 import { count } from '../../lead/meter.mjs';
 import { write as journal, shown as journalShown } from '../../lead/journal.mjs';
 import { byId } from '../../lead/bank.mjs';
+import { everyone } from '../../lead/places.mjs';
 import { noteAgent } from '../../lead/minds.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { checkCommand, checkDoor, checkPath, touch } from '../../prove/guard.mjs';
@@ -23,9 +24,21 @@ import { task } from '../task.mjs';
 
 // Other servers bring tools of their own that change files.
 const EDITS = /^(?:Edit|Write|NotebookEdit)$/, FOREIGN = /^mcp__.*(?:write|edit|create|update|append|replace|move|rename|copy|delete|remove)/i, PLACES = ['file_path', 'path', 'filename', 'filePath', 'destination', 'source', 'new_path', 'old_path'], READS = path.join(STATE, 'reads.jsonl');
+// The mind is the one the event names. Its order, files and last words come from its own record, never from whichever file is newest.
+function own(e) {
+  const file = e.transcript_path || '', record = e.agent_transcript_path || (file && e.agent_id && !isAgentFile(file) ? agentFile(file, e.agent_id) : file);
+  const f = follow(record), known = everyone().get(e.agent_id), parent = known ? known.parent : (agentMeta(e.transcript_path, e.agent_id)?.parentAgentId || '');
+  const leader = parent ? (byId(parent)?.name || parent) : 'tier 1';
+  if (!f.prompt) return `This mind's order is not on record. Its leader is ${leader}.`;
+  const changed = [], seen = new Set();
+  for (const c of f.calls) { if (!EDITS.test(c.name) || !c.ok) continue; const p = rel(c.input.file_path || c.input.notebook_path || ''); if (p && !seen.has(p)) { seen.add(p); changed.push(p); } }
+  return [f.prompt.trim(), `Your lead is ${leader}.`, `Files changed so far: ${changed.length ? changed.join(', ') : 'none'}.`, f.said ? `Last reported: ${f.said}` : 'Last reported: nothing yet.'].join('\n');
+}
 export async function start(e) {
   appendLine(path.join(STATE, 'transcripts.jsonl'), { dir: path.dirname(e.transcript_path || ''), session: e.session_id, at: new Date().toISOString(), source: e.source });
   background();
+  // Only the lead conversation is given the lead's page. After a condensing, anybody else is given what they need to go on.
+  if (!e.main) { if (e.source === 'compact') e.notes.push(own(e)); return null; }
   const u = undecided(), errors = (read(ERRORS) || '').trim().split('\n').filter(Boolean), sync = lastSync();
   e.notes.push(await quiet('resume', () => resume()), await quiet('journal', () => journalShown()),
     u.length ? `${plural(u.length, 'value')} undecided. Until tier 1 decides them, the parts that need them stay switched off: h values` : '',
