@@ -1,0 +1,65 @@
+// What is special about one project: defaults that suit any project, overlaid with project.json.
+import path from 'node:path';
+import { HOME, kept, readJson } from './util.mjs';
+
+export const PROJECT_FILE = path.join(HOME, 'project.json');
+const RECORD = 'What the human said, and the score, only grow through the harness: h review <M-id>.';
+
+export const DEFAULTS = {
+  name: '',
+  harness: 'Agnostic Harness',
+  goals: '',
+  // What the human is called in the texts of this project. Never leaves the project.
+  human: '',
+  // Folder of the Agnostic Harness on this machine. Improvements that apply anywhere are copied there.
+  agnostic: '',
+  // Words that mark text as belonging to this project. Text that contains one is never copied to the Agnostic Harness.
+  privateTerms: [],
+  // How the app reaches the harness: "resident" (one process that stays, 1 to 4 ms per event) or "process" (a new one per event).
+  run: 'resident',
+  index: {
+    roots: ['.'],
+    exclude: ['**/.git/**', '**/node_modules/**', '**/bin/Debug/**', '**/bin/Release/**', '**/obj/**', '**/dist/**', '**/build/**', '**/target/**', '**/.venv/**', '**/__pycache__/**', '**/*.min.js', '**/*.map', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '.harness/state/**', '.harness/library/**'],
+  },
+  adapters: [],
+  // Commands that count as checking the work, as regular expressions.
+  verify: ['\\b(test|tests|check|verify|lint|build|compile|pytest|jest|vitest|msbuild|dotnet|cargo|tsc|make|gradle|mvn|go (test|vet|build))\\b'],
+  guard: {
+    // Shell commands: { match: regex, unless?: regex, roles?: [...], and one of deny, ask or note: "why" }.
+    commands: [
+      { match: '(?:ledger[\\\\/]+human|state[\\\\/]+(?:live|yes))', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|Get-Content|Select-String)\\b[^>]*$', deny: RECORD },
+    ],
+    // Files that Edit and Write may touch only under conditions: { match: glob, except?: glob, roles?: [...], and one of deny, ask or note }.
+    paths: [
+      { match: '**/.harness/ledger/human/**', deny: RECORD },
+      { match: '**/.harness/state/{live,yes}/**', deny: 'Only the gate decides which version runs: h improve check <H-id>, or h forge.' },
+      { match: '**/.harness/human/charter.json', ask: 'This file holds the human\'s own orders for the score. Change it only if they just said so.' },
+      { match: '**/.claude/{settings.json,agents/{manager,worker,artist,judge,dreamer}.md,output-styles/harness.md}', deny: 'The harness writes this file. Change its source in .harness/host/ and run: h repair' },
+    ],
+    // Roles that may only run harness commands in a shell.
+    harnessOnly: ['manager', 'dreamer'],
+  },
+  // Tools of the app that nobody here uses. Their descriptions would cost power at every step.
+  off: [],
+  // This project's own standing orders per role (main, manager, worker, artist), given to every one of them at the start.
+  orders: {},
+  // Numbers and choices are not here. Tier 1 decides them, with reasons: h values
+};
+
+const merge = (base, over) => {
+  if (Array.isArray(base) || Array.isArray(over) || typeof base !== 'object' || typeof over !== 'object' || !base || !over) return over === undefined ? base : over;
+  const out = { ...base };
+  for (const [k, v] of Object.entries(over)) out[k] = merge(base[k], v);
+  return out;
+};
+export const config = () => kept('config', PROJECT_FILE, () => {
+  const own = readJson(PROJECT_FILE, {}), c = merge(DEFAULTS, own);
+  // The harness's own code is what the Agnostic Harness works on. In any other project it would only crowd the answers.
+  if (c.agnostic) c.index.exclude = [...c.index.exclude, '.harness/**'];
+  // A project adds to the default exclusions unless it sets "excludeOnly".
+  if (own.index?.exclude && !own.index.excludeOnly) c.index.exclude = [...new Set([...DEFAULTS.index.exclude, ...c.index.exclude])];
+  // The harness's own guards always hold; a project adds to them.
+  for (const k of ['commands', 'paths']) if (own.guard?.[k]) c.guard[k] = [...own.guard[k], ...DEFAULTS.guard[k]];
+  return c;
+});
+export const human = () => config().human || 'the human';

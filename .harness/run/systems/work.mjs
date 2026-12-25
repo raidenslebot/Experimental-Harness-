@@ -1,0 +1,99 @@
+// The work itself: what may be touched, what a change does to the index, and output that would crowd out the thinking.
+import fs from 'node:fs';
+import path from 'node:path';
+import { problem as brace } from '../syntax.mjs';
+import { cost, isInside, plural, read, rel, ROOT, sha, STATE, appendLine, readLines, abs } from '../../core/util.mjs';
+import { undecided, value } from '../../core/values.mjs';
+import { openIndex, updateFiles } from '../../know/index.mjs';
+import { pathHint } from '../../know/search.mjs';
+import { trim } from '../../know/trim.mjs';
+import { count } from '../../lead/meter.mjs';
+import { write as journal, shown as journalShown } from '../../lead/journal.mjs';
+import { noteAgent } from '../../lead/minds.mjs';
+import { checkText } from '../../prove/check.mjs';
+import { checkCommand, checkPath, touch } from '../../prove/guard.mjs';
+import { resume } from '../../prove/ledger.mjs';
+import { lastSync } from '../../grow/sync.mjs';
+import { background } from '../background.mjs';
+import { ERRORS, once, quiet, times } from '../memo.mjs';
+
+const EDITS = /^(?:Edit|Write|NotebookEdit)$/, READS = path.join(STATE, 'reads.jsonl');
+export async function start(e) {
+  appendLine(path.join(STATE, 'transcripts.jsonl'), { dir: path.dirname(e.transcript_path || ''), session: e.session_id, at: new Date().toISOString(), source: e.source });
+  background();
+  const u = undecided(), errors = (read(ERRORS) || '').trim().split('\n').filter(Boolean), sync = lastSync();
+  e.notes.push(await quiet('resume', () => resume()), await quiet('journal', () => journalShown()),
+    u.length ? `${plural(u.length, 'value')} undecided. Until tier 1 decides them, the parts that need them stay switched off: h values` : '',
+    sync && !sync.ok ? 'The last exchange with the Agnostic Harness had problems: h sync' : '',
+    errors.length ? `${plural(errors.length, 'error')} inside the harness, the last: ${errors.at(-1)}` : '');
+  return null;
+}
+// Files outside the project belong to somebody else until the human names them; the guard's own rules come from the project.
+export async function before(e) {
+  let r = null;
+  if (e.shell && !e.own) r = checkCommand(e.args.command || '', e.role);
+  else if (EDITS.test(e.tool)) {
+    const f = e.args.file_path || e.args.notebook_path || '';
+    r = checkPath(f, e.role);
+    // Somebody else changed this file after this mind read it: its picture of the file is out of date.
+    if (!r?.deny && f && fs.existsSync(f)) { const mine = readLines(READS).filter((x) => x.f === rel(f)), last = mine.findLast((x) => x.who === e.who); if (last && last.h !== sha(read(f) || '')) { const by = mine.findLast((x) => x.who !== e.who && x.w); if (once(e.who, `stale ${rel(f)} ${sha(read(f) || '')}`)) return { kind: 'stale-read', deny: `${rel(f)} has changed since you read it${by ? ` (by ${by.name || by.who})` : ''}. Read the part you want to change again, then edit.` }; } }
+  }
+  if (r?.deny) return { deny: r.deny };
+  if (r?.ask) return { ask: r.ask };
+  if (r?.note && once(e.who, `note ${r.note}`)) e.notes.push(r.note);
+  return null;
+}
+const seenFile = (e, f, wrote) => { try { if (isInside(abs(f), ROOT)) appendLine(READS, { t: Date.now(), who: e.who, name: e.role, f: rel(f), h: sha(read(abs(f)) || ''), ...(wrote ? { w: 1 } : {}) }); } catch { /* gone again */ } };
+export async function after(e) {
+  const a = e.args, res = e.result;
+  const changed = (list) => quiet('index', async () => { touch('edited'); await updateFiles(list); });
+  if (e.tool === 'Read' && a.file_path) seenFile(e, a.file_path);
+  if (EDITS.test(e.tool)) {
+    const f = a.file_path || a.notebook_path;
+    await changed([f]); seenFile(e, f, true);
+    // A typing error found in the same step costs nothing; found later it costs a run, a report and a round.
+    const wrong = await quiet('syntax', () => brace(path.resolve(f)));
+    if (wrong) { count('syntax'); e.notes.push(`${rel(f)} does not parse: ${wrong}`); }
+    return null;
+  }
+  if (!e.shell) return null;
+  const cmd = a.command || '', diff = res?.bashEditDiff;
+  if (diff?.changedFiles?.length) await changed(diff.changedFiles);
+  else if (!e.own && !/^\s*(?:ls|dir|cat|type|head|tail|rg|grep|find|git\s+(?:status|log|diff|show)|pwd|echo|Get-\w+)\b/i.test(cmd)) touch('edited');
+  if (!e.own && res && typeof res === 'object' && !res.isImage) {
+    const next = {};
+    for (const k of ['stdout', 'stderr']) { const t = res[k] ? trim(res[k], { command: cmd }) : null; if (t) { next[k] = t; count('trim', { saved: cost(res[k]) - cost(t) }); } }
+    if (Object.keys(next).length) return { output: { ...res, ...next } };
+  }
+  return null;
+}
+export async function failed(e) {
+  const error = String(e.error || '');
+  if (e.interrupted) return null;
+  const lines = error.split('\n').filter((l) => l.trim() && !/^Exit code \d+$/.test(l.trim())), head = (lines.find((l) => /error|exception|cannot|not found|denied|fail/i.test(l)) || lines[0] || '').trim();
+  const most = value('errors.repeat'), n = head ? times(e.who, `${e.tool} ${head.replace(/\d+/g, '#')}`) : 0;
+  if (most !== null && n >= most) { count('same-error'); if (!e.main) noteAgent('trouble', e, { text: `the same error ${n} times: ${head}` }); e.notes.push(`The same error, ${n} times now. Repeating the method will not change it: look at what it assumes, read the source or the documentation of what fails, and try a different way${e.main ? ', and log the attempts (h try)' : ', or report BLOCKED with what you know'}.`); }
+  if (/does not exist|no such file|cannot find|could not find|not found/i.test(error)) {
+    const db = await openIndex();
+    if (db) try {
+      const wrong = new Set([...error.matchAll(/["'`]?((?:[A-Za-z]:)?[\w.@ -]*(?:[\\/][\w.@ ()-]+)+\.\w+)["'`]?/g)].map((m) => m[1].trim()).filter((p) => !fs.existsSync(path.resolve(e.cwd || ROOT, p))));
+      for (const p of wrong) { const h = pathHint(db, p); if (h) { count('path-hint'); e.notes.push(`${p} does not exist. The closest real path: ${h}`); } }
+    } finally { db.close(); }
+  }
+  return null;
+}
+export async function stop(e) {
+  const text = e.last_assistant_message || '', most = value('report.returns');
+  if (most !== null && text.trim()) {
+    const bad = await quiet('check', () => checkText(text, { cwd: e.cwd, hedges: false }), []);
+    if (bad.length && times(e.session_id, `answer ${e.prompt_id || sha(text)}`) <= most) return { kind: 'answer-returned', block: `Parts of this answer don't match the files. Correct them for the human in one short message:\n- ${bad.join('\n- ')}` };
+  }
+  await quiet('journal', () => journal(e));
+  background();
+  return null;
+}
+export async function condense(e) {
+  if (e.main) await quiet('journal', () => journal(e));
+  e.notes.push('Keep word for word: every request, rule, complaint and decision of the human with its M- and A- number; every exclusion ("not", "never", "until"); open problems, attempts, causes and guesses with their numbers; exact paths, names, commands and values that are still needed; what was checked, how, and what is still unchecked; who works on what, by name. Say what is under way and the next step. Leave out file contents and command output that can be read again (h more, h show), and everything that is finished and recorded in the ledger.');
+  return null;
+}

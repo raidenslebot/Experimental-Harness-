@@ -1,0 +1,361 @@
+// Questions to the index. Answers are ranked, carry path:line, stop at a budget and say loudly how much was left out, because
+// half an answer that looks whole is what false conclusions are built on. The budget is the caller's (--budget) or the one
+// tier 1 decided. Nothing else limits an answer.
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from '../core/config.mjs';
+import { needIndex, openIndex } from './index.mjs';
+import { noteText } from './notes.mjs';
+import { abs, cost, globRe, plural, Problem, read, rel, short, similarity, words } from '../core/util.mjs';
+import { need, value } from '../core/values.mjs';
+
+const TYPES = ['class', 'struct', 'interface', 'record', 'enum', 'trait', 'type'];
+const SMALL = [['field', 'const'], ['property', 'event'], ['method', 'def', 'function', 'constructor']];
+const KIND_ORDER = [...TYPES, 'function', 'def', 'method', 'property', 'field', 'const', 'event', 'delegate'];
+const kindRank = (k) => { const i = KIND_ORDER.indexOf(k); return i < 0 ? 0 : i; };
+const full = (s) => (s.parent ? `${s.parent}.${s.name}` : s.name);
+const span = (s) => `${s.line}${s.end > s.line ? `-${s.end}` : ''}`;
+const cut = (l) => { const n = need('answer.line'); return l.length > n ? `${l.slice(0, n)}...` : l; };
+const row = (s) => `${s.kind} ${full(s)}  ${s.path}:${span(s)}${s.sig && !s.sig.startsWith('namespace') ? `  ${cut(s.sig)}` : ''}`;
+const SELECT = 'SELECT s.*, f.path, f.tag FROM symbols s JOIN files f ON f.id=s.file';
+
+// Adds rows until the budget is used. The first row always fits, so an answer is never empty.
+export function fill(rows, budget, how = 'Narrow it with --kind or --in, or raise --budget.') {
+  const out = [];
+  let used = 0;
+  for (const r of rows) { const t = cost(r) + 1; if (out.length && used + t > budget) break; used += t; out.push(r); }
+  const left = rows.length - out.length;
+  return { text: `${out.join('\n')}${left ? `\nINCOMPLETE: ${out.length} of ${rows.length} shown. ${how}` : ''}`, cut: left > 0, shown: out.length };
+}
+
+function filters({ kind, in: where } = {}) {
+  const re = where ? globRe(where.includes('*') ? where : `**/${where.replace(/^\/|\/$/g, '')}{,/**}`) : null;
+  const kinds = kind ? new Set(String(kind).toLowerCase().split(',')) : null;
+  return (s) => (!re || re.test(s.path)) && (!kinds || kinds.has(String(s.kind).toLowerCase()));
+}
+
+// Symbols whose name fits the query, best first: exact, then prefix, then all words, then most words.
+export function match(db, query, options = {}) {
+  const keep = filters(options);
+  const q = query.trim();
+  const parts = q.split(/::|[.#]/).filter(Boolean);
+  const name = parts.at(-1) || q;
+  const owner = parts.slice(0, -1).join('.').toLowerCase();
+  const seen = new Set();
+  const out = [];
+  const take = (rows, tier) => { for (const s of rows) { if (seen.has(s.id) || !keep(s)) continue; seen.add(s.id); out.push({ ...s, tier }); } };
+  const owned = (rows) => (owner ? rows.filter((s) => `.${s.parent.toLowerCase()}`.endsWith(`.${owner}`) || s.parent.toLowerCase().includes(owner)) : rows);
+  if (!/\s/.test(name)) {
+    take(owned(db.prepare(`${SELECT} WHERE s.name=?`).all(name)), 0);
+    if (owner && !out.length) take(db.prepare(`${SELECT} WHERE s.name=?`).all(q), 0);
+    if (!out.length || !options.exact) take(owned(db.prepare(`${SELECT} WHERE s.name LIKE ? ESCAPE '!'`).all(`${name.replace(/[!%_]/g, '!$&')}%`)), 1);
+  }
+  const w = words(q);
+  if (w.length && !(options.exact && out.length)) {
+    const terms = w.map((x) => `"${x}"*`);
+    const run = (expr) => db.prepare(`${SELECT} JOIN (SELECT rowid FROM names WHERE names MATCH ?) n ON n.rowid=s.id`).all(expr);
+    take(run(terms.join(' AND ')), 2);
+    if (!out.length && terms.length > 1) take(run(terms.join(' OR ')).map((s) => { const own = words(s.name); return { ...s, hits: w.filter((x) => own.some((y) => y.startsWith(x))).length }; }), 3);
+  }
+  return out.sort((a, b) => a.tier - b.tier || (b.hits || 0) - (a.hits || 0) || kindRank(a.kind) - kindRank(b.kind) || a.name.length - b.name.length || a.path.length - b.path.length);
+}
+
+// Real paths that a wrong path may have meant, best first: the same file name, then similar names; shared folder names decide ties.
+export function likelyPaths(db, wanted) {
+  const target = String(wanted).replaceAll('\\', '/').replace(/\/+$/, '');
+  const base = path.posix.basename(target).toLowerCase();
+  const least = value('match.path');
+  if (!base || least === null) return [];
+  const dirs = new Set(target.split('/').slice(0, -1).flatMap((d) => words(d)));
+  const folders = (p) => words(path.posix.dirname(p)).filter((d) => dirs.has(d)).length;
+  const rank = (rows) => rows.map((r) => ({ ...r, f: folders(r.path) })).sort((a, b) => b.s - a.s || b.f - a.f || a.path.length - b.path.length);
+  const same = db.prepare('SELECT path, 1 AS s FROM files WHERE base=?').all(base);
+  if (same.length) return rank(same);
+  const ext = path.posix.extname(base);
+  const stem = (b) => b.slice(0, b.length - path.posix.extname(b).length);
+  const rows = db.prepare(ext ? 'SELECT path, base FROM files WHERE ext=?' : 'SELECT path, base FROM files WHERE ext<>?').all(ext).map((r) => ({ path: r.path, s: similarity(stem(base), stem(r.base)) })).filter((r) => r.s >= least);
+  return rank(rows);
+}
+// The best of them as one line, for hints: only those that fit equally well.
+export function pathHint(db, wanted) {
+  const all = likelyPaths(db, wanted);
+  if (!all.length) return '';
+  const best = all.filter((r) => r.s === all[0].s && r.f === all[0].f);
+  const line = need('answer.line');
+  const out = [];
+  for (const r of best) { if (out.length && [...out, r.path].join(' or ').length > line) break; out.push(r.path); }
+  return `${out.join(' or ')}${best.length > out.length ? ` (${best.length} files have that name: h path ${path.posix.basename(all[0].path)})` : ''}`;
+}
+
+// What an empty answer covers, so that nobody takes "not found" for "does not exist".
+const scope = (db) => `Searched ${plural(db.prepare('SELECT count(*) n FROM files').get().n, 'file')} under ${config().index.roots.join(', ')}. What index.exclude in .harness/project.json leaves out is not covered.`;
+
+export async function find(query, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try {
+    const hits = match(db, query, options);
+    if (!hits.length) {
+      const hint = pathHint(db, query);
+      const n = countWord(db, query);
+      return [`No declaration matches "${query}".`, hint ? `A file with a similar name: ${hint}` : '', n ? `The word is used in ${plural(n, 'file')}: h uses "${query}"` : 'The word is in no indexed file either.', scope(db)].filter(Boolean).join('\n');
+    }
+    const top = hits[0].tier;
+    // Exact matches answer the question. Weaker ones are only counted.
+    const rows = hits.filter((s) => s.tier === top && (top < 3 || s.hits === hits[0].hits));
+    const head = top === 3 ? `No declaration matches all of "${query}". ${scope(db)} Closest:\n` : '';
+    const r = fill(rows.map(row), budget);
+    const weaker = hits.length - rows.length;
+    return head + r.text + (weaker && top === 0 ? `\n(${plural(weaker, 'other name')} start with or contain it: h find "${words(query).join(' ')}")` : '');
+  } finally { db.close(); }
+}
+
+const wordQuery = (text) => (text.match(/[\p{L}\p{N}_]+/gu) || []).map((w) => `"${w}"`).join(' AND ');
+function countWord(db, text) {
+  const q = wordQuery(text);
+  return q ? db.prepare('SELECT count(*) n FROM body WHERE body MATCH ?').get(q).n : 0;
+}
+
+// Where a name or a piece of text occurs. Files are read until the budget is used, the likeliest first.
+export async function uses(text, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try {
+    const q = wordQuery(text);
+    if (!q) throw new Problem('Give a name or a piece of text to look for.');
+    const keep = filters({ in: options.in });
+    const single = /^[\w$]+$/.test(text);
+    const re = new RegExp(`${single ? '(?<![\\w$])' : ''}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${single ? '(?![\\w$])' : ''}`, options.case || single ? '' : 'i');
+    const decl = new Set(), home = new Set();
+    for (const s of db.prepare('SELECT f.path, s.line FROM symbols s JOIN files f ON f.id=s.file WHERE s.name=?').all(text)) { decl.add(`${s.path}:${s.line}`); home.add(s.path); }
+    const near = [...home].map((p) => path.posix.dirname(p).split('/'));
+    const shared = (p) => { const d = p.split('/'); return Math.max(0, ...near.map((h) => { let i = 0; while (i < h.length && h[i] === d[i]) i += 1; return i; })); };
+    const files = db.prepare('SELECT f.path, f.ext FROM body b JOIN files f ON f.id=b.rowid WHERE body MATCH ?').all(q).filter(keep)
+      .map((f) => ({ ...f, own: home.has(f.path) ? 1 : 0, near: shared(f.path) })).sort((a, b) => b.own - a.own || b.near - a.near || a.path.length - b.path.length);
+    const show = ([n, l], p) => `  ${n}${decl.has(`${p}:${n}`) ? ' (declared here)' : ''}: ${cut(l)}`;
+    const groups = [];
+    let used = 0, lines = 0, looked = 0;
+    for (const f of files) {
+      if (groups.length && used >= budget) break;
+      looked += 1;
+      const src = read(abs(f.path));
+      if (!src || !re.test(src)) continue;
+      const hit = [];
+      src.split('\n').forEach((l, i) => { if (re.test(l)) hit.push([i + 1, l.trim()]); });
+      lines += hit.length;
+      const g = { path: f.path, hit, open: 1 };
+      groups.push(g);
+      used += cost(`${g.path}\n${show(hit[0], g.path)}`) + (hit.length > 1 ? cost(hit.slice(1).map((h) => h[0]).join(', ')) : 0);
+    }
+    if (!groups.length) return `"${text}" is in no indexed file${options.in ? ` under ${options.in}` : ''}. ${scope(db)}`;
+    // Room left: print more lines in full, file by file.
+    for (let grew = true; grew && used < budget;) { grew = false; for (const g of groups) { if (g.open >= g.hit.length || used >= budget) continue; used += cost(show(g.hit[g.open], g.path)); g.open += 1; grew = true; } }
+    const all = looked === files.length;
+    const body = groups.map((g) => { const rest = g.hit.slice(g.open).map((h) => h[0]); return `${g.path}\n${g.hit.slice(0, g.open).map((h) => show(h, g.path)).join('\n')}${rest.length ? `\n  also ${compress(rest)}` : ''}`; });
+    const r = fill(body, budget + cost(body[0]), 'Raise --budget.');
+    return `${all ? `${plural(lines, 'line')} in ${plural(groups.length, 'file')}` : `Up to ${plural(files.length, 'file')} contain it; the likeliest ${groups.length}`}\n${r.text}${all ? '' : `\nINCOMPLETE: ${files.length - looked} files that may contain it were not opened. Narrow it with --in or raise --budget.`}`;
+  } finally { db.close(); }
+}
+// 3,4,5,9 becomes 3-5, 9.
+function compress(nums) {
+  const out = [];
+  for (const n of nums) { const last = out.at(-1); if (last && n === last[1] + 1) last[1] = n; else out.push([n, n]); }
+  return out.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(', ');
+}
+
+// The declarations of a file with their lines. Small ones are left out first when the budget is short.
+export function outlineOf(db, p, budget) {
+  const f = db.prepare('SELECT * FROM files WHERE path=?').get(p);
+  if (!f) return null;
+  const rows = db.prepare('SELECT * FROM symbols WHERE file=? ORDER BY line, end DESC').all(f.id);
+  const line = (s) => `${span(s)} ${s.kind} ${s.parent && !/^h\d$/.test(s.kind) ? `${s.parent.split('.').at(-1)}.` : ''}${s.name}`;
+  const note = noteText(p);
+  const head = `${p}: ${plural(f.lines, 'line')}, ${short(cost(read(abs(p)) || ''))} power to take in whole${note ? `\n${note}` : ''}`;
+  let part = rows;
+  for (const drop of [[], ...SMALL]) {
+    part = part.filter((s) => !drop.includes(s.kind));
+    if (cost(part.map(line).join('\n')) <= budget) break;
+  }
+  if (!part.length) return head;
+  const r = fill(part.map(line), budget, 'The others are further down in the file: h show <file>:<from>-<to>');
+  return `${head}\n${r.text}${part.length < rows.length ? `\n(${rows.length - part.length} smaller declarations not listed)` : ''}`;
+}
+
+const resolveFile = (db, p) => {
+  const r = rel(p);
+  if (db.prepare('SELECT 1 FROM files WHERE path=?').get(r) || fs.existsSync(abs(r))) return r;
+  const tail = `/${r.toLowerCase()}`;
+  const ends = db.prepare('SELECT path FROM files WHERE base=?').all(path.posix.basename(r).toLowerCase()).filter((f) => `/${f.path.toLowerCase()}`.endsWith(tail));
+  if (ends.length === 1) return ends[0].path;
+  const hint = ends.length ? ends.map((f) => f.path).join(' or ') : pathHint(db, p);
+  throw new Problem(ends.length ? `${plural(ends.length, 'file')} end in ${p}: ${cut(hint)}` : `${p} does not exist.${hint ? ` Did you mean ${hint}?` : ''}`);
+};
+export async function outline(p, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try { const f = resolveFile(db, p); return outlineOf(db, f, budget) || `${f} is not in the index.`; } finally { db.close(); }
+}
+
+function cutLines(p, from, to, budget) {
+  const src = read(abs(p));
+  if (src === null) throw new Problem(`${p} can't be read as text.`);
+  const lines = src.split(/\r?\n/);
+  const a = Math.max(1, from), b = Math.min(lines.length, to);
+  if (a > lines.length) throw new Problem(`${p} has only ${plural(lines.length, 'line')}.`);
+  const out = [];
+  let used = 0, end = a - 1;
+  for (let i = a; i <= b; i += 1) { const l = `${i}\t${lines[i - 1]}`; used += cost(l); if (used > budget && out.length) break; out.push(l); end = i; }
+  return { text: out.join('\n'), end, wanted: b };
+}
+
+// The lines of one declaration or range: "Type.Method", "path:120" (the declaration around line 120), "path:120-180", "path#Name".
+export async function show(target, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try {
+    const range = /^(.*?):(\d+)(?:-(\d+))?$/.exec(target);
+    let p, from, to, label = '';
+    if (range) {
+      p = resolveFile(db, range[1]); from = +range[2]; to = +(range[3] || range[2]);
+      if (!range[3]) {
+        // The smallest declaration around the line; without one, as much as fits from there on.
+        const s = db.prepare("SELECT s.* FROM symbols s JOIN files f ON f.id=s.file WHERE f.path=? AND s.line<=? AND s.end>=? AND s.kind<>'namespace' ORDER BY s.end-s.line LIMIT 1").get(p, from, from);
+        const src = (read(abs(p)) || '').split('\n');
+        if (s && cost(src.slice(s.line - 1, s.end).join('\n')) <= budget) { from = s.line; to = s.end; label = `${s.kind} ${full(s)}`; } else to = src.length;
+      }
+    } else {
+      const hash = /^(.+?)#(.+)$/.exec(target);
+      let hits;
+      if (hash) { const f = resolveFile(db, hash[1]); hits = match(db, hash[2], { exact: true }).filter((s) => s.path === f); } else hits = match(db, target, { ...options, exact: true }).filter((s) => s.tier === 0);
+      if (!hits.length) {
+        if (!hash && /[\\/]|\.\w+$/.test(target)) { try { return outlineOf(db, resolveFile(db, target), budget); } catch (e) { if (/[\\/]/.test(target)) throw e; } }
+        db.close();
+        return await find(target, options);
+      }
+      const types = hits.filter((s) => TYPES.includes(s.kind));
+      let list = types.length ? types : hits;
+      if (list.length > 1) {
+        const pick = Number(options.pick);
+        if (!pick || !list[pick - 1]) return `${plural(list.length, 'declaration')} named ${target}. Add --pick <number>, or write Owner.Name or path#Name:\n${fill(list.map((s, i) => `${i + 1}. ${row(s)}`), budget).text}`;
+        list = [list[pick - 1]];
+      }
+      const s = list[0];
+      p = s.path; from = s.line; to = s.end; label = `${s.kind} ${full(s)}`;
+      const body = (read(abs(p)) || '').split('\n').slice(from - 1, to).join('\n');
+      if (TYPES.includes(s.kind) && !options.all && cost(body) > budget) {
+        let members = db.prepare('SELECT * FROM symbols WHERE file=? AND line>? AND end<=? ORDER BY line').all(s.file, s.line, s.end);
+        const many = members.length;
+        let text = (m) => `${span(m)} ${cut(m.sig || `${m.kind} ${m.name}`)}`;
+        if (cost(members.map(text).join('\n')) > budget) { text = (m) => `${span(m)} ${m.kind} ${m.name}`; for (const drop of SMALL.slice(0, 2)) { if (cost(members.map(text).join('\n')) <= budget) break; members = members.filter((m) => !drop.includes(m.kind)); } }
+        const r = fill(members.map(text), budget, 'The others are further down.');
+        return `${label}  ${p}:${span(s)}  ${cut(s.sig)}\n${short(cost(body))} power in whole, so here are its members. Print one with h show ${s.name}.<member> or h show ${path.posix.basename(p)}:<line>\n${r.text}${members.length < many ? `\n(${many - members.length} smaller ones not listed)` : ''}`;
+      }
+    }
+    const c = cutLines(p, from, to, budget);
+    return `${p}:${Math.max(1, from)}-${c.end}${label ? `  ${label}` : ''}\n${c.text}${c.end < c.wanted ? `\nINCOMPLETE: it goes on to line ${c.wanted}: h show ${p}:${c.end + 1}-${c.wanted}` : ''}`;
+  } finally { try { db.close(); } catch { /* closed above */ } }
+}
+
+// Who derives from a type, or refers to it through any other link an adapter records, and what it derives from.
+export async function tree(name, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try {
+    const kind = options.link || 'inherits';
+    const up = [], seen = new Set();
+    for (let cur = name; cur && !seen.has(cur.toLowerCase());) { seen.add(cur.toLowerCase()); const l = db.prepare('SELECT * FROM links WHERE src=? AND kind=? ORDER BY rowid LIMIT 1').get(cur, kind); if (!l) break; up.push(l.dst); cur = l.dst; }
+    const down = db.prepare('SELECT l.src, l.line, f.path FROM links l JOIN files f ON f.id=l.file WHERE l.dst=? AND l.kind=? ORDER BY l.src').all(name, kind);
+    return `${name}${up.length ? ` -> ${up.join(' -> ')}` : ''}\n${down.length ? `${plural(down.length, 'direct child', 'direct children')}:\n${fill(down.map((d) => `${d.src}  ${d.path}:${d.line}`), budget, 'Raise --budget.').text}` : 'Nothing derives from it directly.'}`;
+  } finally { db.close(); }
+}
+
+export async function paths(text, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try {
+    let rows;
+    if (/[*?]/.test(text)) { const re = globRe(text.includes('/') ? text : `**/${text}`); rows = db.prepare('SELECT path FROM files').all().filter((f) => re.test(f.path)); } else {
+      rows = db.prepare("SELECT path FROM files WHERE path LIKE ? ESCAPE '!'").all(`%${text.replaceAll('\\', '/').replace(/[!%_]/g, '!$&')}%`);
+      if (!rows.length) rows = likelyPaths(db, text);
+      else rows.sort((a, b) => a.path.length - b.path.length);
+    }
+    return rows.length ? fill(rows.map((r) => r.path), budget, 'Narrow the text or raise --budget.').text : `No file matches "${text}". ${scope(db)}`;
+  } finally { db.close(); }
+}
+
+// A map of the project: the folders that hold the most, as deep as the budget allows.
+export async function map(dir = '.', options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = await needIndex();
+  try {
+    const base = rel(dir) === '.' ? '' : `${rel(dir)}/`;
+    const rows = db.prepare('SELECT f.path, f.ext, f.lines, (SELECT count(*) FROM symbols s WHERE s.file=f.id) n FROM files f').all().filter((f) => f.path.startsWith(base));
+    if (!rows.length) return `${dir} has no indexed files.`;
+    const nodes = new Map();
+    for (const f of rows) {
+      const parts = f.path.slice(base.length).split('/');
+      for (let d = 0; d < parts.length; d += 1) {
+        const key = parts.slice(0, d).join('/');
+        let x = nodes.get(key);
+        if (!x) { x = { key, files: 0, lines: 0, symbols: 0, ext: new Map(), kids: [] }; nodes.set(key, x); if (key) nodes.get(parts.slice(0, d - 1).join('/')).kids.push(x); }
+        x.files += 1; x.lines += f.lines; x.symbols += f.n; x.ext.set(f.ext, (x.ext.get(f.ext) || 0) + 1);
+      }
+    }
+    const weight = (x) => x.symbols || x.lines || x.files;
+    const label = (x) => { const [e, n] = [...x.ext].sort((a, b) => b[1] - a[1])[0]; return `${x.key.split('/').pop() || (base || './')}  ${plural(x.files, 'file')}, ${plural(x.lines, 'line')}${x.symbols ? `, ${plural(x.symbols, 'declaration')}` : ''} (mostly ${e || 'without ending'}${n === x.files ? '' : ` ${n}`})`; };
+    const root = nodes.get('');
+    const chosen = new Set([root]);
+    let used = cost(label(root));
+    const queue = [...root.kids];
+    while (queue.length) {
+      queue.sort((a, b) => weight(b) - weight(a));
+      const x = queue.shift();
+      const c = cost(label(x)) + 1;
+      if (used + c > budget) break;
+      used += c; chosen.add(x);
+      // A folder that only holds one folder says nothing by itself, so its child counts in its place.
+      queue.push(...x.kids);
+    }
+    const out = [label(root)];
+    const print = (x, ind) => {
+      const kids = x.kids.sort((a, b) => weight(b) - weight(a));
+      for (const c of kids) if (chosen.has(c)) { out.push(`${ind}${label(c)}`); print(c, `${ind}  `); }
+      const hidden = kids.filter((c) => !chosen.has(c)).length;
+      if (hidden) out.push(`${ind}(${plural(hidden, 'smaller folder')})`);
+    };
+    print(root, '  ');
+    return out.join('\n');
+  } finally { db.close(); }
+}
+
+// Whether each name exists anywhere: as a declaration, a file, or a word in any indexed text.
+export async function known(names) {
+  const db = await openIndex();
+  if (!db) return null;
+  try {
+    const out = new Map();
+    for (const name of names) {
+      const last = name.split(/::|[.#]/).filter(Boolean).at(-1) || name;
+      out.set(name, !!db.prepare('SELECT 1 FROM symbols WHERE name=? LIMIT 1').get(last) || countWord(db, name) > 0 || !!db.prepare('SELECT 1 FROM files WHERE base=? LIMIT 1').get(name.toLowerCase()));
+    }
+    return out;
+  } finally { db.close(); }
+}
+
+// Everything the index knows about the names in a task, as a starting point for a brief.
+export async function pack(task, options = {}) {
+  const budget = need('answer.size', options.budget);
+  const db = options.quiet ? await openIndex() : await needIndex();
+  if (!db) return '';
+  try {
+    const names = [...new Set([...(task.match(/`([^`]+)`/g) || []).map((x) => x.slice(1, -1)), ...(task.match(/\b[A-Za-z_]\w*(?:[._][A-Za-z]\w*)+\b|\b[A-Za-z]*[a-z][A-Z]\w*\b|\b\w+_\w+\b/g) || [])])];
+    const rows = [];
+    for (const n of names) {
+      if (/[\\/]|\.\w+$/.test(n)) { try { const f = resolveFile(db, n.replace(/:\d+.*$/, '')); rows.push(`file ${f}`); const t = noteText(f); if (t) rows.push(`  ${t}`); continue; } catch { /* not a file */ } }
+      const hits = match(db, n, { exact: true }).filter((s) => s.tier === 0);
+      if (hits.length) rows.push(...hits.map(row)); else rows.push(`${n}: ${countWord(db, n) ? 'not declared here, but used' : 'found nowhere'}`);
+    }
+    if (!names.length) { const hits = match(db, task).slice(); rows.push(...hits.map(row)); }
+    return rows.length ? fill(rows, budget, 'Raise --budget.').text : '';
+  } finally { db.close(); }
+}

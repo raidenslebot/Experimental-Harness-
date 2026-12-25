@@ -1,0 +1,40 @@
+// Everything the human may want to see at a glance, in one small file, and the switch that is theirs alone.
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from '../core/config.mjs';
+import { now, Problem, readJson, STATE, writeJson } from '../core/util.mjs';
+import { decide, value } from '../core/values.mjs';
+import { pending } from '../human/record.mjs';
+import { lastReview, score } from '../human/score.mjs';
+import { keep, mind, named, rest, resting, slots, stateOf, working } from './bank.mjs';
+import { warmth } from './heat.mjs';
+import { look } from './minds.mjs';
+import { limit, line, showTime } from './usage.mjs';
+
+const FILE = path.join(STATE, 'panel.json'), OFF = path.join(STATE, 'off.json'), RESTING = path.join(STATE, 'resting.json');
+export const off = () => readJson(OFF, null);
+const safe = (fn, or = null) => { try { return fn() ?? or; } catch { return or; } };
+export function panel() {
+  const s = slots(), busy = working(), l = safe(() => limit()), w = safe(() => limit('seven_day')), rows = safe(() => look(), []), last = lastReview();
+  const minds = rows.map((r) => ({ name: r.name || r.id, role: r.role, field: '', state: 'working', task: r.task || null, last: r.step.text, minutesAgo: Math.round((Date.now() - r.step.at) / 6e4), power: r.used, budget: r.most || null, warmMinutes: null, workers: r.role === 'manager' ? [...busy.values()].filter((b) => b.parent === r.id).length : null, uses: named().get(String(r.name).toLowerCase())?.uses ?? 1, trouble: r.trouble.at(-1)?.text || r.quiet || null }));
+  for (const m of named().values()) if (['awake', 'banked'].includes(m.state) && !busy.has(m.id)) minds.push({ name: m.name, role: m.tier, field: m.field, state: m.state === 'banked' ? 'banked' : 'primed', task: m.reports.at(-1)?.text || null, last: m.reports.at(-1)?.status || null, minutesAgo: m.last ? Math.round((Date.now() - m.last) / 6e4) : null, power: m.size || null, budget: null, uses: m.uses, workers: 0, warmMinutes: m.state === 'awake' ? Math.round(warmth(m).left / 6e4) : 0, trouble: null });
+  const tier = (t) => ({ slots: t.most, working: t.working.length, primed: t.primed.length });
+  return { at: Date.now(), name: config().name, harness: config().harness, on: !off(), score: score(), scoreProposed: last && last.score > score() ? last.score : null,
+    usage: { percent: l?.used ?? null, resets: l?.resets ?? null, resetsShown: l?.resets ? showTime(l.resets) : null, week: w?.used ?? null, target: value('usage.target'), projectShare: l?.here ?? null, pace: safe(() => line()) },
+    tiers: { manager: tier(s.manager), worker: tier(s.worker) }, bank: { count: [...named().values()].filter((m) => m.state === 'banked').length, places: value('bank.manager') }, minds, waiting: pending().length, note: off() ? 'Switched off by the human' : null };
+}
+let wrote = 0;
+export function refresh(force) { if (!force && Date.now() - wrote < 1000) return; wrote = Date.now(); writeJson(FILE, panel()); }
+// The human's own hand. It asks nobody, works without tier 1, and still loses nothing: every mind is saved first.
+export function hand(what, a, b) {
+  if (what === 'off') {
+    let n = 0; for (const m of named().values()) if (m.state === 'awake' && m.transcript) { keep(m.name, m.transcript, m.id); n += 1; }
+    writeJson(OFF, { at: now() }); rest('all', 'The human switched everything off.', true); refresh(true);
+    return `Off. ${n} named minds are saved, everybody finishes the step they are in, and nobody starts anything until: switch on`;
+  }
+  if (what === 'on') { fs.rmSync(OFF, { force: true }); fs.rmSync(RESTING, { force: true }); refresh(true); return 'On. Everybody goes on where they were as soon as tier 1 calls them.'; }
+  if (what === 'rest') { const r = rest(a, b || 'The human wants this one to rest.'); refresh(true); return r; }
+  if (what === 'wake') { const r = resting(), id = safe(() => mind(a).id, a); delete r[id]; delete r.all; writeJson(RESTING, r); refresh(true); return `${a} may go on.`; }
+  if (what === 'slots') { const r = decide(`slots.${a}`, b, 'set by the human\'s own hand', 'the human'); refresh(true); return r; }
+  throw new Problem('switch off | on | rest <name> | wake <name> | slots manager|worker <n>');
+}

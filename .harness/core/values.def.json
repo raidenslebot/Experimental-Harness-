@@ -1,0 +1,405 @@
+{
+ "answer.size": {
+  "what": "Most power one answer of the harness may cost when the caller names no --budget.",
+  "judge": "Large enough that the usual question is answered in one call, small enough that many answers don't crowd out the work."
+ },
+ "answer.batch": {
+  "what": "Most power all answers to one call may cost together, when a call carries several commands.",
+  "judge": "Several times answer.size, because one call with eight questions replaces eight steps, and each step takes in everything the mind already holds once more."
+ },
+ "answer.line": {
+  "what": "Longest line shown in a list, in characters.",
+  "judge": "A normal line of this project's code should fit; generated or packed lines should not."
+ },
+ "read.outline": {
+  "what": "A file that costs more than this to take in whole is first answered with its outline. The same call again brings all of it.",
+  "judge": "Below it, reading everything is cheaper than one more step."
+ },
+ "output.keep": {
+  "what": "Power that the output of one command may cost. The start, the end and every line that looks like an error or a result are kept; the rest goes to a file.",
+  "judge": "Builds and tests of this project should show every error. If the full output keeps being opened, it is too low."
+ },
+ "outputs.megabytes": {
+  "what": "Disk space for saved command outputs, in MB. The oldest go first.",
+  "judge": "Keep what somebody may still open during the current work."
+ },
+ "index.file": {
+  "what": "Largest file, in KB, whose contents are indexed. Larger files stay findable by name.",
+  "judge": "Include real source and data files, leave out dumps and generated files."
+ },
+ "match.path": {
+  "what": "How alike, from 0 to 1, a wrong path and a real one must be before the real one is suggested.",
+  "judge": "Too low suggests nonsense, too high misses typing errors."
+ },
+ "match.sure": {
+  "what": "How alike, from 0 to 1, a wrong path and the only close real one must be before the harness opens the real one at once and says so.",
+  "judge": "Higher than match.path: here a mistake is not a bad suggestion but the wrong file in somebody's mind."
+ },
+ "match.lesson": {
+  "what": "Share, from 0 to 1, of a lesson's weight that a task must contain before a mind gets the lesson.",
+  "judge": "Unrelated lessons distract; missed ones cost a repeated mistake."
+ },
+ "match.same": {
+  "what": "How alike, from 0 to 1, two lessons, requests or dreams must be to count as the same.",
+  "judge": "Too low merges different things, too high lets duplicates pile up."
+ },
+ "lessons.size": {
+  "what": "Most power the lessons handed to one mind may cost.",
+  "judge": "In published tests one well-chosen memory helped more than four. A wall of lessons is ignored."
+ },
+ "lessons.trust": {
+  "what": "How often a new lesson must have helped before it counts as proven.",
+  "judge": "Depends on how costly a wrong lesson is in this project."
+ },
+ "pack.size": {
+  "what": "Most power of facts from the index that a new mind is given along with its brief: where the things its task names are.",
+  "judge": "Every step of that mind carries it. It pays when it replaces the first searches."
+ },
+ "attempt.gain": {
+  "what": "Points an attempt must gain to count as noticeably closer.",
+  "judge": "Above the noise of the usual measurements here."
+ },
+ "attempt.stepBack": {
+  "what": "The attempt after which work stops for another mind's research, a search for the root and new ideas. It also stops earlier when two attempts in a row bring no gain.",
+  "judge": "The human's own rule if they stated one. Early enough to avoid repeating a weak method, late enough to give a good one a fair try."
+ },
+ "errors.repeat": {
+  "what": "How many times in a row somebody may meet the same error before being told to change the method.",
+  "judge": "The second try can be a correction. After that it is usually repetition."
+ },
+ "steps.single": {
+  "what": "How many steps in a row may hold only one lookup before the harness points out that one call can hold many.",
+  "judge": "Every step takes in everything the mind holds again. Low enough to save the next ones, high enough not to nag where each answer really decides the next question."
+ },
+ "report.returns": {
+  "what": "How often a report goes back to its author for mistakes that the check found.",
+  "judge": "Each return costs a step. A report that is still wrong after that needs a reviewer, not another loop."
+ },
+ "hands.steps": {
+  "what": "How many steps of its own work (reading, building, changing) tier 1 may take after a message before it must hand the work to others or say why it does it itself.",
+  "judge": "Tier 1 carries the whole conversation in every step, so its hands are the most expensive ones here. Enough for a glance, too few for a task."
+ },
+ "budget.manager": {
+  "what": "Power one manager may use. What it reads again from the cache doesn't count.",
+  "judge": "Managers live long, because they brief and review. 0 means no limit."
+ },
+ "budget.worker": {
+  "what": "Power one worker may use. What it reads again from the cache doesn't count.",
+  "judge": "One well-cut task should fit. If many workers reach it, cut the tasks smaller before you raise it."
+ },
+ "budget.artist": {
+  "what": "Power one artist may use. What it reads again from the cache doesn't count.",
+  "judge": "Looking at pictures costs much. 0 means no limit."
+ },
+ "budget.dreamer": {
+  "what": "Power one dreamer may use. What it reads again from the cache doesn't count.",
+  "judge": "Dreaming is cheap and short. What costs is disproving, and that is a worker's task. 0 means no limit."
+ },
+ "budget.warn": {
+  "what": "Share of the budget, from 0 to 1, at which somebody is told to finish and report.",
+  "judge": "Enough must be left to write a complete report."
+ },
+ "seat.manager": {
+  "what": "Who sits in the manager's chair.",
+  "judge": "The cheapest that briefs clearly and sees through a weak report. Change it when reports sent back, or the human, say so.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ],
+  "app": true
+ },
+ "seat.worker": {
+  "what": "Who sits in the worker's chair.",
+  "judge": "The human's own order if they gave one. Compare cost per finished task, not cost per word.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ],
+  "app": true
+ },
+ "seat.artist": {
+  "what": "Who sits in the artist's chair.",
+  "judge": "The human's own order if they gave one. Eyes and taste matter more than price here.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ],
+  "app": true
+ },
+ "seat.judge": {
+  "what": "Who sits in the judge's chair.",
+  "judge": "Somebody other than whoever did the work, with a good ear for tone.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ],
+  "app": true
+ },
+ "seat.dreamer": {
+  "what": "Who sits in the dreamer's chair.",
+  "judge": "Whoever is widest in reach. Several different ones dream more differently than one.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ],
+  "app": true
+ },
+ "effort.manager": {
+  "what": "How long a manager thinks before each step.",
+  "judge": "Cutting work well and reading reports with suspicion both take thought.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ],
+  "app": true
+ },
+ "effort.worker": {
+  "what": "How long a worker thinks before each step.",
+  "judge": "The human's own order if they gave one.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ],
+  "app": true
+ },
+ "effort.artist": {
+  "what": "How long the artist thinks before each step.",
+  "judge": "Looking again is worth more than thinking longer.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ],
+  "app": true
+ },
+ "effort.judge": {
+  "what": "How long the judge thinks before scoring.",
+  "judge": "The meaning behind a sentence takes more than one reading.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ],
+  "app": true
+ },
+ "effort.dreamer": {
+  "what": "How long a dreamer thinks before writing.",
+  "judge": "Too much thought tames a dream, too little repeats the obvious.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ],
+  "app": true
+ },
+ "cache.manager": {
+  "what": "How long a waiting manager stays warm: 5m or 1h.",
+  "judge": "An hour costs twice the price of fresh input once, five minutes one and a quarter times. Whoever often waits longer than five minutes for others is cheaper with an hour: h heat shows the pauses.",
+  "kind": "word",
+  "options": [
+   "5m",
+   "1h"
+  ],
+  "app": true
+ },
+ "cache.worker": {
+  "what": "How long a waiting worker stays warm: 5m or 1h.",
+  "judge": "Workers rarely wait. One that splits waits for its halves: h heat shows how long.",
+  "kind": "word",
+  "options": [
+   "5m",
+   "1h"
+  ],
+  "app": true
+ },
+ "cache.artist": {
+  "what": "How long a waiting artist stays warm: 5m or 1h.",
+  "judge": "Renders and exports can take longer than five minutes.",
+  "kind": "word",
+  "options": [
+   "5m",
+   "1h"
+  ],
+  "app": true
+ },
+ "heat.gain": {
+  "what": "Power that asking a warm mind instead of starting a cold one must save before the harness insists on it.",
+  "judge": "A new mind has fresh eyes; a warm one already knows the files. Small savings are not worth an old mind's habits."
+ },
+ "heat.full": {
+  "what": "How much a warm mind may already hold before it is no longer suggested for new work.",
+  "judge": "Long minds blur, every step takes in everything again, and some seats charge several times more above a certain size: h price."
+ },
+ "compact.main": {
+  "what": "How much the main conversation may hold before it is condensed.",
+  "judge": "Every step takes in all of it again. Condensing too eagerly loses what the work still needs: one study measured 13 to 24% fewer solved tasks. What is written down (h now, h try) softens the loss.",
+  "limits": "The app accepts 100000 or more.",
+  "app": true
+ },
+ "compact.manager": {
+  "what": "How much a manager may hold before it is condensed.",
+  "judge": "Managers live long and hold the plan of many workers.",
+  "limits": "The app accepts 100000 or more.",
+  "app": true
+ },
+ "compact.worker": {
+  "what": "How much a worker may hold before it is condensed.",
+  "judge": "Some seats charge several times more for a request above a certain size; h price shows it once recorded. A worker that is condensed often had too large a task.",
+  "limits": "The app accepts 100000 or more.",
+  "app": true
+ },
+ "compact.artist": {
+  "what": "How much an artist may hold before it is condensed.",
+  "judge": "Pictures fill a mind fast.",
+  "limits": "The app accepts 100000 or more.",
+  "app": true
+ },
+ "shell.chars": {
+  "what": "Characters of one command's output that the app itself lets through before it saves the rest to a file.",
+  "judge": "Keep it above output.keep, so that the harness, which keeps the errors, does the shortening.",
+  "limits": "The app accepts 4000 to 128000.",
+  "app": true
+ },
+ "human.sheet": {
+  "what": "Power of facts shown with each message from the human: unusual signals, related earlier messages and open requests.",
+  "judge": "Every message pays for it. Enough to notice what the plain reading misses."
+ },
+ "human.audit": {
+  "what": "How many reviews with a higher score may wait before the judge scores the same messages.",
+  "judge": "A rise counts only after that reading. 1 is the most honest, a higher number is cheaper."
+ },
+ "voice.steps": {
+  "what": "After how many steps a mind that lives long hears one more line of the voice.",
+  "judge": "What was said once fades with every step that follows. Too often, and it becomes noise."
+ },
+ "usage.target": {
+  "what": "Share of the 5-hour limit, in percent, to have used when the last stretch begins. Then managers and workers stop and tier 1 works alone until the reset.",
+  "judge": "The human's own goal if they stated one. What is left must carry tier 1 to the reset."
+ },
+ "usage.lead": {
+  "what": "Minutes before the reset at which that share should be reached.",
+  "judge": "The human's own goal if they stated one."
+ },
+ "usage.window": {
+  "what": "Minutes of recent readings from which the current pace is measured.",
+  "judge": "Long enough to smooth out single steps, short enough to notice when others start or stop."
+ },
+ "usage.fresh": {
+  "what": "Minutes after which a reading of the limits is too old to steer by. Tier 1 is then asked for a new one.",
+  "judge": "Shorter while many work at once, because the percentage moves faster."
+ },
+ "watch.seconds": {
+  "what": "Seconds between two looks of the watcher (h watch), which speaks up only when somebody is stuck or the pace leaves the plan.",
+  "judge": "It costs no power, only a little computing. Shorter catches trouble earlier."
+ },
+ "watch.silent": {
+  "what": "Minutes without a step after which somebody at work counts as stuck.",
+  "judge": "Longer than the longest normal command or build here."
+ },
+ "watch.drift": {
+  "what": "Points by which the 5-hour limit must be heading above or below the goal before the watcher says so.",
+  "judge": "Every line wakes tier 1 and costs a step. Small deviations correct themselves."
+ },
+ "watch.round": {
+  "what": "Minutes between two rounds in which the watcher shows tier 1 what everybody is doing, managers first.",
+  "judge": "Tier 1 should catch a wrong turn while correcting it is cheap. 0 means it goes round on its own."
+ },
+ "repeat.times": {
+  "what": "How often the same sequence of commands must have been typed out before it is worth turning into one script.",
+  "judge": "A script costs one careful build and then saves every step it replaces. It needs a few successful runs to copy from."
+ },
+ "dream.seeds": {
+  "what": "How many different starting points a round of dreaming gets.",
+  "judge": "More starting points, more different dreams. Each dreamer takes one."
+ },
+ "dream.odds": {
+  "what": "The highest chance, in percent, that somebody else would have said the same, at which a dream still counts as new.",
+  "judge": "Low enough to throw out the obvious. If almost nothing passes, the seeds are too tame, not the bar too high."
+ },
+ "gold.proofs": {
+  "what": "How often a law about how minds end up behaving must have been confirmed here before it counts as gold.",
+  "judge": "Gold is what the harness builds on. A law that was seen once is ore."
+ },
+ "trial.pairs": {
+  "what": "How many tasks two versions of the harness both do before their results are compared.",
+  "judge": "Results of the same version differ too: the trial also runs one version against itself to show how much. More pairs see smaller differences."
+ },
+ "serve.patience": {
+  "what": "Seconds the harness may take over one event before the step goes on without it.",
+  "judge": "Far above the usual few thousandths of a second, below what anybody would notice as a stall."
+ },
+ "slots.manager": {
+  "what": "How many tier 2 minds may be awake at once, working or primed.",
+  "judge": "More when the pace has room before the reset and the work splits well, fewer when it runs hot. It changes how much is started, never what a living mind knows.",
+  "baseline": 7
+ },
+ "slots.worker": {
+  "what": "How many tier 3 minds may be awake at once, over all of tier 2 together.",
+  "judge": "The same pace, seen from below: each awake worker costs its brief, its lookups and its report.",
+  "baseline": 28
+ },
+ "slots.own": {
+  "what": "How many tier 3 minds belong to one tier 2 mind before it draws from the shared rest.",
+  "judge": "As many as one lead can really check. What is left over from slots.worker is a shared pool.",
+  "baseline": 3
+ },
+ "bank.manager": {
+  "what": "How many named tier 2 minds the bank holds.",
+  "judge": "A banked mind costs disk space and a line in the list, so the limit is about finding the right one again.",
+  "baseline": 100
+ },
+ "bank.worker": {
+  "what": "How many named tier 3 minds the bank holds.",
+  "judge": "Only those whose knowledge is worth waking again."
+ },
+ "bank.review": {
+  "what": "After how many reports of named minds tier 1 goes through the bank.",
+  "judge": "Often enough that nobody who knows a field already lies unused while somebody new learns it from nothing."
+ },
+ "done.times": {
+  "what": "How many separate messages in which the human says that everybody is done for now it takes before anyone may be ended for good.",
+  "judge": "The human's own order. Lower it only when they say so.",
+  "baseline": 3
+ },
+ "persona.size": {
+  "what": "Least power the character of a named mind takes.",
+  "judge": "Eight parts that each say something only this one would say. Too short and it is a label, too long and every start pays for it."
+ }
+}

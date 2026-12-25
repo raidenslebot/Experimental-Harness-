@@ -1,0 +1,1 @@
+{ "description": "The force, inside the app itself", "modules": ["./register.js"] }

@@ -1,3 +1,13 @@
-.claude/harness/state/
-.claude/harness/ledger/
-.claude/settings.local.json
+# What the harness learns here stays on this computer.
+/.harness/state/
+/.harness/ledger/
+/.harness/lessons/
+/.harness/library/
+/.harness/project.json
+/.harness/base.json
+/.harness/adapters/local-*
+# Written for the app by: node .harness/h.mjs setup
+/.claude/
+/.mcp.json
+# Everything about how this came to be, kept beside it, never part of it.
+/archive/

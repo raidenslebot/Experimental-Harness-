@@ -1,0 +1,20 @@
+// The way in from a shell, and from the app where a fresh process has to answer.
+import fs from 'node:fs';
+import { within } from '../core/call.mjs';
+import { run } from './commands.mjs';
+
+export async function main(argv) {
+  if (argv[0] === 'serve') { await (await import('./serve.mjs')).serve(); return 0; }
+  if (argv[0] === 'hook') {
+    const { handle } = await import('./events.mjs'), { logError } = await import('./memo.mjs');
+    try {
+      const out = await handle(JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '') || '{}'));
+      if (typeof out === 'string') process.stdout.write(out); else if (out) process.stdout.write(JSON.stringify(out));
+    } catch (e) { logError(e, 'hook'); }
+    return 0;
+  }
+  let who = {}; try { who = JSON.parse(process.env.HARNESS_CALLER || '{}'); } catch { /* nobody known */ }
+  const r = await within(who, () => run(argv));
+  if (r.text) (r.ok ? process.stdout : process.stderr).write(`${r.text}\n`);
+  return r.ok ? 0 : 1;
+}

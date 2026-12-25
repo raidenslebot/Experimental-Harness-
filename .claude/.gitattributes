@@ -1,2 +1,0 @@
-* -text
-harness/ledger/**/*.jsonl merge=union

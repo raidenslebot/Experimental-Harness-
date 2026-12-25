@@ -1,0 +1,11 @@
+// Where each part of the harness lives. Everything outside a part asks for it by name, so any part can be swapped.
+const AT = {
+  config: 'core/config', values: 'core/values', transcript: 'core/transcript', git: 'core/git', util: 'core/util',
+  index: 'know/index', search: 'know/search', trim: 'know/trim', notes: 'know/notes', library: 'know/library',
+  check: 'prove/check', guard: 'prove/guard', ledger: 'prove/ledger', lessons: 'prove/lessons', dream: 'prove/dream', gold: 'prove/gold',
+  record: 'human/record', review: 'human/review', score: 'human/score', knowing: 'human/knowing', voice: 'human/voice', takeover: 'human/takeover',
+  meter: 'lead/meter', focus: 'lead/focus', usage: 'lead/usage', minds: 'lead/minds', bank: 'lead/bank', heat: 'lead/heat', journal: 'lead/journal',
+  improve: 'grow/improve', gate: 'grow/gate', sync: 'grow/sync', setup: 'grow/setup', lint: 'grow/lint', host: 'grow/host',
+};
+export const part = (name) => import(`../${AT[name]}.mjs`);
+export const parts = Object.keys(AT);

@@ -1,0 +1,46 @@
+// The force. No mind that is at work can be ended, replaced or emptied by another one, tier 1 included. The most anyone can
+// do is hold it: it finishes its step, reports, and rests primed with everything it knows. Only the human ends it for good,
+// after saying so as often as they ordered. Their own stop button always works, and what it cut off goes on only when they say so.
+import path from 'node:path';
+import { readJson, STATE } from '../../core/util.mjs';
+import { value } from '../../core/values.mjs';
+import { address, byId, named, resting, stateOf, working } from '../../lead/bank.mjs';
+import { times } from '../memo.mjs';
+
+export const finished = () => readJson(path.join(STATE, 'done.json'), {}).ok === true;
+const NOT = String.raw`(?:do\s?n[o']?t|do not|never|not|without|nobody|instead of|no need to)\s+(?:\w+\s+){0,2}$`;
+const END = /(^|[.!?\n;:,(]\s*|\b(?:please|now|must|should|to|and|you|then|just|can|will|have)\s+)(stop|halt|abort|cease|quit|cancel|end|wrap(?:\s+\w+)?\s+up|stand\s+down|shut\s*down|discontinue|terminate|drop|pause)(?=\s*(?:$|[.!,;:)\n])|\s+(?:now|here|there|immediately|at once|work(?:ing)?|your|this|the work|the task|the invention|the research|what you|everything|all|it|that|right away|after|before|and|so|to save)\b)/gi;
+// An order to end, not a word about ending: "stop now and hand over", but not "don't stop" and not "stop the server".
+export function endsWork(text) {
+  const t = String(text || '');
+  for (const m of t.matchAll(END)) { const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
+  return false;
+}
+const WHY = 'What it knows and its warm start would be gone, and the next one would pay for both again.';
+const KILL = /\b(?:taskkill|Stop-Process|pkill|killall|kill)\b[^|;&\n]*\b(?:claude|node|electron)\b/i;
+export function before(e) {
+  const a = e.args;
+  if (e.tool === 'TaskStop' || e.tool === 'KillAgent') {
+    const id = String(a.task_id || a.agent_id || a.id || ''), m = [...named().values()].find((x) => x.id === id || x.name.toLowerCase() === id.toLowerCase());
+    if ((m || working().has(id)) && !finished()) return { kind: 'force', deny: `${m?.name || id} is not ended by anyone here. ${WHY} To hold it: h rest ${m?.name || id} "<why>". It finishes the step it is in, reports, and stays primed. Only the human ends work for good, after saying ${value('done.times')} times that everybody is done.` };
+  }
+  if (e.tool === 'SendMessage') {
+    const to = address(a.to), id = to.to, text = typeof a.message === 'string' ? a.message : JSON.stringify(a.message || '');
+    if (/shutdown_request/.test(text) && !finished()) return { kind: 'force', deny: `Nobody shuts another mind down. h rest ${a.to} "<why>" holds it after this step.` };
+    if (working().has(id) && endsWork(text) && !finished()) return { kind: 'force', deny: `This message would end work that is under way, and that is nobody's to decide, tier 1 included. ${WHY} If power is short, start less that is new (h values set, slots.*) and let this one finish. If the direction is wrong, send the right direction. To hold it after this step: h rest ${a.to} "<why>"` };
+  }
+  if (e.tool === 'Agent') {
+    const name = /^([^:]{2,40}):/.exec(a.description || '')?.[1], m = name && named().get(name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
+    if (m?.state === 'awake') return { kind: 'force', deny: `${m.name} is awake already (${stateOf(m)}). A second one under that name would replace the first and lose what it knows. Go on with SendMessage to "${m.name}".` };
+  }
+  if (/(?:archive|delete|interrupt|stop|kill|clear)_(?:session|agent|thread|task)|stop_remote_control/i.test(e.tool) && !finished()) return { kind: 'force', deny: `${e.tool} ends a conversation that may still hold work. Only the human does that, by their own hand.` };
+  if (e.shell && KILL.test(a.command || '')) return { kind: 'force', deny: 'This would end the app or the processes other minds live in. Stop only what you started yourself, by its own process number.' };
+  // Whoever was asked to rest finishes the step and reports.
+  if (!e.main && !e.own && !['SendMessage', 'SubagentHandback'].includes(e.tool)) { const r = resting(), hold = r[e.agent_id] || r.all; if (hold) return { kind: 'rest', deny: `Bring this to a clean end now: ${hold.why} Report what is finished, what is open, where it is and what you would do next. You stay primed with everything you know and go on from exactly here when you are called.` }; }
+  return null;
+}
+// Tier 1 may end its turn while others work; they go on and their reports wake it. It only hears once who is still at it.
+export function stop(e) {
+  if (e.main && e.stop_hook_active !== true && e.stop_hook_active !== 'true') { const n = [...working(e.session_id).values()]; if (n.length && times(e.session_id, `left ${n.map((x) => x.id).sort().join()}`) === 1) return { system: `${n.length} at work while tier 1 rests: ${n.map((x) => byId(x.id)?.name || x.role).join(', ')}. Their reports wake it.` }; }
+  return null;
+}

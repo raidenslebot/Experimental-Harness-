@@ -1,0 +1,93 @@
+// Starts, names, slots, reports: how minds come to life, are told who they are, and hand over what they did.
+import { config } from '../../core/config.mjs';
+import { agentFile, agentMeta, follow } from '../../core/transcript.mjs';
+import { appendLine, readLines, short, STATE, plural } from '../../core/util.mjs';
+import { value } from '../../core/values.mjs';
+import * as bank from '../../lead/bank.mjs';
+import { budgetFor, count } from '../../lead/meter.mjs';
+import { noteAgent, stopped } from '../../lead/minds.mjs';
+import { relevant } from '../../prove/lessons.mjs';
+import { checkText } from '../../prove/check.mjs';
+import { pack } from '../../know/search.mjs';
+import { packet } from '../../human/review.mjs';
+import { line as voice } from '../../human/voice.mjs';
+import { once, post, quiet, times } from '../memo.mjs';
+import path from 'node:path';
+
+const OURS = ['manager', 'worker', 'artist', 'dreamer'];
+const EXPECTED = path.join(STATE, 'births.jsonl');
+const who = (e) => ({ id: e.agent_id, session: e.session_id, transcript: e.transcript_path });
+const nameIn = (d) => { const n = /^([^:]{2,40}):/.exec(d || '')?.[1]; return n ? [...bank.named().values()].find((m) => m.name.toLowerCase() === n.trim().toLowerCase() && !['deleted', 'merged'].includes(m.state)) : null; };
+
+export async function start(e) { e.notes.push(await quiet('rearm', () => bank.rearm(who(e)))); return null; }
+export async function said(e) { e.notes.unshift(await quiet('stopped', () => bank.stoppedByHand(who(e)))); return null; }
+
+export async function before(e) {
+  if (e.tool === 'SendMessage') {
+    const to = bank.address(e.args.to);
+    if (to.deny) return { kind: 'address', deny: to.deny };
+    if (to.mind && !bank.working().has(to.to)) { bank.clearRest(to.to); }
+    return to.to !== e.args.to ? { input: { ...e.args, to: to.to } } : null;
+  }
+  if (e.tool !== 'Agent') return null;
+  const a = e.args, role = a.subagent_type || '', me = e.agent_id || '';
+  if (role === 'fork' && !['worker', 'dreamer'].includes(e.role)) return { kind: 'fork', deny: `A split inherits everything the one who splits has taken in, at that seat's price. Let a worker learn the field first and split itself: its halves cost a hundredth of a fresh start.` };
+  const m = nameIn(a.description);
+  if (m?.state === 'banked') return { kind: 'address', deny: `${m.name} is in the bank with all they know. Wake them: h arm ${m.name}` };
+  if (OURS.includes(role)) {
+    const full = await quiet('slots', () => bank.room(role, me, e.session_id));
+    if (full) return { kind: 'slots', deny: full };
+    // Somebody who knows this field already should not lie there while a stranger learns it from nothing.
+    if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
+  }
+  const bad = await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
+  if (bad.length) return { kind: 'brief-returned', deny: `The brief points to things that don't exist, and the mind would build on them. Fix them (if something is to be created, say so in that line) and start again:\n- ${bad.join('\n- ')}` };
+  appendLine(EXPECTED, { t: Date.now(), role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id });
+  return null;
+}
+export async function born(e) {
+  const role = e.role;
+  const all = readLines(EXPECTED).filter((x) => x.role === role && !bornFrom.has(x.use)), meta = agentMeta(e.transcript_path, e.agent_id);
+  const x = all.find((y) => meta?.toolUseId && y.use === meta.toolUseId) || all[0];
+  if (x) bornFrom.add(x.use);
+  await quiet('minds', () => noteAgent('start', { ...e, agent_type: role }, { parent: x?.parent || '', task: meta?.description || '' }));
+  if (role === 'judge') { e.notes.push(packet() || 'There is nothing to score.'); return null; }
+  if (!OURS.includes(role)) return null;
+  const m = nameIn(meta?.description) || (x?.name && bank.named().get(x.name.toLowerCase())) || bank.byId(e.agent_id), most = budgetFor(role);
+  if (m && m.id !== e.agent_id) await quiet('born', () => bank.born(m.name, who(e)));
+  e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} power.` : ''}${x?.parent ? ` Your lead is ${bank.byId(x.parent)?.name || x.parent}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`);
+  // What the index knows about the names in the task saves the first round of looking.
+  if (x?.task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(x.task, { budget: value('pack.size'), quiet: true })));
+  e.notes.push(voice(role, e.agent_id));
+  return null;
+}
+const bornFrom = new Set();
+// At the first step the task is on record: what was proven here before and is close to it comes along.
+export async function first(e) {
+  if (e.main || !OURS.includes(e.role) || !once(e.agent_id, 'lessons')) return null;
+  const task = follow(agentFile(e.transcript_path, e.agent_id)).prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [];
+  if (!found.length) return null;
+  count('lessons', { n: found.length });
+  e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${found.map((f) => f.text).join('\n')}`);
+  return null;
+}
+export async function report(e) {
+  const text = e.last_assistant_message || '', role = e.role;
+  if (OURS.includes(role) && text.trim() && value('report.returns') !== null) {
+    const f = follow(e.agent_transcript_path || agentFile(e.transcript_path, e.agent_id));
+    const bad = await quiet('check', () => checkText(text, { cwd: e.cwd, calls: f.calls, status: true }), []);
+    count('report-checked');
+    if (bad.length) {
+      if (times(e.agent_id, 'report') <= value('report.returns')) return { kind: 'report-returned', block: `The report does not match reality yet. Correct the work or the report, and send the whole report again:\n- ${bad.join('\n- ')}` };
+      count('report-unfixed'); post(`The report of ${bank.byId(e.agent_id)?.name || `${role} ${e.agent_id}`} still has these mistakes: ${bad.join(' | ')}`);
+    }
+  }
+  const status = /\b(DONE|PARTIAL|BLOCKED|UNKNOWN)\b/.exec(text)?.[1];
+  await quiet('minds', () => stopped(e, status));
+  const m = bank.byId(e.agent_id);
+  if (m) await quiet('bank', () => bank.reported(m, who(e), status, text));
+  bank.clearRest(e.agent_id);
+  return null;
+}
+// A mind whose memory is being condensed must not wake up as nobody.
+export async function condense(e) { if (!e.main) { const m = bank.byId(e.agent_id); if (m) { await quiet('keep', () => bank.keep(m.name, e.transcript_path, e.agent_id)); e.notes.push(`Keep word for word who you are:\n${bank.nature(m.name)}`); } } return null; }

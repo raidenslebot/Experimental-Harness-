@@ -1,0 +1,182 @@
+[
+ {
+  "id": "text-is-world",
+  "end": "A mind acts on what stands in front of it, and nothing else exists for it.",
+  "why": "It has no yesterday and no room next door. Every step begins with the text it is given.",
+  "control": "Decide what stands there: put in what matters for this step, leave out what pulls elsewhere.",
+  "works": "What is absent cannot distract and cannot be obeyed.",
+  "proof": "source: the coordinator's and foundation tests, 2026-12",
+  "grade": "silver"
+ },
+ {
+  "id": "last-word",
+  "end": "What was said last steers most.",
+  "why": "The next word grows out of the nearest ones.",
+  "control": "Bring the standing orders with every message, at the end, and short.",
+  "works": "It is a fresh start of the thought instead of a memory of one.",
+  "proof": "h trial can compare both ways here",
+  "grade": "ore"
+ },
+ {
+  "id": "fluency-fills-gaps",
+  "end": "Where knowledge ends, something fluent takes its place.",
+  "why": "Going on is always easier than stopping, and a gap looks like any other place in the sentence.",
+  "control": "Give a legal way to say unknown, and check every path, name and number against the files.",
+  "works": "Not knowing becomes a finished sentence too, and the invented one is found by a machine that does not read for style.",
+  "proof": "about a quarter of the claims in the reports measured before the harness were wrong",
+  "grade": "silver"
+ },
+ {
+  "id": "own-judge",
+  "end": "Whoever made it finds it good.",
+  "why": "The reasons for the work are still in view while it is judged.",
+  "control": "Another mind judges, without the score, the reasons or the hopes.",
+  "works": "It sees the result alone, as the human does.",
+  "proof": "research guide, part 3: independent readers",
+  "grade": "silver"
+ },
+ {
+  "id": "one-call-habit",
+  "end": "Most steps ask for one thing, although several were already needed.",
+  "why": "The first answer is waited for because that is how a conversation goes.",
+  "control": "Take several questions in one line, and say so when three single ones come in a row.",
+  "works": "A step costs everything known so far once more. Eight questions in one step save seven of those.",
+  "proof": "90% of recorded steps made one call",
+  "grade": "gold"
+ },
+ {
+  "id": "forbidden-word",
+  "end": "Naming what should be forgotten keeps it alive.",
+  "why": "A word that has to be avoided has to be thought first.",
+  "control": "Leave it out, everywhere, without a remark about it.",
+  "works": "Nothing points to it, so nothing leads there.",
+  "proof": "the human's order of 2026-12-24",
+  "grade": "silver"
+ },
+ {
+  "id": "praise-drift",
+  "end": "A mind that is scored writes for the score.",
+  "why": "The number is nearer than the person behind it.",
+  "control": "Points only for the human's own words, and the lower of two readings stands.",
+  "works": "There is nothing to gain by being pleasant.",
+  "proof": "h human shows how far both readings are apart",
+  "grade": "silver"
+ },
+ {
+  "id": "done-early",
+  "end": "Work is called done when it looks like finished work.",
+  "why": "A summary has the same shape whether the thing works or not.",
+  "control": "Ask for the command and the line of its output, and compare with what really ran.",
+  "works": "The claim has to carry its proof, and the record knows whether it happened.",
+  "proof": "h stats: reports sent back",
+  "grade": "silver"
+ },
+ {
+  "id": "same-fix-again",
+  "end": "A failed attempt is repeated with small changes.",
+  "why": "The failed one stands right there and looks like the way it is done.",
+  "control": "Measure the distance each time, and after a few without gain hand the measured state to somebody fresh.",
+  "works": "The new mind sees the numbers and not the path that led nowhere.",
+  "proof": "the human's method",
+  "grade": "silver"
+ },
+ {
+  "id": "long-fog",
+  "end": "The more a mind has taken in, the less it uses of it.",
+  "why": "Everything competes for the same attention.",
+  "control": "Digest and pointer instead of the full text, with every word one call away.",
+  "works": "The thought stays clear, and nothing is lost.",
+  "proof": "a study in the research guide: a small room with this beat a six times larger one without",
+  "grade": "gold"
+ },
+ {
+  "id": "names-shape",
+  "end": "A name brings a way of working with it.",
+  "why": "Everything ever written about that name comes along.",
+  "control": "Give whoever returns a full character that fits the task.",
+  "works": "It decides a hundred small things that no order mentions.",
+  "proof": "to be tested per tier: h trial. For recall and code by small seats studies found losses",
+  "grade": "ore"
+ },
+ {
+  "id": "example-pull",
+  "end": "One example weighs more than ten rules.",
+  "why": "It can be continued, a rule has to be translated.",
+  "control": "Show the exact form wanted, and never show the wrong one.",
+  "works": "The easiest next word is then the right one.",
+  "proof": "h improve history",
+  "grade": "ore"
+ },
+ {
+  "id": "first-number",
+  "end": "The first number seen draws all later ones towards it.",
+  "why": "It is the only thing to measure against.",
+  "control": "Give no figures as examples where a judgment is wanted; ask for the reason first.",
+  "works": "The value grows out of evidence.",
+  "proof": "values.def.json gives no figures for that reason",
+  "grade": "silver"
+ },
+ {
+  "id": "silence-consents",
+  "end": "What nobody mentions is taken as agreed.",
+  "why": "An open question leaves no trace in the text.",
+  "control": "Reports have a line for what is unchecked, and the harness asks for it.",
+  "works": "The gap itself becomes something that can be read.",
+  "proof": "h check",
+  "grade": "silver"
+ },
+ {
+  "id": "cost-unseen",
+  "end": "Nobody saves what they can't see.",
+  "why": "A step feels free from inside.",
+  "control": "Show budget, pace and what a choice would cost at the moment of choosing.",
+  "works": "The cheaper way wins when both are in view.",
+  "proof": "lead/usage.mjs",
+  "grade": "silver"
+ },
+ {
+  "id": "handover-loss",
+  "end": "Every handover loses something.",
+  "why": "The giver doesn't know what the taker lacks.",
+  "control": "Split a mind that knows already, or let the taker read the original word for word.",
+  "works": "Nothing is retold, so nothing is left out.",
+  "proof": "a split read 160,650 from what was warm and added 491",
+  "grade": "gold"
+ },
+ {
+  "id": "early-turn",
+  "end": "A wrong turn at the start is defended to the end.",
+  "why": "Everything after it agrees with it.",
+  "control": "Check the premise before the first change.",
+  "works": "It is still cheap to be wrong.",
+  "proof": "research guide, part 1",
+  "grade": "silver"
+ },
+ {
+  "id": "order-decay",
+  "end": "An order fades with every step after it.",
+  "why": "It moves away while other things move near.",
+  "control": "What must hold is enforced where the step happens, not asked for.",
+  "works": "A gate has no memory to lose.",
+  "proof": "run/systems/force.mjs and its tests",
+  "grade": "gold"
+ },
+ {
+  "id": "reminders-dull",
+  "end": "The same reminder stops being heard.",
+  "why": "It becomes part of the furniture.",
+  "control": "Never the same words twice in a row.",
+  "works": "Something new is read, something known is passed over.",
+  "proof": "human/voice.mjs",
+  "grade": "ore"
+ },
+ {
+  "id": "near-tool",
+  "end": "The tool at hand decides the method.",
+  "why": "Its name and description are part of the text.",
+  "control": "Offer few, and make the best one the nearest.",
+  "works": "The good way is then also the lazy one.",
+  "proof": "removing ten unused tools saved 2,630 per step",
+  "grade": "gold"
+ }
+]
