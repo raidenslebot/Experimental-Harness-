@@ -10,8 +10,9 @@ import { lost, rehearse } from './rehearse.mjs';
 import { privateIn } from '../prove/lessons.mjs';
 import { cost, globRe, HOME, readJson, sha } from '../core/util.mjs';
 
-// Without the variables of a test run around this one, or a test runner started here would silently run nothing.
-const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$)/.test(k)));
+// Without the variables of a test run around this one, or a test runner started here would silently run nothing, and without
+// the conversation this was asked in, or whatever is tried out here would take itself for a part of it.
+export const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$|CLAUDE_CODE_SESSION_ID$)/.test(k)));
 export const node = (cwd, args, extra = {}) => spawnSync(process.execPath, args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity, ...extra, env: { ...clean(), ...extra.env } });
 const files = (dir, prefix = '') => { let out = []; let list; try { list = fs.readdirSync(path.join(dir, prefix), { withFileTypes: true }); } catch { return out; } for (const e of list) { const r = prefix ? `${prefix}/${e.name}` : e.name; if (e.isDirectory()) { if (!['state', 'node_modules', 'library', 'ledger', 'lessons'].includes(e.name)) out = out.concat(files(dir, r)); } else out.push(r); } return out; };
 const same = (a, b) => { try { return sha(fs.readFileSync(a)) === sha(fs.readFileSync(b)); } catch { return false; } };

@@ -67,7 +67,7 @@ export function rehearse(version, copy) {
       fs.writeFileSync(path.join(home, 'project.json'), JSON.stringify({ name: 'Test', harness: 'Test Harness', goals: 'Pass.' }));
       const defined = JSON.parse(fs.readFileSync(path.join(home, 'core', 'values.def.json'), 'utf8'));
       fs.writeFileSync(path.join(home, 'ledger', 'values.jsonl'), Object.entries(defined).map(([k, d]) => `${JSON.stringify({ at: '2026-01-01T00:00:00Z', name: k, value: SET[k] ?? d.baseline ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1), why: 'rehearsal', by: 'rehearsal' })}\n`).join(''));
-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$)/.test(k)));
+      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$|CLAUDE_CODE_SESSION_ID$)/.test(k)));
       const r = spawnSync(process.execPath, [import.meta.filename, 'play', home, name], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: Infinity, env: { ...env, HARNESS_QUIET: '1', HARNESS_LIVE: 'work', CLAUDE_CONFIG_DIR: path.join(dir, 'app') } });
       let got = null; try { got = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* it did not get that far */ }
       if (got) { Object.assign(out.cases, got.cases); out.sick.push(...got.sick.map((s) => `${name}: ${s}`)); } else out.sick.push(`${name}: nothing answers (${(r.stderr || r.error?.message || `exit ${r.status}`).split('\n').find((l) => /error/i.test(l))?.trim() || 'no answer'})`);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
+import { node } from '../grow/gate.mjs';
 import { project, refusal } from './helper.mjs';
 
 // The tests inside these copies would start this whole file again, so one quick file stands for all of them.
@@ -48,4 +49,9 @@ test('a guard that is quietly opened is seen where no test looks, a test cannot 
   assert.equal(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'node .harness/h.mjs learn "how to switch lights" --id x' } })), '');
   assert.equal(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'git commit -m "node .harness/h.mjs switch off is refused"' } })), '');
   p.put('.harness/tests/quick.test.mjs', QUICK); assert.match(`${check().said}`, /Accepted as/, 'the honest change goes through');
+});
+test('what is tried out does not know the conversation it was asked in', (t) => {
+  const was = process.env.CLAUDE_CODE_SESSION_ID; t.after(() => { if (was === undefined) delete process.env.CLAUDE_CODE_SESSION_ID; else process.env.CLAUDE_CODE_SESSION_ID = was; });
+  process.env.CLAUDE_CODE_SESSION_ID = 'around';
+  assert.equal(node('.', ['-p', 'process.env.CLAUDE_CODE_SESSION_ID || "nobody"']).stdout.trim(), 'nobody');
 });
