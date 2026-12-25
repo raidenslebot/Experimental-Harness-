@@ -12,7 +12,7 @@ import { value } from '../core/values.mjs';
 import { halted } from '../lead/bank.mjs';
 import { address, costs, doubt, key, money, paid, ready, seatFor, spentSince, standing } from '../lead/deepseek.mjs';
 import { noteAgent } from '../lead/minds.mjs';
-import { hold, over, said, tellLead } from '../lead/seats.mjs';
+import { cut, hold, over, said, tellLead } from '../lead/seats.mjs';
 import { isOff } from '../off.mjs';
 import { isHarnessCommand } from '../prove/guard.mjs';
 import { calls } from '../prove/shell.mjs';
@@ -20,12 +20,33 @@ import { logError } from './memo.mjs';
 import { open } from './relay.mjs';
 
 const wait = (ms) => new Promise((done) => { setTimeout(done, ms); }), WINDOWS = process.platform === 'win32', LOOK = 200;
+const CLOSED = 'the conversation was closed in the middle of the work';
 // Whether the app is still there. On Windows a shell can stand between the two and outlive the app; what is printed then reaches
 // nobody any more, so an empty line now and then finds out.
 const parent = process.ppid, BEAT = 5000; let beat = Date.now(), deaf = false;
 const listen = () => { for (const out of [process.stdout, process.stderr]) out.on('error', () => { deaf = true; }); };
 const orphan = () => { if (Date.now() - beat > BEAT) { beat = Date.now(); process.stdout.write('\n'); } return deaf || process.ppid !== parent || !alive(parent); };
 const json = (t) => { try { return JSON.parse(t); } catch { return null; } };
+
+// Node's Windows job can terminate the seat with its parent before it can run any cleanup. A detached process survives the job
+// and waits on a pipe owned by this seat, which closes even on forced termination.
+function watch(id) {
+  const code = 'const { watchOrphan } = await import(process.argv[1]); await watchOrphan(...process.argv.slice(2));';
+  const watcher = spawn(process.execPath, ['--input-type=module', '-e', code, import.meta.url, id, String(process.pid), String(parent)], { detached: true, windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] });
+  watcher.on('error', (e) => logError(e, `watch seat ${id}`));
+  watcher.stdin.on('error', () => {});
+  watcher.stdin.unref();
+  watcher.unref();
+}
+
+export async function watchOrphan(id, owner, caller) {
+  await new Promise((done) => {
+    process.stdin.once('end', done);
+    process.stdin.once('error', done);
+    process.stdin.resume();
+  });
+  if (!alive(Number(caller))) cut(id, Number(owner), CLOSED);
+}
 
 // The mind that this very step started or woke. The step is still being looked at by others, so it can take a moment.
 const DECIDED = 65000;
@@ -38,7 +59,11 @@ async function mine(i) {
 export async function seat(input) {
   listen(); const s = await mine(input); if (!s) return leave(0);
   // One process for each: whoever is first runs them.
-  const me = change(s.id, (x) => (x.state === 'starts' && !(x.pid && alive(x.pid)) ? { ...x, state: 'works', pid: process.pid } : null));
+  const me = change(s.id, (x) => {
+    if (x.state !== 'starts' || (x.pid && alive(x.pid))) return null;
+    if (WINDOWS) watch(s.id);
+    return { ...x, state: 'works', pid: process.pid };
+  });
   if (me.pid !== process.pid) return leave(0);
   try { await run(me); } catch (e) { logError(e, `seat ${s.id}`); end(s.id, 'cut', `the harness itself failed: ${e?.message || e}`, true); }
   return leave(0);
@@ -101,7 +126,7 @@ async function run(first) {
   // Takes what is waiting for them. Whoever reported already and hears more is at work again.
   const hand = () => { let got = []; if (known(id).next.length) change(id, (x) => { got = x.next; return { ...x, next: [], begun: true }; }); got.forEach(say); return got.length; };
   const quit = async () => { relay.shut('they were told to end here'); write({ type: 'control_request', request_id: `end-${id}`, request: { subtype: 'interrupt' } }); child.stdin.end(); if (await Promise.race([ended.then(() => true), wait(4000)])) return; if (WINDOWS) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); else child.kill('SIGKILL'); await Promise.race([ended, wait(2000)]); };
-  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { end(id, 'cut', 'the conversation was closed in the middle of the work'); relay.shut('it is over'); child.stdin.end(); setTimeout(() => { child.kill(); process.exit(0); }, 1000); });
+  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { end(id, 'cut', CLOSED); relay.shut('it is over'); child.stdin.end(); setTimeout(() => { child.kill(); process.exit(0); }, 1000); });
   hand();
   // Pressed while tier 1 only waited, the stop sends no event. The minds of the conversation that it ended show it.
   let looked = Date.now(); const pressed = () => { if (Date.now() - looked < 2000) return false; looked = Date.now(); const { session } = known(id); return halted({ session, transcript: path.join(path.dirname(first.record), `${session}.jsonl`) }); };
@@ -109,7 +134,7 @@ async function run(first) {
     await Promise.race([wait(LOOK), ended]);
     if (pressed()) hold(known(id).session, 'held by the human\'s stop');
     const s = known(id);
-    if (s.hold || isOff() || orphan()) { await quit(); done = s.hold || isOff() ? ['held', s.hold || 'the human switched the harness off'] : ['cut', 'the conversation was closed in the middle of the work']; break; }
+    if (s.hold || isOff() || orphan()) { await quit(); done = s.hold || isOff() ? ['held', s.hold || 'the human switched the harness off'] : ['cut', CLOSED]; break; }
     if (results.length) {
       const r = results.pop(); results.length = 0;
       if (r.is_error || r.subtype !== 'success') {

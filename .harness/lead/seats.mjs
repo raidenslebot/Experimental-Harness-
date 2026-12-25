@@ -54,12 +54,21 @@ export function over(s, status) {
   bank.clearRest(s.id);
 }
 // Whoever's process is gone without a word is no longer at work.
+export function cut(id, pid, why) {
+  let changed = false;
+  const next = change(id, (x) => {
+    if (!x || x.pid !== pid || !AT_WORK.includes(x.state)) return null;
+    changed = true;
+    return { ...x, state: 'cut', pid: 0, why, told: false };
+  });
+  if (changed) over(next, 'CUT OFF');
+}
+
 const GRACE = 9e4;
 export function mend(session = '') {
   for (const s of seats()) {
     if (!AT_WORK.includes(s.state) || (session && s.session !== session) || (s.pid ? alive(s.pid) : Date.now() - s.at < GRACE)) continue;
-    const next = change(s.id, (x) => (x.pid === s.pid && AT_WORK.includes(x.state) ? { ...x, state: 'cut', pid: 0, why: s.pid ? 'their process ended in the middle of the work' : 'no process took them up. This chat may still run with its settings of before: it has to be opened anew once', told: false } : null));
-    if (next.state === 'cut') over(next, 'CUT OFF');
+    cut(s.id, s.pid, s.pid ? 'their process ended in the middle of the work' : 'no process took them up. This chat may still run with its settings of before: it has to be opened anew once');
   }
 }
 export const busy = (session, lead = null) => { mend(session); return seats().filter((s) => owes(s) && s.session === session && (lead === null || s.parent === lead)); };
