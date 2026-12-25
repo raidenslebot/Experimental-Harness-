@@ -240,16 +240,13 @@ function weekAhead(p) {
   return w.used > even ? `The week is ${round(w.used - even)} points ahead of its even pace, which is ${round(even)}% now. The work goes on: what is hands-on goes to the open outside providers first, and leaders take fewer, larger steps.` : '';
 }
 function weekRoom(p, ratio) {
-  const ahead = weekAhead(p);
-  if (ahead) return ahead;
-  const w = p.week;
-  if (!w || w.open || !w.cost) return 'The weekly pace is unknown, so nothing here tells anybody to take on more work.';
-  if (w.done) return 'The week has reached its goal, so nothing here tells anybody to take on more work.';
-  const now = realNow();
-  const hours = (w.end - now) / 36e5, evenRate = hours > 0 ? Math.max(0, w.target - w.used) / hours : 0, measured = Math.max(0, p.p) * w.cost.best * 60;
-  if (hours > 0 && measured > evenRate) return `The week runs ahead of its even pace at this rate: go down to ${Math.round((evenRate / measured) * 100)}% of this pace.`;
+  const ahead = weekAhead(p), w = p.week, hours = w && !w.open && !w.done && w.cost ? (w.end - realNow()) / 36e5 : 0;
+  if (!(hours > 0)) return ahead || 'The weekly pace is unknown, so nothing here tells anybody to take on more work.';
+  const even = Math.max(0, w.room) / hours, measured = Math.max(0, p.p) * w.cost.best * 60;
+  if (ahead) return measured > even ? `${ahead} The week runs ahead of its even pace: go down to ${Math.round((even / measured) * 100)}% of this pace.` : ahead;
+  if (measured > even) return `The week runs ahead of its even pace: go down to ${Math.round((even / measured) * 100)}% of this pace.`;
   if (ratio === Infinity) return 'Start managers and workers.';
-  const by = measured > 0 && hours > 0 ? Math.min(ratio, evenRate / measured) : ratio;
+  const by = measured > 0 ? Math.min(ratio, even / measured) : ratio;
   return `There is room for ${round(by)} times this pace: tell the managers to start more workers.`;
 }
 // The even pace of the 5-hour window: the share that should be used by now, a straight line from the start of the window to its goal (usage.lead before the reset).

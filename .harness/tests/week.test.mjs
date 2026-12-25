@@ -110,6 +110,26 @@ test('with the week ahead the output names the outside providers and larger step
     assert.equal(p.errors(), '');
   }
 });
+test('a 5-hour window with room does not start anybody new while the week runs ahead of its even pace', (t) => {
+  // The times are fixed from one moment, as the tests above do; a clock file would be refused at this offset.
+  // Old code: the 5-hour room alone said "start more" here (2% used, pace under its goal), so this case fails on it.
+  const FIXED = Date.now(), rA = FIXED - H, rB = FIXED + 4 * H, w = FIXED + 3 * DAY;
+  const setup = (f2) => {
+    const p = project(t);
+    readings(p, [[FIXED - 6 * H, 0, rA, 8, w], [FIXED - H - 5 * MIN, 60, rA, 20, w], [FIXED - 20 * MIN, 0, rB, 20, w], [FIXED - MIN, f2, rB, 20, w]]);
+    return p;
+  };
+  const ahead = setup(2), text = `${ahead.h(['usage'])}`;
+  assert.doesNotMatch(text, /start more/); assert.doesNotMatch(say(ahead), /start more/);
+  assert.match(text, /5-hour limit: 2% used/);
+  assert.match(text, /The week runs ahead of its even pace: go down to \d+% of this pace/); assert.match(say(ahead), /runs ahead of its even pace/);
+  assert.equal(ahead.errors(), '');
+  // Control: the same window with less used, where the week is not ahead, still says there is room to start more.
+  const room = setup(1), roomText = `${room.h(['usage'])}`;
+  assert.match(roomText, /There is room for [\d.]+ times this pace: tell the managers to start more workers/);
+  assert.match(say(room), /There is room for [\d.]+ times this pace/);
+  assert.equal(room.errors(), '');
+});
 test('at the weekly goal only tier 1 works on, also when a new window has begun', (t) => {
   const now = Date.now(), w = now + DAY, p = project(t);
   readings(p, [[now - 6 * H, 20, now - H, 90, w], [now - 2 * H, 60, now - H, 95, w]]);
