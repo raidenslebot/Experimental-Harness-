@@ -1,8 +1,9 @@
 // Rules for commands and files that nobody should have to remember.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { globRe, HOME, isInside, LEDGER, LESSONS, now, rel, ROOT, samePath, slash, STATE, write } from '../core/util.mjs';
+import { abs, globRe, HOME, isInside, LEDGER, LESSONS, now, rel, ROOT, samePath, slash, STATE, write } from '../core/util.mjs';
 import { calls } from './shell.mjs';
 
 // Splits a command into quoted and unquoted parts, so that text inside quotes is never taken for an operator.
@@ -56,6 +57,7 @@ function discards({ name, args }) {
   return { reset: () => is('--hard'), clean: () => (has(rest, 'f', 'e') || is('--force')) && !has(rest, 'n', 'e') && !is('--dry-run'), checkout: () => all || has(rest, 'f', 'bB') || is('--force'), switch: () => has(rest, 'f', 'cC') || is('--force', '--discard-changes'),
     restore: () => all && (!(is('--staged') || has(rest, 'S', 's')) || is('--worktree') || has(rest, 'W', 's')), stash: () => ['drop', 'clear'].includes(rest[0]), branch: () => has(rest, 'D') || ((is('--delete') || has(rest, 'd')) && (is('--force') || has(rest, 'f'))), worktree: () => rest[0] === 'remove' && (is('--force') || has(rest, 'f')) }[what]?.() || false;
 }
+const DEL = /^(?:rm|remove-item|ri|del|erase|rd|rmdir)$/, OLD = /^(?:del|erase|rd|rmdir)$/;
 const WHOLE = 'This deletes a whole drive, home or project folder. Name the exact files.';
 // Why deleting this would take too much with it. cwd: where the command runs, or null when nobody can say.
 function wipes(target, cwd) {
@@ -74,12 +76,63 @@ function never({ name, args }, cwd) {
     const { what, rest, set, all } = git(args);
     if (what === 'push' && (has(rest, 'f', 'o') || rest.some((x) => /^--force(?:=|$)|^--mirror$|^\+\S/.test(x)))) return 'A forced push can erase history that exists nowhere else. Push normally, or use --force-with-lease on your own branch.';
     if (rest.includes('--no-verify') || (what === 'commit' && has(rest, 'n', 'mFCct', 'Su')) || set.some((x) => /^core\.hookspath=/i.test(x))) return 'Do not skip the checks. Fix what they report.';
+    if (/^(?:filter-branch|filter-repo|prune)$/.test(what) || (what === 'reflog' && /^(?:expire|delete)$/.test(rest[0])) || (what === 'gc' && rest.some((x) => /^--prune=(?:now|all)$/.test(x)))) return 'This throws away history that exists nowhere else. git tidies up by itself; anything beyond that is for the human to do.';
     if (what === 'clean' && discards({ name, args }) && (has(rest, 'x', 'e') || has(rest, 'X', 'e')) && (all || !rest.some((x) => !x.startsWith('-')))) return 'This also deletes what git ignores, such as this person\'s own settings and what the harness remembers, and no snapshot holds that. Leave out -x, or name the folder.';
   }
   if (/^mkfs|^(?:format-volume|clear-disk|initialize-disk|diskpart)$/.test(name) || (name === 'format' && args.some((a) => /^[a-z]:/i.test(a))) || (name === 'dd' && args.some((a) => /^of=\/dev\/(?!null|zero|std)/.test(a)))) return WHOLE;
-  if (!/^(?:rm|remove-item|ri|del|erase|rd|rmdir)$/.test(name) || !args.some((a) => /^-{1,2}\w*r\w*$/i.test(a) || /^\/{1,2}s$/i.test(a))) return '';
-  const old = /^(?:del|erase|rd|rmdir)$/.test(name);
-  return args.filter((a) => !/^[-<>]/.test(a) && !(old && /^\/{1,2}[a-z]$/i.test(a))).map((a) => wipes(a, cwd)).find(Boolean) || '';
+  if (!DEL.test(name) || !args.some((a) => /^-{1,2}\w*r\w*(?::\$?true)?$/i.test(a) || /^\/{1,2}s$/i.test(a))) return '';
+  return args.filter((a) => !/^[-<>]/.test(a) && !(OLD.test(name) && /^\/{1,2}[a-z]$/i.test(a))).map((a) => wipes(a, cwd)).find(Boolean) || '';
+}
+// Whether a delete goes into folders: -r in a cluster, PowerShell's -Recurse and every way to shorten it, /s of cmd.
+const deep = (name, args) => args.some((a) => /^(?:--r.*|-[dfiIrRvPWx]*[rR][dfiIrRvPWx]*|-r(?:ec?|ecur?|ecurse?)?(?::(?!\$?false).*)?)$/i.test(a) || (OLD.test(name) && /^(?:\/{1,2}[a-z])*\/{1,2}s(?:\/{1,2}[a-z])*$/i.test(a)));
+// The things a delete names, without its switches, the value of -ErrorAction and where its output goes.
+function named(name, args) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i];
+    if (/^[<>]/.test(a) || /^-e(?:a|rrora\w*)$/i.test(a)) { i += 1; continue; }
+    if (a.startsWith('-') || (/^\d$/.test(a) && /^[<>]/.test(args[i + 1] || '')) || (OLD.test(name) && /^(?:\/{1,2}[a-z](?::[-\w]+)?)+$/i.test(a))) continue;
+    out.push(a);
+  }
+  return out;
+}
+// Where a path really leads, also when its end does not exist yet.
+const real = (p) => { try { return fs.realpathSync.native(p); } catch { const up = path.dirname(p); return up === p ? p : path.join(real(up), path.basename(p)); } };
+// The system's folders for what nobody keeps. One that holds a home folder is set wrong and doesn't count.
+const temps = () => [os.tmpdir(), ...(process.platform === 'win32' ? [path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Temp')] : [])].map(real).filter((t) => !isInside(real(os.homedir()), t));
+// Whether this is written out in full, without a variable, a pattern or a step upwards, and really lies in there.
+const temporary = (target) => target.split(',').every((t) => {
+  if (!path.isAbsolute(t) || /[*?$%`{}[\]]|(?:^|[\\/])\.\.(?:[\\/]|$)/.test(t)) return false;
+  const p = real(abs(t)), top = real(ROOT);
+  return temps().some((d) => isInside(p, d) && !samePath(p, d)) && !isInside(p, top) && !isInside(top, p);
+});
+const PROGRAM = /^(?:python[\d.]*|py|node|deno|bun|ruby|perl|php)$/, INSIDE = /\b(?:rmtree|remove_tree|Directory\.Delete)\s*\(|\bFileUtils\.(?:rm_rf?|rmtree|remove_dir|remove_entry\w*)\b|\brm(?:dir)?(?:Sync)?\s*\([^;]*?\brecursive\b|\brimraf\b/;
+const FOUND = 'deletes whatever another command finds', FOLDERS = 'deletes whole folders';
+// Every usual way to delete many things at once: what the command at this place does, or nothing when it names single files.
+function wide(list, i) {
+  const { args, texts } = list[i], any = (re) => args.some((a) => re.test(a)), starts = (words) => calls(words.join(' ')).some((c) => DEL.test(c.name));
+  // PowerShell lets a block begin right behind a word: %{Remove-Item $_}
+  let name = list[i].name.replace(/^.*\{/, ''), rest = args;
+  if (/^(?:npx|pnpx|bunx)$/.test(name) || (/^(?:npm|pnpm|yarn|bun)$/.test(name) && /^(?:exec|x|dlx|rimraf)$/.test(args[0]))) { const at = args.findIndex((a) => /^rimraf(?:@|$)/.test(a)); if (at >= 0) { name = 'rimraf'; rest = args.slice(at + 1); } }
+  if (DEL.test(name) || name === 'rimraf') {
+    if (any(/^(?:--help|--version|[-/]\?|-whatif|-wi)$/i)) return '';
+    const things = named(name, rest);
+    if (!things.length || things.some((t) => /^\$(?:\(\)$|_|PSItem)/i.test(t))) return FOUND;
+    if (name === 'rimraf' || deep(name, rest)) return things.every(temporary) ? '' : FOLDERS;
+    if (things.some((t) => /[*?]/.test(t))) return 'deletes whatever fits a pattern';
+    // A single variable names a single file, unless a loop fills it again and again.
+    const turns = list.slice(0, i).flatMap((c) => (c.name === 'for' ? c.args.slice(0, Math.max(1, c.args.indexOf('in'))) : c.name === 'read' ? c.args : c.args[0] === 'in' ? [c.name] : [])).map((v) => /^[$%]*(\w+)$/.exec(v)?.[1]).filter(Boolean);
+    return things.some((t) => turns.some((v) => new RegExp(`[$%]\\{?${v}\\b`, 'i').test(t))) ? 'deletes whatever a loop comes across' : '';
+  }
+  if (/^(?:xargs|parallel)$/.test(name)) { let k = 0; while (args[k]?.startsWith('-')) k += /^-[InPLsdaEj]$/.test(args[k]) ? 2 : 1; if (starts(args.slice(k))) return FOUND; }
+  if (/^(?:find|fd)$/.test(name)) {
+    const run = args.findIndex((a) => /^(?:-(?:exec|ok)(?:dir)?|-x|--exec(?:-batch)?)$/i.test(a)), first = args.findIndex((a) => /^[-(!]/.test(a));
+    if ((run >= 0 && starts(args.slice(run + 1))) || (args.includes('-delete') && !(first > 0 && args.slice(0, first).every(temporary)))) return 'deletes whatever it finds';
+  }
+  if ((name === 'robocopy' && any(/^\/{1,2}(?:mir|purge)$/i)) || (name === 'rsync' && any(/^--del(?:ete.*)?$/))) return 'also deletes whatever the source lacks';
+  if (/\bio\.directory\]::delete$/.test(name)) return FOLDERS;
+  // A text in front of a program, as PowerShell writes it, is run by it too.
+  return PROGRAM.test(name) && !/h\.mjs$/.test(args[0] || '') && [...args, ...texts, ...(list[i - 1]?.name === '' ? list[i - 1].texts : [])].some((t) => INSIDE.test(t)) ? `${FOLDERS} from inside a program` : '';
 }
 const RUNS = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd|python[\d.]*|py|node|deno|bun|ruby|perl|php)$/;
 
@@ -102,6 +155,8 @@ export function checkCommand(cmd, role = '', cwd = ROOT) {
     const why = never(c, at);
     if (why) return { deny: why };
   }
+  const many = list.map((_, i) => wide(list, i)).find(Boolean);
+  if (many) return { deny: `This ${many}, and nothing brings that back. Move away exactly what has to go, which can be taken back: h away <exact names>.${temps().length ? ` Only folders below ${slash(temps()[0])} may be deleted, each by its full path, without variables or patterns.` : ''}` };
   if (list.some(discards) && !snapped()) return { deny: 'This throws work away. First measure how close it came and keep a copy: h snap "<what this state is>". Then run the command again. If the state is an attempt at a problem, log it with "h try log" and take back only what made it worse.' };
   return null;
 }
