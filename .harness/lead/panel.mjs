@@ -9,7 +9,7 @@ import { lastReview, score } from '../human/score.mjs';
 import { keep, mind, named, rest, resting, slots, stateOf, working } from './bank.mjs';
 import { warmth } from './heat.mjs';
 import { look } from './minds.mjs';
-import { limit, line, showTime } from './usage.mjs';
+import { limit, line, plan, showTime } from './usage.mjs';
 
 const FILE = path.join(STATE, 'panel.json'), OFF = path.join(STATE, 'off.json'), RESTING = path.join(STATE, 'resting.json');
 // The file itself is the switch: also a damaged one keeps everything off until the human switches it on again.
@@ -21,7 +21,7 @@ export function panel() {
   for (const m of named().values()) if (['awake', 'banked'].includes(m.state) && !busy.has(m.id)) minds.push({ name: m.name, role: m.tier, field: m.field, state: m.state === 'banked' ? 'banked' : 'primed', task: m.reports.at(-1)?.text || null, last: m.reports.at(-1)?.status || null, minutesAgo: m.last ? Math.round((Date.now() - m.last) / 6e4) : null, power: m.size || null, budget: null, uses: m.uses, workers: 0, warmMinutes: m.state === 'awake' ? Math.round(warmth(m).left / 6e4) : 0, trouble: null });
   const tier = (t) => ({ slots: t.most, working: t.working.length, primed: t.primed.length });
   return { at: Date.now(), name: config().name, harness: config().harness, on: !off(), score: score(), scoreProposed: last && last.score > score() ? last.score : null,
-    usage: { percent: l?.used ?? null, resets: l?.resets ?? null, resetsShown: l?.resets ? showTime(l.resets) : null, week: w?.used ?? null, target: value('usage.target'), projectShare: l?.here ?? null, pace: safe(() => line()) },
+    usage: { percent: l?.used ?? null, resets: l?.resets ?? null, resetsShown: l?.resets ? showTime(l.resets) : null, week: w?.used ?? null, weekResets: w?.resets ?? null, ...safe(() => { const k = plan().week; return { weekTarget: k.target, weekEnd: k.end, windowGoal: k.open ? null : k.goal, windowCosts: k.cost ? [k.cost.low * 100, k.cost.high * 100] : null, weekAhead: k.over ?? null }; }, {}), target: value('usage.target'), projectShare: l?.here ?? null, pace: safe(() => line()) },
     tiers: { manager: tier(s.manager), worker: tier(s.worker) }, bank: { count: [...named().values()].filter((m) => m.state === 'banked').length, places: value('bank.manager') }, minds, waiting: pending().length, note: off() ? 'Switched off by the human' : null };
 }
 let wrote = 0;

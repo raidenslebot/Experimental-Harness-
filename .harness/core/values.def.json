@@ -318,6 +318,21 @@
   "what": "Minutes before the reset at which that share should be reached.",
   "judge": "The human's own goal if they stated one."
  },
+ "week.target": {
+  "what": "Share of the weekly limit, in percent, to have used when its last stretch begins. Then tier 1 works alone until the week starts anew.",
+  "judge": "The human's own goal if they stated one.",
+  "baseline": 95
+ },
+ "week.lead": {
+  "what": "Minutes before the weekly reset at which that share should be reached.",
+  "judge": "The human's own goal if they stated one.",
+  "baseline": 120
+ },
+ "week.ahead": {
+  "what": "Points of the weekly limit the work may run ahead of an even week. Beyond that nobody new is started until the window resets; whoever is at work goes on. 100 never holds anybody back: h usage then only says how far ahead the work is.",
+  "judge": "Large when the human wants something finished now, because later windows then get less. Small when the week matters more.",
+  "baseline": 100
+ },
  "usage.window": {
   "what": "Minutes of recent readings from which the current pace is measured.",
   "judge": "Long enough to smooth out single steps, short enough to notice when others start or stop."

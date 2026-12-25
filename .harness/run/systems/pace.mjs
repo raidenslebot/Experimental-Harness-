@@ -1,6 +1,6 @@
-// The pace: the five-hour limit, everybody's budget, and who still works when little is left.
+// The pace: the five-hour and the weekly limit, everybody's budget, and who still works when little is left.
 import { spent, budgetFor } from '../../lead/meter.mjs';
-import { fromLimitMessage, line, readAnswer, report, tier1Only } from '../../lead/usage.mjs';
+import { fromLimitMessage, held, line, readAnswer, report, showUntil, tier1Only, whyAlone } from '../../lead/usage.mjs';
 import { behind } from '../../lead/focus.mjs';
 import { value } from '../../core/values.mjs';
 import { short } from '../../core/util.mjs';
@@ -12,11 +12,13 @@ export async function before(e) {
   if (e.main) {
     if (e.tool !== 'Agent') return null;
     if (alone) return { kind: 'usage-stop', deny: `${report()} Nobody new starts until then. Everybody else rests primed and keeps what they know.` };
+    const wait = await quiet('usage', () => held(), null);
+    if (wait && e.args.subagent_type !== 'judge') return { kind: 'usage-stop', deny: `${report()} Give the work to somebody who is awake, or decide week.ahead anew if the human wants it finished now.` };
     if (e.args.subagent_type !== 'judge') { const why = await quiet('focus', () => behind()); if (why) return { kind: 'share-kept', deny: why }; }
     return null;
   }
   if (e.own || ['SendMessage', 'SubagentHandback'].includes(e.tool)) return null;
-  if (alone) return { kind: 'usage-stop', deny: `${alone.l.used}% of the five-hour limit is used, so tier 1 carries on alone until the reset. Finish cleanly in a report: what is done, what is open, where it is, and what comes next. You rest primed with everything you know and are called again after the reset.` };
+  if (alone) return { kind: 'usage-stop', deny: `${whyAlone(alone)} is used, so tier 1 carries on alone until the reset${alone.by === 'week' ? ` on ${showUntil(alone)}` : ''}. Finish cleanly in a report: what is done, what is open, where it is, and what comes next. You rest primed with everything you know and are called again after the reset.` };
   const most = budgetFor(e.role);
   if (!most) return null;
   const s = spent(e.transcript_path, e.agent_id), warn = value('budget.warn');
