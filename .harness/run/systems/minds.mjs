@@ -5,6 +5,7 @@ import { appendLine, isInside, readLines, short, STATE, plural } from '../../cor
 import { value } from '../../core/values.mjs';
 import * as bank from '../../lead/bank.mjs';
 import * as places from '../../lead/places.mjs';
+import * as ledger from '../../prove/ledger.mjs';
 import { budgetFor, count } from '../../lead/meter.mjs';
 import { claimed, met, places as grounds, STARTS, told as overlap } from '../../lead/ground.mjs';
 import { sheet } from '../../lead/handover.mjs';
@@ -50,6 +51,7 @@ export async function before(e) {
     const to = bank.address(e.args.to);
     if (to.deny) return { kind: 'address', deny: to.deny };
     if (places.everyone().get(to.to)?.role === 'judge') return { kind: 'judge-alone', deny: 'Nobody talks to the judge: it reads the messages of the human and nothing else. If a reading is due, start a new one with the brief "Read and score."' };
+    const seat = places.everyone().get(to.to)?.role, seen = seat ? elsewhere(e, seat, e.args.message) : null; if (seen) return { kind: 'seen-elsewhere', deny: seen };
     // New work for somebody who is there already takes ground too, once it says which.
     const land = claimed(e.args.message) ? await quiet('ground', () => ground(e, e.args.message, to.to, `to ${to.to}`), {}) : null; if (land?.deny) return { kind: 'ground', deny: land.deny };
     if (to.mind && !bank.working().has(to.to)) { bank.clearRest(to.to); }
@@ -75,11 +77,23 @@ export async function before(e) {
   const own = role === 'judge' ? { ...a, prompt: JUDGE } : a;
   const bad = role === 'judge' ? [] : await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
   if (bad.length) return { kind: 'brief-returned', deny: `The brief points to things that don't exist, and the mind would build on them. Fix them (if something is to be created, say so in that line) and start again:\n- ${bad.join('\n- ')}` };
+  const seen = role === 'judge' ? null : elsewhere(e, role || 'a seat without a role', a.prompt);
+  if (seen) return { kind: 'seen-elsewhere', deny: seen };
   const land = ['manager', 'worker', 'fork'].includes(role) ? await quiet('ground', () => ground(e, a.prompt, '', a.description), {}) : {};
   if (land.deny) return { kind: 'ground', deny: land.deny };
   const no = await place(e, role, { name: m?.name || '' }); if (no) return no;
   appendLine(EXPECTED, { t: Date.now(), session: e.session_id, role, name: m?.name || '', parent: me, task: own.prompt || '', use: e.tool_use_id, ground: land.mine, near: land.near, about: a.description || '' });
   return own.prompt === a.prompt ? null : { input: own };
+}
+// A result you can see (a picture, a layout, a colour on the screen, a movement) is made by the artist alone. Any other seat is refused
+// such a brief once, with the reason; the second time the same brief goes through. Code words such as a position or a size do not count,
+// and a brief that says it only reads ("Read only", "Nothing else") shows nothing to anybody.
+const SEEN = /\b(?:pictures?|screenshots?|pixels?|fonts?|on[- ]screen|visibly|animat(?:es?|ed|ion)|centred|centered|moves? (?:across|smoothly)|(?:colou?r|layout|placement|spacing|alignment) of the (?:screen|page|panel|button|menu|window|icon|sprite|texture|tooltip|ui)|(?:screen|page|panel|button|menu|window|icon|sprite|texture|tooltip|ui) (?:layout|colou?r|placement|spacing|alignment|look)|looks? (?:right|wrong|better|worse|good|bad)|(?:is|be|stays?|should be|must be) visible)\b/i;
+function elsewhere(e, seat, text) {
+  const word = SEEN.exec(text || '')?.[0];
+  if (!word || seat === 'artist' || /\bread only\b|\bnothing else\b/i.test(text)) return null;
+  if (!once(e.session_id, `seen ${seat} ${(text || '').slice(0, 80)}`)) return null;
+  return `This brief asks for a result you can see ("${word}") and goes to ${seat}, not to the artist, who alone makes what can be seen: send it to the artist, or cut that part out, and start again.`;
 }
 // What a brief may change against what others hold. It speaks once about the same thing: whoever starts again has decided.
 async function ground(e, text, self, about) {
@@ -172,6 +186,19 @@ export async function genuine(e) {
   const text = `An answer in the name of the judge does not count: ${why}. The score stays as it is. If a reading is due, start the judge with the brief "${JUDGE}"`;
   post(text); return { end: true, system: text };
 }
+// A fault named in a report needs an attempt to mend it (a fix, a try, a commit) or a task recorded in the ledger. Otherwise the report
+// comes back once, with the reason.
+const FAULT = /\b(?:bugs?|broken|breaks?|fails?|failing|failed|crash(?:es|ed)?|does not work|doesn'?t work|not working|errors?)\b/i;
+const MEND = /\b(?:fix(?:ed|es)?|mend(?:ed|s)?|tried|attempt(?:s|ed)?|patch(?:ed)?|repair(?:ed)?|rewr(?:ote|itten)|reverted|retried|worked around|workaround|changed|commit(?:ted)?)\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+// A sentence that says a fault is there; "nothing is broken" says there is none.
+const NONE = /\b(?:no|nothing|none|never|without)\b|n't\b|\bnot\b/i;
+const named = (text) => text.split(/(?<=[.!?])\s+|\n+/).some((s) => FAULT.test(s) && (!NONE.test(s.replace(/\b(?:does not work|not working)\b/gi, 'faulty')) || /\b(?:does not work|not working)\b/i.test(s)));
+function unmended(e, text) {
+  if (!named(text) || MEND.test(text)) return null;
+  if ([...ledger.load().problems.keys()].some((id) => text.includes(id))) return null;
+  if (!once(e.agent_id, 'fault unmended')) return null;
+  return 'The report names a fault, but shows no attempt to mend it and no task recorded for it: try the fix or open the task in the ledger, then send the whole report again.';
+}
 export async function report(e) {
   const text = e.last_assistant_message || '', role = e.role;
   if (OURS.includes(role)) await quiet('who', () => late(e));
@@ -186,6 +213,7 @@ export async function report(e) {
       count('report-unfixed'); post(`The report of ${bank.byId(e.agent_id)?.name || `${role} ${e.agent_id}`} still has these mistakes: ${bad.join(' | ')}`);
     }
   }
+  const loose = OURS.includes(role) ? unmended(e, text) : null; if (loose) return { kind: 'fault-unmended', block: loose };
   const status = /\b(DONE|PARTIAL|BLOCKED|UNKNOWN)\b/.exec(text)?.[1];
   await quiet('minds', () => stopped(e, status));
   const m = bank.byId(e.agent_id);
