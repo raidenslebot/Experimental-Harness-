@@ -21,7 +21,7 @@ function setup(t, { marks = true, settings = SETTINGS } = {}) {
   const rank = (brief, order) => {
     const folder = /^Folder: (\S+)/m.exec(brief)[1];
     const lines = Object.fromEntries([...brief.matchAll(/^(\w+): (.+)$/gm)].map((m) => [m[1], m[2].split(', ')]));
-    const who = { new: (s) => sha(`pics/new-${s}.png`), nine: () => hash(BYTES.nine), three: () => hash(BYTES.three) };
+    const who = { new: (s) => sha(`pics/new-${s}.png`), nine: () => hash(BYTES.nine), three: () => hash(BYTES.three), placed: (s) => hash(`${s} picture`) };
     return settings.eyes.states.map((s) => {
       const byHash = Object.fromEntries(lines[s].map((f) => [hash(fs.readFileSync(p.at(path.join(folder, f)))), f]));
       return `${s}: ${order(s).map((w) => byHash[who[w](s)]).join(' > ')}`;
@@ -139,8 +139,8 @@ test('writes into the eyes records, and faked events, are refused', (t) => {
   assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'node .harness/h.mjs hook' } })), /hook/);
 });
 
-test('without any mark everything goes through as before', (t) => {
-  const { p } = setup(t, { marks: false });
+test('without any mark everything goes through as before, when the project declares nothing', (t) => {
+  const { p } = setup(t, { marks: false, settings: {} });
   assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '');
 });
 
@@ -150,4 +150,87 @@ test('a door with "unless" lets a plainly dry run through, the real run stays sh
   const run = (command) => refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command } }));
   assert.equal(run('deploy-page --dry page.html'), '', 'the dry run is not a door');
   assert.match(run('deploy-page page.html'), /h eyes ask/, 'the real run is still shut');
+});
+
+// Made-up or sample pictures are recognisable as such and never count; a picture outside the declared records does not count either.
+test('a sample picture, by its name, is refused at the ask and does not count', (t) => {
+  const { p } = setup(t, { marks: false });
+  p.put('pics/sample-rest.png', 'made up rest');
+  const out = p.ask('eyes ask --new rest=pics/sample-rest.png --new turning=pics/new-turning.png --of page.html');
+  assert.notEqual(out.code, 0); assert.match(String(out), /sample/);
+});
+
+test('a picture whose record says it is a sample is refused at the ask', (t) => {
+  const { p } = setup(t, { marks: false });
+  p.put('pics/new-rest.png.record.json', JSON.stringify({ sample: true }));
+  const out = p.ask('eyes ask --new rest=pics/new-rest.png --new turning=pics/new-turning.png --of page.html');
+  assert.notEqual(out.code, 0); assert.match(String(out), /sample/);
+});
+
+test('a sample picture is not taken as a mark either', (t) => {
+  const { p } = setup(t, { marks: false });
+  p.put('pics/sample-mark.png', 'made up mark');
+  const out = p.ask('eyes mark pics/sample-mark.png 9');
+  assert.match(String(out), /sample/);
+  assert.doesNotMatch(String(p.ask('eyes marks')), /sample-mark/);
+});
+
+test('with records declared, a picture from outside them is refused; from inside them the ask goes through', (t) => {
+  const settings = { eyes: { states: ['rest', 'turning'], records: ['records'], doors: [{ match: 'deploy-page', of: ['page.html'] }] } };
+  const { p } = setup(t, { marks: false, settings });
+  const outside = p.ask('eyes ask --new rest=pics/new-rest.png --new turning=pics/new-turning.png --of page.html');
+  assert.notEqual(outside.code, 0); assert.match(String(outside), /real record/);
+  p.put('records/new-rest.png', 'rest picture'); p.put('records/new-turning.png', 'turning picture');
+  const inside = p.ask('eyes ask --new rest=records/new-rest.png --new turning=records/new-turning.png --of page.html');
+  assert.equal(inside.code, 0, String(inside));
+});
+
+// The last placed version is the one a passing verdict placed; a new version ranked below it is refused, one ranked above or level with it goes through.
+test('a new version ranked below the last placed version is refused at the door', (t) => {
+  const { p, judged, rank, ask } = setup(t); const first = String(ask());
+  judged(first, rank(first, order('new', 'nine', 'three')));
+  assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '', 'the first version is placed');
+  p.put('pics/new-rest.png', 'rest v2'); p.put('pics/new-turning.png', 'turning v2');
+  const second = String(ask());
+  judged(second, rank(second, order('placed', 'new', 'nine', 'three')), 'j2');
+  const verdicts = fs.readFileSync(p.at('.harness/ledger/eyes/verdicts.jsonl'), 'utf8').trim().split('\n').map((x) => JSON.parse(x));
+  assert.equal(verdicts.length, 2, 'the judge ranked the new version, the verdict is not void');
+  assert.equal(verdicts.at(-1).pass, false, 'ranked below the placed version, the verdict does not pass');
+  assert.match(refusal(sendFile(p, 'pics/new-rest.png')), /h eyes ask/, 'ranked below the placed version, it is shut');
+});
+
+test('a new version ranked above the last placed version goes through', (t) => {
+  const { p, judged, rank, ask } = setup(t); const first = String(ask());
+  judged(first, rank(first, order('new', 'nine', 'three')));
+  p.put('pics/new-rest.png', 'rest v2'); p.put('pics/new-turning.png', 'turning v2');
+  const second = String(ask());
+  judged(second, rank(second, order('new', 'placed', 'nine', 'three')), 'j2');
+  assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '', 'ranked above the placed version and the marks, it is let through');
+});
+
+// Declared states or records switch the gate on before any mark exists; a project that declares nothing stays silent.
+test('states declared but no marks yet: a picture nobody ranked is refused at the door', (t) => {
+  const { p } = setup(t, { marks: false });
+  assert.match(refusal(sendFile(p, 'pics/new-rest.png')), /h eyes ask/);
+});
+
+test('records declared but no records folder yet: a picture is refused at the door', (t) => {
+  const { p } = setup(t, { marks: false, settings: { eyes: { states: ['rest', 'turning'], records: ['records'] } } });
+  assert.match(refusal(sendFile(p, 'pics/new-rest.png')), /h eyes ask/);
+});
+
+test('a project that declares no states and no records is silent: nothing is refused at the door', (t) => {
+  const { p } = setup(t, { marks: false, settings: {} });
+  assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '');
+});
+
+// A sample that was refused once is known by its bytes: renamed into a records folder, it is still a sample.
+test('a renamed sample picture moved into the declared records does not count', (t) => {
+  const { p } = setup(t, { marks: false, settings: { eyes: { states: ['rest', 'turning'], records: ['records'] } } });
+  p.put('pics/sample-rest.png', 'made up rest');
+  const first = p.ask('eyes ask --new rest=pics/sample-rest.png --new turning=pics/new-turning.png --of page.html');
+  assert.notEqual(first.code, 0); assert.match(String(first), /sample/);
+  p.put('records/rest.png', 'made up rest'); p.put('records/new-turning.png', 'turning picture');
+  const renamed = p.ask('eyes ask --new rest=records/rest.png --new turning=records/new-turning.png --of page.html');
+  assert.notEqual(renamed.code, 0, String(renamed)); assert.match(String(renamed), /sample/);
 });
