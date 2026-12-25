@@ -11,7 +11,7 @@ import { dictionary, inTune, related } from './knowing.mjs';
 import { unquoted } from './said.mjs';
 import { measured, message as find, messages, pending, show } from './record.mjs';
 import { ASKS, charter, drift, guidance, lastReview, lock, openAsks, readingDue, REVIEWS, reviews, score, settle, unread } from './score.mjs';
-import { compare, MEANING, statements } from './signals.mjs';
+import { compare, MEANING, statements, WARNINGS } from './signals.mjs';
 
 export const FORMAT = `cover: 1-2 ask, 3 rule, 4-9 pasted      (every statement number, as ask, rule, praise, complaint, repeat, question, context, done or pasted)
 core: what they want, in one sentence
@@ -67,7 +67,8 @@ export function sheet({ message, measured: m }, { full = true } = {}) {
   const history = messages().filter((x) => x.id !== message.id && x.at <= message.at).map((x) => x.signals);
   const ranked = compare(m.signals, history).filter((x) => x.value || (x.rank !== null && x.rank < 0.5));
   const odd = (x) => (x.rank === null ? 0 : Math.abs(x.rank - 0.5));
-  const other = ranked.filter((x) => odd(x) > 0).sort((a, b) => odd(b) - odd(a)), twice = [...doubts(message, m)];
+  const warn = ranked.filter((x) => WARNINGS.includes(x.id) && x.value && x.quotes.length);
+  const other = ranked.filter((x) => !warn.includes(x) && odd(x) > 0).sort((a, b) => odd(b) - odd(a)), twice = [...doubts(message, m)];
   const say = (x) => `${x.id}${x.quotes.length ? ` ("${x.quotes.join('", "')}")` : ''}${x.rank === null ? '' : `, ${x.rank >= 0.5 ? 'higher' : 'lower'} than ${Math.round((x.rank >= 0.5 ? x.rank : 1 - x.rank) * 100)}% of their messages`}: ${MEANING[x.id] || ''}`;
   const budget = value('human.sheet') ?? Infinity;
   const out = [`${message.id} is recorded word for word and waits for its review, which comes before all other work: h review ${message.id}, with the review as the text`];
@@ -85,6 +86,7 @@ export function sheet({ message, measured: m }, { full = true } = {}) {
   if (rel.length) rows.push('Sounds like something said before:', ...rel);
   if (oa.length) rows.push('Still open:', ...oa.map((a) => `${a.id} ${a.text}`));
   if (inTune()) rows.push(inTune());
+  if (warn.length) rows.push(`These need a "signal", "complaint" or "repeat" line: ${warn.map(say).join('; ')}`);
   if (other.length) rows.push('Unusual for them:', ...other.map(say));
   let used = 0;
   for (const r of rows) { used += cost(r); if (used > budget) { out.push(`(more: h human facts ${message.id})`); break; } out.push(r); }
@@ -143,6 +145,9 @@ export function parseReview(message, text) {
   if (bad.length && !r.cause) problems.push('cause: say what in the harness let this happen. Not "I made a mistake", but which rule, check, value or step was missing or wrong.');
   // Neutral is a finding like any other. It needs a reason, and one for each place where a complaint can hide.
   const kinds = (n) => r.cover?.get(n) || new Set(), answered = r.answers.map((a) => a.names).join(' ');
+  // A warning signal must be answered by its name. A stop is answered by the neutral line below, which asks why they stopped it.
+  const inBad = (q) => bad.some((b) => norm(b.quote).includes(norm(q)) || norm(q).includes(norm(b.quote)));
+  for (const s of m.signals) if (WARNINGS.includes(s.id) && s.id !== 'stopped the work' && s.value && s.quotes.length && !answered.includes(s.id) && !s.quotes.some(inBad)) problems.push(`signal: "${s.id}" ("${s.quotes.join('", "')}") is unanswered. It can hide a complaint.`);
   const open = [...doubts(message, m)].filter(([n, xs]) => !calmly.all && !calmly.n.has(n) && !kinds(n).has('complaint') && !kinds(n).has('repeat') && !bad.some((b) => stands(b.quote, st[n - 1])) && !xs.every((x) => answered.includes(x.id)));
   if (open.length) problems.push(`neutral: a complaint can hide in ${pointed(open, m, value('human.sheet') ?? Infinity)}. Make each a complaint or a repeat, or write "neutral: ${run(open.map(([n]) => n))} | why they hold nothing against what they got".`);
   if (!calmly.text && !bad.length && !good.length && !(open.length || (r.answers.length && answered))) problems.push('neutral: the review has no complaint, no repeat and no praise. Say why nothing in this message holds anything against what they got: "neutral: all | why".');
@@ -189,7 +194,7 @@ export function review(messageId, text) {
   });
   // A standing rule becomes a trusted lesson, so every mind whose task it touches gets it.
   const oneLine = (t) => t.replace(/([.!?])\s+(?=\S)/g, '; ');
-  for (const x of r.items.filter((i) => i.t === 'rule' && i.name)) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
+  for (const x of r.items.filter((i) => i.t === 'rule')) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
   for (const x of r.learned) try { const l = addLesson(oneLine(x.text), { id: `${x.scope === 'everywhere' ? 'user-' : ''}${words(x.text).slice(0, 4).join('-')}`, when: x.when, proof: `the review of ${message.id}`, scope: { here: 'project', everywhere: 'user', harness: 'agnostic' }[x.scope] }); notes.push(`Learned (${x.scope}): ${l.id}`); } catch (e) { notes.push(`Learned: ${e.message}`); }
   for (const x of r.settled) try { settle(x.id, 'done', x.proof); } catch (e) { notes.push(e.message); }
   // New work ends the end: whoever was sent to rest because all was done may go on.

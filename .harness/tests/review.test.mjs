@@ -104,13 +104,19 @@ test('the judge names the complaint that a review does not have', (t) => {
   judge(p, `${first} 1 3 calm\n${a.id} 1 1 "She climbed in through the window"`); assert.match(context(p.hook('PostToolUse', { tool_name: 'Read', tool_input: { file_path: p.at('x') }, tool_response: 'x' })), new RegExp(`The judge hears a complaint that your review does not have: ${a.id}`));
 });
 const done = (p) => JSON.parse(p.read('.harness/state/done.json')), end = (p, said, over = {}, answer = 'All is in.') => { const a = says(p, said, answer), r = p.ask(`review ${a.id}`, form({ score: '1 | calm', ...over })); return Object.assign(r, { id: a.id }); };
+test('a warning signal is shown first, and must be answered by name', (t) => {
+  const p = project(t); says(p, 'build me a door'); const a = says(p, 'make it red, I said it again', 'I am building.');
+  assert.match(a.told, /These need a "signal", "complaint" or "repeat" line: having to say it again/);
+  assert.match(`${p.ask(`review ${a.id}`, form({ neutral: 'all | a calm wish' }))}`, /signal: "having to say it again" \("I said", "again"\) is unanswered/);
+  assert.equal(p.ask(`review ${a.id}`, form({ neutral: 'all | a calm wish', signal: 'having to say it again | I repeated it on purpose' })).code, 0);
+});
 test('only a plain statement counts as "everybody is done"', (t) => {
-  const p = project(t), noted = (said, words, about = said) => { const r = end(p, said, { done: `"${words}"` }); assert.equal(r.code, 0, `${r}`); assert.match(`${r}`, /does not count as "everybody is done"/, about); assert.equal(done(p).said, 0, about); };
-  assert.match(`${end(p, 'is everything finished for today, or not?', { done: '"everything is finished for today"' })}`, /is not in the message/); assert.equal(p.ask(`review ${rows(p, '.harness/ledger/human/messages.jsonl')[0].id}`, form()).code, 0);
+  const p = project(t), noted = (said, words, about = said) => { const r = end(p, said, { done: `"${words}"`, signal: 'statements that end as questions | a question whether all is done' }); assert.equal(r.code, 0, `${r}`); assert.match(`${r}`, /does not count as "everybody is done"/, about); assert.equal(done(p).said, 0, about); };
+  assert.match(`${end(p, 'is everything finished for today, or not?', { done: '"everything is finished for today"' })}`, /is not in the message/); assert.equal(p.ask(`review ${rows(p, '.harness/ledger/human/messages.jsonl')[0].id}`, form({}, ['signal: statements that end as questions | a question that asks for confirmation'])).code, 0);
   for (const said of ['the bell is done, next the lamp', 'is everything done?', 'when everything is done, call me', 'everything is finished except the roof', 'I am so done with this door', 'you said everything is done', 'go on']) noted(said, said);
   noted('tell me: everything is finished for today?', 'everything is finished for today', 'half a question is no answer');
   assert.equal(done(p).said, 0);
-  for (const [i, said] of ["That's everything for tonight, you can all stop.", 'no more work on anything until monday', 'yes'].entries()) { const r = end(p, said, { done: `"${said}"` }, i === 2 ? 'The roof is in. Is everything finished for now, so that everybody stops?' : undefined); assert.equal(r.code, 0, `${r}`); assert.match(`${r}`, i === 2 ? /h rest all may end the work/ : new RegExp(`time ${i + 1} of 3`)); }
+  for (const [i, said] of ["That's everything for tonight, you can all stop.", 'no more work on anything until monday', 'yes'].entries()) { const r = end(p, said, { done: `"${said}"`, signal: 'negative words, flat reply | "no", "stop" and "yes" say that the work stops or is agreed, not that it is wrong' }, i === 2 ? 'The roof is in. Is everything finished for now, so that everybody stops?' : undefined); assert.equal(r.code, 0, `${r}`); assert.match(`${r}`, i === 2 ? /h rest all may end the work/ : new RegExp(`time ${i + 1} of 3`)); }
   assert.equal(done(p).ok, true);
 });
 test('a new message locks it again at once, and new work until it is done', (t) => {
@@ -126,5 +132,5 @@ test('a new message locks it again at once, and new work until it is done', (t) 
 test('nobody is set to work before the newest message is reviewed, and holding somebody still works', (t) => {
   const p = project(t, { 'a.txt': 'x\n' }); p.birth('w', 'worker', 'paint'); const a = says(p, 'stop painting, build a lamp', 'We paint.'), call = (tool_name, tool_input) => refusal(p.hook('PreToolUse', { tool_name, tool_input }));
   assert.match(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), /is not reviewed yet/); assert.match(call('Agent', { subagent_type: 'worker', description: 'lamp', prompt: 'Build.' }), /is not reviewed yet/); assert.equal(call('Read', { file_path: p.at('a.txt') }), '');
-  assert.match(`${p.ask('rest w "the human wants a lamp"')}`, /rests primed/, 'an order to stop needs no review'); assert.equal(p.ask(`review ${a.id}`, form({ cover: 'all ask' }, ['ask: a lamp | "build a lamp"'])).code, 0); assert.equal(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), '');
+  assert.match(`${p.ask('rest w "the human wants a lamp"')}`, /rests primed/, 'an order to stop needs no review'); assert.equal(p.ask(`review ${a.id}`, form({ cover: 'all ask' }, ['ask: a lamp | "build a lamp"', 'signal: having to say it again | "stop" ends the painting, it is no repeat'])).code, 0); assert.equal(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), '');
 });

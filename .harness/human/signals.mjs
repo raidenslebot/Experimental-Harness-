@@ -181,6 +181,8 @@ export function compare(signals, history) {
 }
 
 // What each signal can mean, for the review sheet. 
+export const WARNINGS = ['presuppositions', 'having to say it again', 'stopped the work', 'negative words', 'praise or blame by negation', 'statements that end as questions', 'laughter next to criticism', 'flat reply', 'praise and criticism in one sentence', 'swearing', 'self-corrections'];
+
 export const MEANING = {
   'sentence length': 'short: certain, urgent or annoyed; long: nuance or thinking aloud',
   'subordinate clauses': 'many: hedged or layered thought',
