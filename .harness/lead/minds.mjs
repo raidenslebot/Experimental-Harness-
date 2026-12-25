@@ -5,10 +5,11 @@ import path from 'node:path';
 import { budgetFor, spent } from './meter.mjs';
 import { agentFile, agentMeta, parseLines, tail, textOf } from '../core/transcript.mjs';
 import { appendLine, plural, Problem, readJson, readLines, rel, sleep, STATE } from '../core/util.mjs';
-import { estimate, line, plan, showTime } from './usage.mjs';
+import { estimate, line, plan } from './usage.mjs';
 import { need, value } from '../core/values.mjs';
 import { byId } from './bank.mjs';
 import { ALIVE, everyone } from './places.mjs';
+import { freeGB, fresh, thresholds, watchStep } from './watchman.mjs';
 
 const LOG = ALIVE;
 // The hooks note when an agent starts, when it stops, and what went wrong on the way.
@@ -74,16 +75,20 @@ export function watch(print) {
   const tell = (key, text) => { if (!told.has(key)) { told.add(key); print(text); } };
   for (const a of look()) for (const t of a.trouble) told.add(`${a.id} ${t.t}`);
   let state = '';
+  const st = fresh();
   for (;;) {
-    for (const a of look()) {
+    const rows = look();
+    for (const a of rows) {
       const who = `${a.role} ${a.name || a.id}${a.task ? ` "${a.task}"` : ''}`;
       for (const t of a.trouble) tell(`${a.id} ${t.t}`, `${who}: ${t.text}`);
       if (a.quiet) tell(`${a.id} quiet ${a.step.at}`, `${who}: ${a.quiet}, last: ${a.step.text}`);
     }
     estimate();
-    const p = plan(), next = !p.known ? '' : p.fresh ? 'fresh' : p.alone ? 'alone' : p.needed === null || p.p === null ? '' : p.p > p.needed ? 'fast' : p.minutes > 0 && p.ends < p.target ? 'room' : '';
+    const p = plan();
+    for (const t of watchStep(st, { now: Date.now(), rows, free: freeGB(), reset: !!(p.known && p.fresh) }, thresholds())) print(t);
+    const next = !p.known ? '' : p.alone ? 'alone' : p.needed === null || p.p === null ? '' : p.p > p.needed ? 'fast' : p.minutes > 0 && p.ends < p.target ? 'room' : '';
     // Said once per change, and not while the pace only wavers around the plan.
-    if (next && next !== state && (next === 'fresh' || next === 'alone' || Math.abs(p.ends - p.target) >= need('watch.drift'))) { state = next; print(next === 'fresh' ? `The 5-hour limit was reset at ${showTime(p.l.resets)}. Everybody who rests primed may go on.` : line()); }
+    if (next && next !== state && (next === 'alone' || Math.abs(p.ends - p.target) >= need('watch.drift'))) { state = next; print(line()); }
     sleep(every * 1000);
   }
 }

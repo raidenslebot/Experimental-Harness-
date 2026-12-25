@@ -409,7 +409,22 @@
   "what": "Points by which the 5-hour limit must be heading above or below the goal before the watcher says so.",
   "judge": "Every line wakes tier 1 and costs a step. Small deviations correct themselves."
  },
- "watch.round": {
+ "watch.stand": {
+    "what": "Minutes without a step after which the watcher says that a mind at work stands still, and wakes the lead.",
+    "judge": "Longer than the longest single step a worker takes here.",
+    "baseline": 45
+  },
+  "watch.nobody": {
+    "what": "Minutes in which nobody is at work after which the watcher wakes the lead.",
+    "judge": "Shorter wakes the lead between two tasks, longer lets the time go unused.",
+    "baseline": 6
+  },
+  "watch.free": {
+    "what": "Gigabytes of free disk below which the watcher says that the disk runs low.",
+    "judge": "Set so that a run of tests and its records still fit after the warning.",
+    "baseline": 12
+  },
+  "watch.round": {
   "what": "Minutes between two rounds in which the watcher shows tier 1 what everybody is doing, managers first.",
   "judge": "Tier 1 should catch a wrong turn while correcting it is cheap. 0 means it goes round on its own."
  },

@@ -109,6 +109,34 @@ export function happened(since = 0) {
   return by;
 }
 
+// How long minds stood still. A start keeps its starter until the slowest of the workers it started has ended, and each worker
+// that ended sooner lies unread until then. Taken from the calls and their answers in every transcript; null while no start
+// has been answered, because then nothing is known and it must not show as zero.
+export function held({ since = 0, session } = {}) {
+  const asked = new Map(), groups = new Map();
+  for (const dir of transcriptDirs()) for (const file of transcripts(dir)) {
+    if (session && !file.includes(session)) continue;
+    for (const e of events(file, { from: placeOf(file, since) })) {
+      const t = Date.parse(e.timestamp), cs = Array.isArray(e.message?.content) ? e.message.content : [];
+      for (const b of cs) {
+        if (b.type === 'tool_use' && b.name === 'Agent' && t) asked.set(b.id, { t, start: e.message.id || b.id });
+        const call = b.type === 'tool_result' && t ? asked.get(b.tool_use_id) : null;
+        if (!call || call.t < since) continue;
+        const key = `${file}\n${call.start}`;
+        groups.set(key, [...(groups.get(key) || []), Math.max(0, t - call.t)]);
+        asked.delete(b.tool_use_id);
+      }
+    }
+  }
+  let held = 0, unread = 0, answered = 0;
+  for (const waits of groups.values()) {
+    const longest = Math.max(...waits);
+    held += longest; unread += waits.reduce((sum, w) => sum + longest - w, 0); answered += waits.length;
+  }
+  return answered ? { held, unread, answered } : null;
+}
+const hours = (ms) => (ms / 36e5).toFixed(1);
+
 export function stats({ days, session } = {}) {
   const since = days ? Date.now() - days * 864e5 : 0;
   const m = measure({ since, session }), h = happened(since), n = (x) => h[x]?.n || 0, saved = (x) => short(h[x]?.saved || 0);
@@ -120,6 +148,8 @@ export function stats({ days, session } = {}) {
   if (m.shared.length) out.push(`${m.rereadShare}% of the text taken in from files had been taken in by somebody else before; worst: ${m.shared.slice(0, 5).map(([f, c]) => `${path.basename(f)} (${c} minds)`).join(', ')}`);
   out.push(`Harness: ${n('outline')} whole-file reads answered with an outline (${saved('outline')} tokens kept), ${n('trim')} outputs shortened (${saved('trim')}), ${n('path-hint')} wrong paths caught before they failed, ${n('report-returned')} of ${n('report-checked')} reports sent back, ${n('report-unfixed')} still wrong after that, lessons handed out ${n('lessons')} times, ${n('denied')} calls stopped, ${n('budget')} budgets reached`);
   out.push(...condensingLines({ since, session }));
+  const k = held({ since, session });
+  out.push(k ? `Managers held by their starts: ${hours(k.held)} h from ${plural(k.answered, 'answered start')}; finished work lay unread for ${hours(k.unread)} h` : 'Managers held by their starts: unknown, no start has been answered yet');
   if (m.unpriced.length) out.push(`No price recorded for ${m.unpriced.join(', ')}. Look it up, then: h price`);
   return out.join('\n');
 }
