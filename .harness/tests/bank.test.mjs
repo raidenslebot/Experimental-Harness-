@@ -90,3 +90,10 @@ test('the list of who does what names those who lead first, then the people of e
   p.birth('m1', 'manager', 'One'); p.birth('w1', 'worker', 'for two', {}); p.birth('m2', 'manager', 'Two'); p.birth('w2', 'worker', 'b', by('m2')); p.birth('w3', 'worker', 'a', by('m1')); p.birth('w4', 'worker', 'c', by('m1'));
   assert.deepEqual([...`${p.ask('minds')}`.matchAll(/^(?:manager|worker) (\w+)/gm)].map((m) => m[1]), ['m1', 'm2', 'w3', 'w4', 'w2', 'w1']);
 });
+test('two names with one old number: the number and the name both reach the one who holds it now', (t) => {
+  const p = project(t); lived(p, 'Athena', 'n1'); ok(p, 'bank Athena'); call(p, 'Hermes');
+  // Hermes was born with the number Athena had before: the record books the number under both names, Hermes last.
+  p.put(log, `${p.read(log).trimEnd()}\n${JSON.stringify({ at: '2026-01-01T00:00:00Z', t: Date.now(), name: 'Hermes', what: 'born', id: 'n1', session: 's1', transcript: 'x' })}\n`);
+  assert.equal(refusal(send(p, 'n1')), '', 'the number reaches the present holder, not the banked one before');
+  assert.equal(refusal(send(p, 'Hermes')), '', 'the name reaches the present holder');
+});

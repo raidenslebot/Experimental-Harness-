@@ -27,7 +27,7 @@ export function named() {
   for (const e of readLines(LOG)) {
     const was = all.get(slug(e.name)), m = was && e.what !== 'summon' ? was : { name: e.name, uses: 0, reports: [], since: e.at, ids: [], before: was ? [...was.before, ...was.ids] : [] };
     if (e.what === 'summon') Object.assign(m, { tier: e.tier, field: e.field, state: 'summoned' });
-    else if (e.what === 'born' || e.what === 'arm') Object.assign(m, { id: e.id, session: e.session, transcript: e.transcript, state: 'awake', uses: m.uses + (e.what === 'born' ? 1 : 0), ids: [...m.ids.filter((x) => x !== e.id), e.id], light: false });
+    else if (e.what === 'born' || e.what === 'arm') Object.assign(m, { id: e.id, session: e.session, transcript: e.transcript, state: 'awake', held: e.t || 0, uses: m.uses + (e.what === 'born' ? 1 : 0), ids: [...m.ids.filter((x) => x !== e.id), e.id], light: false });
     else if (e.what === 'light') m.light = true;
     else if (e.what === 'wake') m.uses += 1;
     else if (e.what === 'report') { m.reports = [...m.reports, { at: e.at, status: e.status, text: e.text }]; m.last = e.t; m.size = e.size; }
@@ -171,7 +171,7 @@ const weightOf = (s) => (s ? s.input + s.read + s.write + s.output : 0);
 // A mind that worked without a name gets one, and keeps everything it learned.
 export function adopt(id, name, options, text, who) {
   if (!id || !name) throw new Problem('Write: h adopt <id> "<Name>" --tier <tier> --field "<what they know>", with the character as the text.');
-  const a = everyone().get(id), other = [...named().values()].find((m) => m.ids.includes(id) && m.state !== 'deleted'), there = named().get(slug(name));
+  const a = everyone().get(id), other = holder(named(), id) || [...named().values()].findLast((m) => m.ids.includes(id) && m.state !== 'deleted'), there = named().get(slug(name));
   if (other && other.name !== there?.name) throw new Problem(`${id} is ${other.name} already.`);
   if (a && TIERS[options.tier] && (a.role === 'fork' ? 'worker' : a.role) !== options.tier && TIERS[a.role === 'fork' ? 'worker' : a.role]) throw new Problem(`${id} works as a ${a.role}, so --tier is ${a.role === 'fork' ? 'worker' : a.role}.`);
   // If this was cut off between the character and the birth, it goes on from there.
@@ -327,10 +327,12 @@ export function stoppedByHand(who) {
 }
 // A name in place of an id, wherever somebody is addressed, and never a way around the bank: every number that somebody was
 // ever reached by leads to who they are now. rests: a nameless one who has reported, and whom a message would wake.
+// Whoever holds a number now: awake before banked, then whoever got it last. Two names can carry one old number in the record.
+export const holder = (all, id) => [...all.values()].filter((x) => x.id === id).sort((x, y) => (y.state === 'awake') - (x.state === 'awake') || (y.held || 0) - (x.held || 0))[0];
 export function address(to) {
   const key = String(to ?? '').trim().toLowerCase(), all = named(), people = everyone();
   const id = people.has(key) ? key : [...people].findLast(([, a]) => a.called && a.called.toLowerCase() === key)?.[0] || key;
-  const m = all.get(slug(key)) || [...all.values()].find((x) => x.ids.includes(id)), gone = !m && id && [...all.values()].find((x) => x.before.includes(id)), one = people.get(id);
+  const m = all.get(slug(key)) || holder(all, id) || [...all.values()].findLast((x) => x.ids.includes(id)), gone = !m && id && [...all.values()].find((x) => x.before.includes(id)), one = people.get(id);
   if (gone) return { to, deny: `Whoever was reached as ${to} is off the list.` };
   if (!m) return one ? { to: id, ...(one.on ? {} : { rests: one }) } : { to };
   if (m.state === 'merged') return { to, deny: `${m.name} went into ${now_(m, all).name}. Write to ${now_(m, all).name}.` };
