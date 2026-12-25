@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { config } from '../core/config.mjs';
 import { value } from '../core/values.mjs';
 import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, read, rel, ROOT, STATE, words } from '../core/util.mjs';
+import { logError } from '../run/memo.mjs';
 import { BRACE_LANGS, extractBraces } from './extract/brace.mjs';
 import { extractLines, LINE_LANGS } from './extract/lines.mjs';
 import { extractXml } from './extract/xml.mjs';
@@ -156,8 +157,11 @@ function writer(db, plugs) {
     let found = { symbols: [], links: [] };
     let tag = '';
     if (text !== null) {
-      for (const a of plugs) { const r = a.extract?.(p, ext, text, defaultExtract); if (r) { found = r; tag = r.tag || ''; break; } found.none = true; }
-      if (found.none || !plugs.length) found = defaultExtract(text, ext);
+      // One file that can't be taken apart stays findable by its words. It never costs the project its whole index.
+      try {
+        for (const a of plugs) { const r = a.extract?.(p, ext, text, defaultExtract); if (r) { found = r; tag = r.tag || ''; break; } found.none = true; }
+        if (found.none || !plugs.length) found = defaultExtract(text, ext);
+      } catch (e) { found = { symbols: [], links: [] }; tag = ''; logError(e, `index ${p}`); }
     }
     let lines = 0;
     if (text !== null) { lines = 1; for (let k = text.indexOf('\n'); k >= 0; k = text.indexOf('\n', k + 1)) lines += 1; }
