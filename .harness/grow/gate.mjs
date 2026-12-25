@@ -6,12 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { lost, rehearse } from './rehearse.mjs';
+import { clean, lost, rehearse } from './rehearse.mjs';
 import { privateIn } from '../prove/lessons.mjs';
 import { cost, globRe, HOME, readJson, sha } from '../core/util.mjs';
 
-// Without the variables of a test run around this one, or a test runner started here would silently run nothing.
-const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$)/.test(k)));
+export { clean };
 export const node = (cwd, args, extra = {}) => spawnSync(process.execPath, args, { cwd, encoding: 'utf8', windowsHide: true, maxBuffer: Infinity, ...extra, env: { ...clean(), ...extra.env } });
 const files = (dir, prefix = '') => { let out = []; let list; try { list = fs.readdirSync(path.join(dir, prefix), { withFileTypes: true }); } catch { return out; } for (const e of list) { const r = prefix ? `${prefix}/${e.name}` : e.name; if (e.isDirectory()) { if (!['state', 'node_modules', 'library', 'ledger', 'lessons'].includes(e.name)) out = out.concat(files(dir, r)); } else out.push(r); } return out; };
 const same = (a, b) => { try { return sha(fs.readFileSync(a)) === sha(fs.readFileSync(b)); } catch { return false; } };
@@ -72,7 +71,7 @@ const names = (dir) => { const out = new Map(); for (const f of files(dir).filte
 // The accepted version's own gate judges what wants to replace it, so nobody is examined by rules they brought along.
 export function gateOf(base, options) {
   const own = path.join(base, 'grow', 'gate.mjs');
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const { gate } = await import(process.argv[1]); let t = ''; for await (const d of process.stdin) t += d; process.stdout.write(JSON.stringify(gate(JSON.parse(t))));`, pathToFileURL(own).href], { cwd: path.dirname(base), input: JSON.stringify({ ...options, base }), encoding: 'utf8', windowsHide: true, maxBuffer: Infinity, env: { ...process.env, HARNESS_HOME: HOME } });
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', `const { gate } = await import(process.argv[1]); let t = ''; for await (const d of process.stdin) t += d; process.stdout.write(JSON.stringify(gate(JSON.parse(t))));`, pathToFileURL(own).href], { cwd: path.dirname(base), input: JSON.stringify({ ...options, base }), encoding: 'utf8', windowsHide: true, maxBuffer: Infinity, env: { ...clean(), HARNESS_HOME: HOME } });
   try { return JSON.parse(r.stdout); } catch { return { ok: false, problems: [`The accepted version's gate gave no answer: ${(r.stderr || r.error?.message || '').split('\n').find((l) => /error/i.test(l)) || 'it ended'}`], notes: [], numbers: {} }; }
 }
 

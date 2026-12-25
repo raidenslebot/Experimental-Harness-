@@ -48,13 +48,13 @@ export function setPrice(model, o = {}) {
   appendLine(PRICES, e);
   return `Recorded the price of ${model}.`;
 }
-// Dollars one request cost, or null when the price of its model is not recorded.
-export function costOf(model, u, list = prices()) {
+// What one request is charged by, and the dollars it cost; null when the price of its model is not recorded.
+export function priceOf(model, u, list = prices()) {
   const p = list.findLast((x) => model === x.model || model?.startsWith(`${x.model}-`) || model?.startsWith(`${x.model}[`));
   if (!p) return null;
-  const q = p.over && u.input + u.read + u.write > (p.over.above ?? p.over.tokens) ? p.over : p;
-  return (u.input * q.in + u.read * q.read + u.write * q.write + u.output * q.out) / 1e6;
+  return p.over && u.input + u.read + u.write > (p.over.above ?? p.over.tokens) ? p.over : p;
 }
+export function costOf(model, u, list = prices()) { const q = priceOf(model, u, list); return q && (u.input * q.in + u.read * q.read + u.write * q.write + u.output * q.out) / 1e6; }
 
 // Names as they are spoken here: the seat and its number, without the maker's prefix.
 export const named = (model) => String(model || '?').replace(/^claude-/, '').replace(/-\d{8}$/, '');

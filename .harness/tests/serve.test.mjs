@@ -93,7 +93,7 @@ test('a new published version takes over between two calls and loses no answer',
   change(p, '.harness/run/commands.mjs', 'Every answer keeps', 'Any answer keeps'); let going = true;
   const asking = (async () => { while (going) seen.push(...await Promise.all([said(), said(), said()])); })();
   await new Promise((r) => { setTimeout(r, 50); }); const two = await new Promise((r) => { setTimeout(() => r(publish('two')), 0); }); await said(); going = false; await asking;
-  assert.notEqual(two, one); assert.match(await said(), /^Any answer keeps/); assert.ok(seen.length >= 3 && seen.every((x) => /^(?:Every|Any) answer keeps/.test(x)));
+  assert.notEqual(two, one); assert.match(await said(), /^Any answer keeps/); assert.ok(seen.length > 3 && seen.every((x) => /^(?:Every|Any) answer keeps/.test(x)));
   // The published one is broken: the newest that still starts answers.
   fs.writeFileSync(p.at('.harness/state/live', two, 'run', 'brain.mjs'), 'this is not code {'); const again = line(t, p);
   assert.match(String(await again.ask('help')), /answer keeps/); assert.equal(p.errors().trim().split('\n').length, 1);

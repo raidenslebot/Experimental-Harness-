@@ -12,7 +12,7 @@ const SOURCE = path.resolve(import.meta.dirname, '..');
 for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_CALLER']) delete process.env[k];
 // Only for the tests. In real use tier 1 decides these.
 const DECIDED = {
-  'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000,
+  'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'ask.size': 60000, 'ask.atonce': 4, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000, 'index.past': 1000,
   'match.path': 0.6, 'match.sure': 0.95, 'match.lesson': 0.4, 'match.same': 0.5, 'lessons.size': 300, 'lessons.trust': 2, 'pack.size': 200,
   'attempt.gain': 5, 'attempt.stepBack': 3, 'errors.repeat': 3, 'steps.single': 20, 'report.returns': 1, 'hands.steps': 100,
   'budget.manager': 0, 'budget.worker': 1000, 'budget.artist': 0, 'budget.dreamer': 0, 'budget.warn': 0.8,
@@ -27,7 +27,7 @@ const DECIDED = {
 };
 // A value that was defined later still gets one, so that no part of the harness is switched off without anyone noticing.
 const defined = JSON.parse(fs.readFileSync(path.join(SOURCE, 'core', 'values.def.json'), 'utf8'));
-export const VALUES = Object.fromEntries(Object.entries(defined).map(([k, d]) => [k, DECIDED[k] ?? d.baseline ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1)]));
+export const VALUES = Object.fromEntries(Object.entries(defined).map(([k, d]) => [k, DECIDED[k] ?? d.baseline ?? d.begin?.value ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1)]));
 
 // The harness of one project in a thread of its own, as it runs in real life, but answering at once, so that a test reads
 // from top to bottom.

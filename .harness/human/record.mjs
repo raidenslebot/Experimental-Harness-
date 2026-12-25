@@ -15,10 +15,12 @@ export const measured = (m) => measure(m.text, m.context);
 
 // Stops, refusals, the last answer and when it was given: the ground on which the next message is read.
 export function around(change) { const c = readJson(AROUND, {}); writeJson(AROUND, { ...c, ...change(c) }); }
+// Messages from before the harness, and answers to questions of tier 1, wait for their review without holding up the work.
+const LATER = new Set(['import', 'answer']);
 // Who waits for a review follows from the record alone: every message without one. No list can lose it or fall behind.
 export const pending = () => kept('waiting', [MESSAGES, REVIEWS], () => {
   const done = new Set(readLines(REVIEWS).filter((r) => r.by !== 'judge').map((r) => r.id));
-  return messages().filter((m) => !done.has(m.id)).map((m) => (m.source === 'import' ? { id: m.id, session: '', at: m.at, old: true } : { id: m.id, session: m.session, at: m.at }));
+  return messages().filter((m) => !done.has(m.id)).map((m) => (LATER.has(m.source) ? { id: m.id, session: '', at: m.at, old: true } : { id: m.id, session: m.session, at: m.at }));
 }).slice();
 // The same list as a file, for whoever watches from outside.
 export const show = () => writeJson(WAITING, pending());
@@ -53,7 +55,7 @@ export function hear(list, { session = '', ...how } = {}) {
     for (const m of messages()) { const k = m.text.trim(); ids.add(m.id); if (rows.has(k)) rows.get(k).push(m); else rows.set(k, [m]); }
     for (const x of list.slice(i, i + HANDFUL)) {
       if (x.line && known.has(x.line)) continue;
-      const there = same(rows.get(x.text.trim()) || [], x, session, taken), r = there ? null : row(x.text, { ...how, session, at: x.at }, ids);
+      const there = same(rows.get(x.text.trim()) || [], x, session, taken), r = there ? null : row(x.text, { ...how, session, at: x.at, ...(x.source ? { source: x.source } : {}) }, ids);
       const { id } = there || r.message;
       taken.add(id); used.add(id); if (x.line) heard.push({ line: x.line, id }); if (r) { fresh.push(r.message); out.push(r); }
     }
@@ -72,7 +74,7 @@ export function record(text, how = {}) {
   });
 }
 function row(text, { session = '', at = now(), source = 'live', attachments = [], whileWorking = false }, ids) {
-  const live = source !== 'import', c = live ? readJson(AROUND, {}) : {};
+  const live = !LATER.has(source), c = live ? readJson(AROUND, {}) : {};
   const context = { gapMinutes: c.answeredAt ? Math.round((Date.parse(at) - Date.parse(c.answeredAt)) / 6e4) : undefined, interrupts: c.interrupts || [], attachments, whileWorking };
   const m = measure(text, context), id = newId('M', ids), message = { id, at, session, source, text, context, answered: !!c.answeredAt, after: c.answer || '', signals: Object.fromEntries(m.signals.map((s) => [s.id, s.value])) };
   ids.add(id);

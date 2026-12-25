@@ -78,11 +78,11 @@ export function byHand(list, i, cwd) {
 }
 // The doors that only the app uses, those that only the human uses, and the words by which the app says who asks.
 const WHOSE = /^(?:HARNESS_CALLER|CLAUDECODE|CLAUDE_CODE_SESSION_ID)(?:=|$)|^\$?\{?env:[\\/]*(?:HARNESS_CALLER|CLAUDECODE|CLAUDE_CODE_SESSION_ID)\b/i;
-export function door(cmd) {
-  const list = calls(cmd).map((c) => ({ ...c, at: c.name === 'h.mjs' ? 0 : c.args.findIndex((a) => /(?:^|[\\/])h\.mjs$/.test(a)) + 1 })).filter((c) => c.at || c.name === 'h.mjs');
+export function door(cmd, commands = calls(cmd)) {
+  const list = commands.map((c) => ({ ...c, at: c.name === 'h.mjs' ? 0 : c.args.findIndex((a) => /(?:^|[\\/])h\.mjs$/i.test(a)) + 1 })).filter((c) => c.at || c.name === 'h.mjs');
   if (!list.length) return '';
   if (list.some((c) => /^(?:hook|serve)$/.test(c.args[c.at] || ''))) return 'This is how the app tells the harness what happened. Whoever sends such a word by hand puts it into somebody else\'s mouth: the human\'s, another mind\'s, the judge\'s. Ask with the commands: h help';
-  if (list.some((c) => c.args[c.at] === 'switch' || (c.args[c.at] === 'improve' && c.args.includes('--outside')))) return 'That one belongs to the human and nobody runs it for them. Tell them what it would do and why';
+  if (list.some((c) => c.args[c.at] === 'switch' || (c.args[c.at] === 'improve' && c.args.some((a) => /^--outside(?:=|$)/.test(a))))) return 'That one belongs to the human and nobody runs it for them. Tell them what it would do and why';
   // Set in front of the command, set or taken away before it, or everything emptied.
   if (pieces(cmd).some(({ words: w }) => w.some((x, i) => WHOSE.test(x) && (x.includes('=') || /^\$?\{?env:/i.test(x) || /^(?:-u|--unset|unset|export|-n)$/.test(w[i - 1] || ''))) || (w[0] === 'env' && /^(?:-|-i|--ignore-environment)$/.test(w[1] || '')))) return 'Who asks is not for a command to say: the harness knows whose step it is. Leave that out and write the command alone';
   return '';

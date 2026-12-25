@@ -4,7 +4,7 @@
 import { words } from '../core/util.mjs';
 
 const W = (list) => new RegExp(`(?<![\\w'])(?:${list})(?![\\w'])`, 'gi');
-const LEX = {
+export const LEX = {
   subordinate: W("because|although|though|while|whereas|unless|until|since|if|when|whenever|where|which|that|who|whose|so that|in order to|even if|rather than|as long as|given that"),
   you: W("you|your|yours|youre|you're|yourself|u|ur"),
   we: W("we|us|our|ours|were|we're|lets|let's|together"),
@@ -50,8 +50,8 @@ const PASSIVE = /\b(?:is|are|was|were|be|been|being|get|gets|got|gotten)\s+(?:\w
 const NOMINAL = /\b(?:a lack of|the lack of|there (?:is|are|was) (?:a |an |no )?)\w+|\b(?:the|this|that|any|no)\s+(?!moment|harness|session|version|section|question|function|document|comment|element|environment|sentence|instance|reference|position|station|city|business)\w+(?:tion|ment|ness|ance|ence|ity)\b/gi;
 const NEGATED = /\b(?:not|isn't|isnt|ain't|aint|don't|dont|doesn't|doesnt|wasn't|never)\s+(?:\w+\s+)?(?:bad|hate|terrible|awful|horrible|worst|wrong|ugly|dislike|mind)\b|\bno complaints\b|\bcan't complain\b|\bcant complain\b/gi;
 const ACTIONS = "make|add|fix|build|create|find|research|check|remove|delete|do|don't|dont|do not|install|run|send|merge|use|put|keep|stop|start|continue|go|review|give|tell|show|write|change|move|update|ensure|guarantee|focus|look|try|let|set|get|take|improve|include|exclude|test|explain|open|close|rename|read|follow|never|always|push|pull|commit|clean|finish|clone|download|upload|combine|extract|ask|answer|store|save|record|score";
-const IMPERATIVE = new RegExp(`^(?:please |pls |plz |just |also |and |then |so |now |ok |okay |well |but |instead |first |next |obviously |obviously, )*(?:${ACTIONS}|make sure)\\b`, 'i');
-const REQUEST = /\b(?:i want|i need|i'd like|id like|i would like|i expect|we need|it needs|needs to|need to|has to|have to|must|should|make sure|can you|could you|would you|i prefer|i would prefer|the goal|dont want|don't want)\b/i;
+export const IMPERATIVE = new RegExp(`^(?:please |pls |plz |just |also |and |then |so |now |ok |okay |well |but |instead |first |next |obviously |obviously, )*(?:${ACTIONS}|make sure)\\b`, 'i');
+export const REQUEST = /\b(?:i want|i need|i'd like|id like|i would like|i expect|we need|it needs|needs to|need to|has to|have to|must|should|make sure|can you|could you|would you|i prefer|i would prefer|the goal|dont want|don't want)\b/i;
 const QUESTION = /^(?:who|what|when|where|why|how|which|is|are|am|was|were|do|does|did|can|could|would|should|will|have|has|isn'?t|aren'?t|doesn'?t|don'?t|didn'?t|won'?t)\b/i;
 
 const hits = (text, re) => { re.lastIndex = 0; return [...text.matchAll(re)].map((m) => m[0].trim()).filter(Boolean); };

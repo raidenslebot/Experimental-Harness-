@@ -86,7 +86,11 @@ function touched(all, text, from, count) {
 export function named(hunks, all, text, old = [], was = '') {
   const out = new Set(), add = (...x) => { for (const d of touched(...x)) out.add(d); };
   for (const h of hunks || []) {
-    if (!h.lines) { add(all, text, h.newStart, h.newLines); continue; }
+    if (!h.lines) {
+      if (h.oldLines && old.length) add(old, was, h.oldStart, h.oldLines);
+      add(all, text, h.newStart, h.newLines);
+      continue;
+    }
     let o = h.oldStart, n = h.newStart;
     for (let i = 0; i < h.lines.length;) {
       if (h.lines[i][0] === ' ') { o += 1; n += 1; i += 1; continue; }

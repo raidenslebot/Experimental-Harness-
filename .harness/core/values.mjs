@@ -12,8 +12,9 @@ export const current = () => kept('values', FILE, () => {
 });
 
 // null while tier 1 has not decided. The parts that need it stay quiet until then. A few values start from a baseline that
-// the human ordered; tier 1 moves away from it as soon as the evidence says so.
-export const value = (name) => current().get(name)?.value ?? definitions()[name]?.baseline ?? null;
+// the human ordered, or from where recordings of real work say it is best to begin; tier 1 moves away from it as soon as the
+// evidence says so.
+export const value = (name) => { const c = current().get(name), d = definitions()[name]; return c?.value ?? d?.baseline ?? d?.begin?.value ?? null; };
 // What "name" means and how to judge it, said where it is missing.
 const lacking = (name) => new Problem(`${name} is undecided: ${definitions()[name]?.what || ''} Tier 1 decides it: h values`);
 // The caller's own choice wins, then tier 1's decision. Nothing is assumed.
@@ -74,7 +75,7 @@ export function listing(evidence = {}, only = '') {
   for (const [name, d] of Object.entries(definitions())) {
     if (only && !name.startsWith(only)) continue;
     const c = current().get(name), pick = d.options ? ` One of: ${d.options.join(', ')}.` : d.kind === 'list' ? ' A list with commas, or none.' : '';
-    const base = d.baseline !== undefined ? `${name} = ${d.baseline}  (baseline, from the human's order). ${d.what} ${d.judge}` : '';
+    const base = d.baseline !== undefined ? `${name} = ${d.baseline}  (baseline, from the human's order). ${d.what} ${d.judge}` : d.begin ? `${name} = ${shown(d.begin.value)}  (where it begins: ${d.begin.why}). ${d.what} ${d.judge}${d.limits ? ` ${d.limits}` : ''}` : '';
     rows.push(c ? `${name} = ${shown(c.value)}  (${c.at.slice(0, 10)}, ${c.by}: ${c.why}${c.before.length ? `; before that ${c.before.map((b) => shown(b.value)).join(' | ')}` : ''})` : base || `${name} UNDECIDED. ${d.what} ${d.judge}${pick}${d.limits ? ` ${d.limits}` : ''}`);
     if (evidence[name]) rows.push(`  evidence: ${evidence[name]}`);
   }

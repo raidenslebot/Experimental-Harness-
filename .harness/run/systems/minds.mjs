@@ -1,5 +1,5 @@
 // Starts, names, slots, reports: how minds come to life, are told who they are, and hand over what they did.
-import { config } from '../../core/config.mjs';
+import { config, human } from '../../core/config.mjs';
 import { agentFile, agentMeta, events, follow, textOf } from '../../core/transcript.mjs';
 import { appendLine, isInside, readLines, short, STATE, plural } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
@@ -7,14 +7,16 @@ import * as bank from '../../lead/bank.mjs';
 import * as places from '../../lead/places.mjs';
 import { budgetFor, count } from '../../lead/meter.mjs';
 import { claimed, met, places as grounds, STARTS, told as overlap } from '../../lead/ground.mjs';
+import { sheet } from '../../lead/handover.mjs';
 import { noteAgent, stopped } from '../../lead/minds.mjs';
 import { relevant } from '../../prove/lessons.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { pack } from '../../know/search.mjs';
 import { packet } from '../../human/review.mjs';
+import { about } from '../../human/said.mjs';
 import { line as voice } from '../../human/voice.mjs';
 import { APPS } from '../host.mjs';
-import { logError, once, post, quiet, times } from '../memo.mjs';
+import { forget, logError, once, post, quiet, times } from '../memo.mjs';
 import { served } from '../open.mjs';
 import os from 'node:os';
 import path from 'node:path';
@@ -108,7 +110,7 @@ async function told(e, x, again = false) {
   if (m && again) bank.woken(m.name);
   return [m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} tokens.` : ''}${lead ? ` Your lead is ${bank.byId(lead)?.name || lead}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`,
     x?.near?.length ? `In the same files, each in a part of their own: ${x.near.join('; ')}. Leave those parts to them.` : '',
-    x?.task && value('pack.size') !== null ? await quiet('pack', () => pack(x.task, { budget: value('pack.size'), quiet: true })) : ''];
+    x?.task && value('pack.size') !== null ? await quiet('pack', () => pack(`${x.about || x.title || ''}\n${x.task}`, { budget: value('pack.size'), quiet: true })) : ''];
 }
 export async function born(e) {
   const role = e.role, again = places.everyone().has(e.agent_id), meta = agentMeta(e.transcript_path, e.agent_id);
@@ -125,12 +127,17 @@ export async function born(e) {
 const late = async (e) => (places.everyone().has(e.agent_id) && once(e.agent_id, 'who') ? told(e, await quiet('origin', () => origin(e), null)) : []);
 // At the first step the task is on record: what was proven here before and is close to it comes along.
 export async function first(e) {
-  if (e.main || !OURS.includes(e.role) || !once(e.agent_id, 'lessons')) return null;
+  if (e.main || !OURS.includes(e.role)) return null;
   e.notes.push(...await late(e));
-  const task = follow(agentFile(e.transcript_path, e.agent_id)).prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [];
-  if (!found.length) return null;
-  count('lessons', { n: found.length });
-  e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${found.map((f) => f.text).join('\n')}`);
+  const file = agentFile(e.transcript_path, e.agent_id), f = follow(file);
+  // Their memory was condensed since the last step: what the summary may have left out comes back from the record.
+  if (f.compactions && once(e.agent_id, `condensed ${f.compactions}`)) { count('handover'); forget(e.agent_id, 'lessons'); e.notes.push(`Your memory was condensed. This is from the record of your own work, and it holds where a summary says something else (h recall me "<words>" finds the rest):\n${await quiet('handover', () => sheet(file))}`); }
+  if (!once(e.agent_id, 'lessons')) return null;
+  const task = f.prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [], lessons = found.map((l) => l.text).join('\n');
+  if (found.length) { count('lessons', { n: found.length }); e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${lessons}`); }
+  // What the human once said about just this, in case the brief forgot it.
+  const words = task ? await quiet('about', () => about(`${task}\n${lessons}`, value('lessons.size'))) : '';
+  if (words) e.notes.push(`Said by ${human()} about things like this, word for word:\n${words}`);
   return null;
 }
 // A reading of the judge moves the score, so a word that somebody answered as the judge is not enough. The app itself must have

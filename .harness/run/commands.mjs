@@ -21,6 +21,8 @@ const tier1 = () => {
 };
 
 export const commands = {
+  // Many steps in one, and only the result comes back
+  do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(given(), a) },
   // Finding things without guessing or reading whole files
   find: { use: 'find <name>  declarations: Owner.Name, the start of a name, or words. --in <folder> --kind class,method', run: async (a) => (await part('search')).find(said(a), a) },
   show: { use: 'show <Owner.Name | file:line | file:10-40 | file#Name>  just that code. --all --pick <n>', flags: ['all'], run: async (a) => (await part('search')).show(said(a), a) },
@@ -55,6 +57,7 @@ export const commands = {
   // Listening
   review: { use: 'review <M-id>  prints a message and the review form; with the review as the text, checks and stores it', run: async (a) => { tier1(); return (await part('review')).review(a._[0], given()); } },
   human: { use: 'human  what they praise, complain about, asked for and decided, how well they are foreseen, how the score moved | human facts <M-id> | human import <file>', run: async (a) => { const k = await part('knowing'); return a._[0] === 'facts' ? k.facts(a._[1]) : a._[0] === 'import' ? (await part('record')).importMessages(abs(a._[1] || '')) : k.profile(); } },
+  said: { use: 'said "<words>"  everything the human ever said about it, word for word, newest first | said <M-id>  one message whole | said  the newest', run: async (a) => (await part('said')).said(said(a), a) },
   asks: { use: 'asks  open requests | asks done <A-id> "<proof>" | asks dropped <A-id> "<their words>"', run: async (a) => { const s = await part('score'); if (a._[0]) { tier1(); return s.settle(a._[1], a._[0] === 'done' ? 'done' : 'dropped', said(a, 2)); } return s.openAsks().map((x) => `${x.id} ${x.text} ("${x.quote}")`).join('\n') || 'No open requests.'; } },
   voice: { use: 'voice  the lines | voice add <id> "<line>" --for human,worker | voice retire <id>', run: async (a) => (await part('voice')).voice(a._[0], a._[1], said(a, 2), a) },
   // Leading
@@ -66,15 +69,17 @@ export const commands = {
   bank: { use: 'bank  who is there | bank <Name>  puts a primed mind away whole', run: async (a) => { const b = await part('bank'); if (!a._.length) return b.list(); tier1(); return b.bank(said(a), a.why); } },
   merge: { use: 'merge <Name> <into Name>  two become one; what both knew stays findable. The text may say what is carried over', run: async (a) => { tier1(); return (await part('bank')).merge(a._[0], a._[1], given()); } },
   delete: { use: 'delete <Name> "<why>"  takes the least valuable out of a full bank', run: async (a) => { tier1(); return (await part('bank')).remove(a._[0], said(a, 1)); } },
-  recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them', run: async (a) => (await part('bank')).recall(a._[0], said(a, 1), a) },
+  recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them | recall me "<words>"  the same out of your own past, also what was condensed away', run: async (a) => (a._[0] === 'me' ? mine(said(a, 1), a) : (await part('bank')).recall(a._[0], said(a, 1), a)) },
+  handover: { use: 'handover <Name or id>  the task word for word and everything done so far, for whoever goes on with it', run: async (a) => (await part('handover')).handover(said(a), caller()) },
   rest: { use: 'rest <Name or id> "<why>"  they finish the step they are in, report and stay primed. Nobody is ever ended', run: async (a) => (await part('bank')).rest(a._[0], said(a, 1), readJson(path.join(STATE, 'done.json'), {}).ok) },
   heat: { use: 'heat  who is still warm, how full they are, and what cold starts have cost', run: async () => (await part('heat')).heat(caller()) },
   watch: { use: 'watch  speaks only when somebody is stuck or the pace leaves the plan; run it with the Monitor tool: node .harness/h.mjs watch', shell: true, run: async () => { await (await part('usage')).checkClock(); return (await part('minds')).watch((t) => fs.writeSync(1, `${t}\n`)); } },
   // Steering
   values: { use: 'values [start of a name]  everything tier 1 decides, what it means and why it was chosen | values set, with lines "name = number | why" as the text', run: values },
-  usage: { use: 'usage  the five-hour limit, its real reset time, the pace and what to do | usage set <percent> --resets <time> [--week <percent>]', run: async (a) => { const u = await part('usage'); await u.checkClock(); if (!caller().resident) u.estimate(); return a._[0] === 'set' ? u.setReading(a._[1], { resets: a.resets, week: a.week, weekResets: a['week-resets'] }) : u.report({ detail: true }); } },
+  usage: { use: 'usage  the five-hour and the weekly limit, their real reset times, the pace and what to do | usage set <percent> --resets <time> [--week <percent> --week-resets <time>]', run: async (a) => { const u = await part('usage'); await u.checkClock(); if (!caller().resident) u.estimate(); return a._[0] === 'set' ? u.setReading(a._[1], { resets: a.resets, week: a.week, weekResets: a['week-resets'] }) : u.report({ detail: true }); } },
   focus: { use: 'focus harness "<what>" | focus work "<what>"  what the tokens go to from now on', run: async (a) => { const f = await part('focus'); if (!a._[0]) return f.shareText(); tier1(); return f.setFocus(a._[0], said(a, 1)); } },
   stats: { use: 'stats  tokens, cost, failures and repeated reading. --days <n> --session <id>', heavy: true, run: async (a) => (await part('meter')).stats(a) },
+  account: { use: 'account  what tier 1 paid for in the last hours and what its steps were for, the largest share first. --hours <n> --session <id>', run: async (a) => (await part('account')).report(a) },
   weight: { use: 'weight  what every conversation and mind carries before any work', heavy: true, run: async () => (await part('setup')).weight() },
   price: { use: 'price <seat> --in <$> --read <$> --write <$> --out <$> --source <url>  per million', run: async (a) => (await part('meter')).setPrice(a._[0], a) },
   // Growing
@@ -104,8 +109,14 @@ export async function extra() {
 }
 export async function help(name) {
   const more = await extra().catch(() => new Map()), c = name && (commands[name] || more.get(name));
-  if (c) return `h ${c.use}`;
+  if (c) return `h ${c.use}${c.about ? `\n${await c.about()}` : ''}`;
   return `${[...Object.values(commands), ...more.values()].filter((c) => !c.hidden).map((c) => c.use).join('\n')}\nEvery answer keeps to the size tier 1 decided; --budget <tokens> changes that for one call.`;
+}
+async function mine(query, a) {
+  const w = caller(), { agentFile } = await part('transcript');
+  if (!w.transcript) throw new Problem('This looks through the conversation that asks, and this call came from outside of one.');
+  if (!query) throw new Problem('Write: h recall me "<words>"');
+  return (await part('recall')).look([w.id ? agentFile(w.transcript, w.id) : w.transcript], query, a);
 }
 async function attempt(a) {
   const l = await part('ledger'), id = a._[1];
@@ -184,7 +195,7 @@ export async function run(argv) {
     return { ok: false, text: `The harness itself failed in "h ${name}": ${e?.message || e}. Logged at ${now()} in ${rel(path.join(STATE, 'errors.log'))}.` };
   }
 }
-const child = (argv) => new Promise((done) => { const w = caller(), c = execFile(process.execPath, [path.join(HOME, 'h.mjs'), ...argv], { cwd: ROOT, windowsHide: true, maxBuffer: 2 ** 26, env: { ...process.env, HARNESS_CALLER: JSON.stringify({ id: w.id, role: w.role, session: w.session, transcript: w.transcript }) } }, (e, out, err) => done({ ok: !e, text: (e ? `${err || out || e.message}` : out).trim() })); c.stdin.end(w.text || ''); });
+const child = (argv) => new Promise((done) => { const w = caller(), c = execFile(process.execPath, [path.join(HOME, 'h.mjs'), ...argv], { cwd: ROOT, windowsHide: true, maxBuffer: 2 ** 26, env: { ...process.env, HARNESS_CALLER: JSON.stringify({ id: w.id, role: w.role, session: w.session, transcript: w.transcript, look: true }) } }, (e, out, err) => done({ ok: !e, text: (e ? `${err || out || e.message}` : out).trim() })); c.stdin.end(w.text || ''); });
 // Several commands in one call: each line is one. Its answers come in the same order, within one limit for all.
 export async function lines(q, text, who = {}) {
   const all = String(q || '').split('\n').map((l) => l.trim().replace(/^h\s+/, '')).filter(Boolean), most = value('answer.batch'), out = []; let bad = false, used = 0;

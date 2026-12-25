@@ -8,6 +8,7 @@ import { against } from './against.mjs';
 import { saysDone } from './done.mjs';
 import { cover, entries, fields, norm, theirs } from './form.mjs';
 import { dictionary, inTune, related } from './knowing.mjs';
+import { unquoted } from './said.mjs';
 import { measured, message as find, messages, pending, show } from './record.mjs';
 import { ASKS, charter, drift, guidance, lastReview, lock, openAsks, readingDue, REVIEWS, reviews, score, settle, unread } from './score.mjs';
 import { compare, MEANING, statements } from './signals.mjs';
@@ -166,6 +167,8 @@ export function parseReview(message, text) {
     if (!r.why.share) problems.push('share: say why.');
   }
   if (!r.first) problems.push('next: say what comes first, "harness: ..." or "work: ...".');
+  // Keep unquoted requests and rules only after the explicit review has met all its checks.
+  if (!problems.length) r.items.push(...unquoted(message, r));
   // A message that ends the work and asks for something else brings work all the same.
   if (r.says) r.more = r.items.some((x) => x.t === 'ask' && !st.some((s) => stands(x.quote, s) && saysDone(s, message.after)) && !/\b(?:stop|end|shut|close|rest|leave|keep|drop|cancel|pause|off|finish)/i.test(x.quote));
   return { r, problems };
@@ -186,7 +189,7 @@ export function review(messageId, text) {
   });
   // A standing rule becomes a trusted lesson, so every mind whose task it touches gets it.
   const oneLine = (t) => t.replace(/([.!?])\s+(?=\S)/g, '; ');
-  for (const x of r.items.filter((i) => i.t === 'rule')) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
+  for (const x of r.items.filter((i) => i.t === 'rule' && i.name)) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
   for (const x of r.learned) try { const l = addLesson(oneLine(x.text), { id: `${x.scope === 'everywhere' ? 'user-' : ''}${words(x.text).slice(0, 4).join('-')}`, when: x.when, proof: `the review of ${message.id}`, scope: { here: 'project', everywhere: 'user', harness: 'agnostic' }[x.scope] }); notes.push(`Learned (${x.scope}): ${l.id}`); } catch (e) { notes.push(`Learned: ${e.message}`); }
   for (const x of r.settled) try { settle(x.id, 'done', x.proof); } catch (e) { notes.push(e.message); }
   // New work ends the end: whoever was sent to rest because all was done may go on.

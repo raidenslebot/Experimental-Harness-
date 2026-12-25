@@ -5,9 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { agentFile, agentMeta, follow } from '../core/transcript.mjs';
-import { appendLine, cost, escapeRe, HOME, now, plural, Problem, read, readJson, readLines, short, sleep, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
-import { need, value } from '../core/values.mjs';
+import { appendLine, cost, HOME, now, plural, Problem, read, readJson, readLines, short, sleep, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
+import { value } from '../core/values.mjs';
 import { ALIVE, back as giveBack, everyone, give, given, settle, tierOf, working } from './places.mjs';
+import { interruptedWork } from './handover.mjs';
+import { look } from './recall.mjs';
 
 export { working };
 export const TIERS = { manager: 2, worker: 3, artist: 3, dreamer: 3 };
@@ -244,22 +246,11 @@ export const remove = (name, why) => alone(() => {
 });
 // Word for word out of everything a mind ever read, did and said, without waking it.
 export function recall(name, query, { budget } = {}) {
-  const m = mind(name), most = need('answer.size', budget);
+  const m = mind(name);
   alone(() => { gather(); if (m.state === 'awake' && m.transcript) keep(m.name, m.transcript, m.id); });
   const dirs = [vault(m.name)]; for (let i = 0; i < dirs.length; i += 1) if (fs.existsSync(dirs[i])) for (const d of fs.readdirSync(dirs[i], { withFileTypes: true })) if (d.isDirectory()) dirs.push(path.join(dirs[i], d.name));
-  const want = words(query), out = []; let hits = 0, used = 0;
-  if (!want.length) return `${m.name}, ${m.tier}, ${m.field}. ${plural(m.reports.length, 'report')}:\n${m.reports.map((r) => `${r.at} ${r.status || ''} ${r.text}`).join('\n')}`;
-  const rows = [];
-  for (const d of dirs) for (const e of readLines(path.join(d, 'record.jsonl'))) {
-    for (const b of Array.isArray(e.message?.content) ? e.message.content : [{ type: 'text', text: e.message?.content }]) {
-      const text = b.type === 'text' ? b.text : b.type === 'tool_use' ? JSON.stringify(b.input) : b.type === 'tool_result' ? (typeof b.content === 'string' ? b.content : (b.content || []).map((c) => c.text || '').join('\n')) : '';
-      for (const line of String(text || '').split('\n')) { const n = want.filter((w) => new RegExp(`(?<![\\p{L}\\d])${escapeRe(w)}`, 'iu').test(line)).length; if (n) rows.push({ n, line: line.trim(), at: (e.timestamp || '').slice(0, 16) }); }
-    }
-  }
-  rows.sort((a, b) => b.n - a.n || b.at.localeCompare(a.at));
-  const seen = new Set();
-  for (const r of rows) { if (seen.has(r.line)) continue; seen.add(r.line); hits += 1; const t = `${r.at} ${r.line.slice(0, value('answer.line') || 300)}`; used += cost(t); if (used > most) break; out.push(t); }
-  return out.length ? `${out.join('\n')}${hits > out.length ? `\nINCOMPLETE: ${out.length} shown, more match. Add a word, or raise --budget.` : ''}` : `${m.name} never came across that.`;
+  if (!words(query).length) return `${m.name}, ${m.tier}, ${m.field}. ${plural(m.reports.length, 'report')}:\n${m.reports.map((r) => `${r.at} ${r.status || ''} ${r.text}`).join('\n')}`;
+  return look(dirs.map((d) => path.join(d, 'record.jsonl')), query, { budget, nothing: `${m.name} never came across that.` });
 }
 
 // Holding somebody without ending them: they finish the step they are in, report, and stay primed.
@@ -283,10 +274,19 @@ export const clearRest = (id) => { const r = resting(); if (r[id]) { delete r[id
 // After a new start of the app: everybody who was awake comes along, and tier 1 learns who was cut off in the middle.
 export function rearm(who, fresh = false) {
   if (!who.transcript) return '';
-  const back = [], cut = [], end = (a) => appendLine(ALIVE, { t: Date.now(), what: 'cut', id: a.id, session: a.session });
+  const back = [], cut = [], details = [], end = (a) => appendLine(ALIVE, { t: Date.now(), what: 'cut', id: a.id, session: a.session });
   alone(() => {
     // This conversation begins anew, so nobody of it can still be at work, and nobody is about to begin.
-    if (fresh) { for (const a of working(who.session).values()) { const m = byId(a.id); end(a); if (m) keep(m.name, a.transcript || who.transcript, a.id); if (!agentMeta(a.transcript || who.transcript, a.id)?.stoppedByUser) cut.push(m || { name: a.id, tier: a.role, field: a.task || 'no name' }); } for (const g of given(who.session).values()) giveBack(g.use, who.session); }
+    if (fresh) {
+      for (const a of working(who.session).values()) {
+        const m = byId(a.id), from = a.transcript || who.transcript, detail = interruptedWork(a, from);
+        end(a);
+        if (m) keep(m.name, from, a.id);
+        if (detail) details.push(detail);
+        else if (!agentMeta(from, a.id)?.stoppedByUser) cut.push(m || { name: a.id, tier: a.role, field: a.task || 'no name' });
+      }
+      for (const g of given(who.session).values()) giveBack(g.use, who.session);
+    }
     const all = everyone();
     for (const m of named().values()) {
       if (m.state !== 'awake' || m.session === who.session) continue;
@@ -300,7 +300,7 @@ export function rearm(who, fresh = false) {
     }
   });
   const line = (l) => l.map((m) => `${m.name} (${m.tier}, ${m.field})`).join('; ');
-  return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : ''].filter(Boolean).join('\n');
+  return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : '', details.length ? 'Cut off in the middle of their work when the app ended. SendMessage to the name or id to go on, or run h handover <name or id> for the task and work so far.\n' + details.join('\n') : ''].filter(Boolean).join('\n');
 }
 // Whom the human's stop ended. The app marks those whom tier 1 started itself, and whoever works below them ended with them.
 function stopped(who) {

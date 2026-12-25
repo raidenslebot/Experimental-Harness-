@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { project } from './helper.mjs';
+import { pathToFileURL } from 'node:url';
+import { project, VALUES } from './helper.mjs';
 
 const FILES = {
   'src/Turret.cs': 'using System;\nnamespace Guns {\n  /// Shoots.\n  public class Turret : Building, IFires {\n    private int heat = 0;\n    public Turret(int start) { heat = start; }\n    public bool TryFire(Target target, float angle) {\n      // } a brace in a comment\n      var s = "} a brace in text";\n      heat += 1;\n      return target != null;\n    }\n    public int Heat { get { return heat; } }\n  }\n  public class HeavyTurret : Turret {\n    public HeavyTurret() : base(3) { }\n  }\n}\n',
@@ -70,4 +71,70 @@ test('a damaged index is noticed by whoever asks and built anew, without anyone 
   // Nobody asked in between: the build itself notices.
   fs.writeFileSync(file, ways['cut off']); assert.equal(p.h(['index']).code, 0); assert.match(`${p.h(['find', 'Gun_Heavy'])}`, /things\.xml/);
   assert.equal(p.errors(), '');
+});
+const PARTS = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`src/other/Part${i}.cs`, `class Part${i} { void Step${i}() { } }\n`]));
+// The harness's own files, these tests among them, would be found by the same words.
+const ALONE = { index: { exclude: ['.harness/**', '.git/**'] } };
+const files = (said) => [...`${said}`.matchAll(/^([^\s:]+\.\w+)(?::\d|  \(|$)/gm)].map((m) => m[1]);
+test('a task without exact names still leads to its files, and its first line counts most', (t) => {
+  const more = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`src/other/Part${i}.cs`, `class Part${i} { void Step${i}() { } }\n`]));
+  const p = project(t, { ...more, 'src/HeatShield.cs': 'class HeatShield { void Absorb() { } }\n', 'tests/HeatShieldTests.cs': 'class HeatShieldTests { }\n', 'src/PumpValve.cs': 'class PumpValve { void Drain() { } }\n' });
+  p.h(['index']);
+  const files = (task) => [...`${p.h(['pack', task])}`.matchAll(/^(\S+\.cs) {2}\(/gm)].map((m) => m[1]);
+  const plain = files('the shield loses heat');
+  assert.equal(plain[0], 'src/HeatShield.cs'); assert.ok(plain.includes('tests/HeatShieldTests.cs'), 'its test stands behind it');
+  assert.equal(files('the shield loses heat\n\nSeen while the pump valve had to drain.')[0], 'src/HeatShield.cs');
+});
+test('a new mind sees the files first, then what the task names that is nowhere', (t) => {
+  const p = project(t, { ...PARTS, 'src/HeatShield.cs': 'class HeatShield {\n  void Absorb() { }\n}\n', 'src/Null.cs': Array.from({ length: 40 }, (_, i) => `class In${i} { void Null() { } }`).join('\n') }, { own: ALONE });
+  p.h(['index']);
+  const out = `${p.h(['pack', 'the shield loses heat\n\n`HeatShield.Absorb` returns `Null`. See https://example.com/a.b and add src/CoolShield.cs with CoolDown.', '--budget', '100'])}`;
+  assert.match(out, /^Files this is probably about, likeliest first:\nsrc\/HeatShield\.cs:1-3  class HeatShield; 2 Absorb$|^Files this is probably about, likeliest first:\nsrc\/HeatShield\.cs:2  /m);
+  assert.match(out, /Found nowhere: src\/CoolShield\.cs, CoolDown/); assert.doesNotMatch(out, /example/);
+});
+test('files are found by the titles of earlier changes, in git and by the minds that worked here', (t) => {
+  const commit = (title, file) => { p.put(file, `${p.read(file)}// ${title.length}\n`); p.run('git', ['add', '-A']); p.run('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', title]); };
+  const p = project(t, PARTS, { git: true, own: ALONE }), first = (task) => files(p.h(['pack', task]))[0];
+  p.h(['index']); assert.equal(first('the shield loses heat'), undefined);
+  commit('Shield keeps its heat', 'src/other/Part7.cs'); p.h(['index']); assert.equal(first('the shield loses heat'), 'src/other/Part7.cs');
+  commit('Drain the pump slowly', 'src/other/Part9.cs'); p.h(['index']); assert.equal(first('pump drains'), 'src/other/Part9.cs'); assert.equal(first('the shield loses heat'), 'src/other/Part7.cs', 'what was learned before stays');
+  // An edit through the harness gives the file no new number.
+  p.hook('PostToolUse', { tool_name: 'Edit', tool_input: { file_path: p.at('src/other/Part7.cs') }, tool_response: {} }); assert.equal(first('the shield loses heat'), 'src/other/Part7.cs');
+  p.birth('a1', 'worker', 'paint the ceiling'); p.put('src/other/Part3.cs', 'class Part3 { }\n'); p.hook('PostToolUse', { tool_name: 'Write', tool_input: { file_path: p.at('src/other/Part3.cs') }, tool_response: {}, agent_id: 'a1', agent_type: 'worker' });
+  p.h(['index']); assert.equal(first('the ceiling needs paint'), 'src/other/Part3.cs'); assert.equal(p.errors(), '');
+  p.run('git', ['reset', '-q', '--soft', 'HEAD~1']); p.h(['index']); assert.notEqual(first('pump drains'), 'src/other/Part9.cs', 'a change that was taken back teaches nothing');
+});
+test('a file that breaks whoever takes it apart costs nobody the index', (t) => {
+  const p = project(t, { 'src/Fine.cs': 'class Fine { }\n', 'src/odd.cs': 'class Odd { }\n', '.harness/adapters/local-x.mjs': "export default { extract(p) { if (p.endsWith('odd.cs')) throw new Error('odd'); return null; } };\n" }, { own: { adapters: ['local-x'] } });
+  const built = p.h(['index']); assert.equal(built.code, 0, `${built}`);
+  assert.match(`${p.h(['find', 'Fine'])}`, /src\/Fine\.cs:1/); assert.match(`${p.h(['uses', 'Odd'])}`, /src\/odd\.cs/, 'it is still found by its words'); assert.match(p.errors(), /index src\/odd\.cs/);
+});
+test('uses finds a member also behind type arguments and ?.', (t) => {
+  const p = project(t, { 'a.cs': 'class A {\n  void X() { Pool.Shared.Rent(); }\n  void Y() { Pool<char>.Shared.Rent(); }\n  void Z() { Pool?.Shared.Rent(); }\n  void N() { Pool.Other(); }\n}\n' });
+  p.h(['index']);
+  const out = `${p.h(['uses', 'Pool.Shared', '--in', 'a.cs'])}`;
+  for (const n of [2, 3, 4]) assert.match(out, new RegExp(`\\b${n}\\b.*Shared`)); assert.doesNotMatch(out, /Pool\.Other/);
+});
+test('uses finds a member however it is written, and says what it did not see', (t) => {
+  const many = ['Pool.Shared.Rent();', 'Pool<char>.Shared.Rent();', 'Pool?.Shared.Rent();', 'Pool<(int a, string b)>.Shared.Rent();', 'Pool<List<Map<string, List<int>>>>.Shared.Rent();', 'Pool<char>', '  .Shared.Rent();', 'Pool::Shared->Rent();', 'Pool.Other();', 'if (Pool < 3 && x > 4) y.Shared();'];
+  const p = project(t, { 'a.cs': many.join('\n'), 'b.cs': 'class B { int shared; void P(Pool p) { } }\n', 'big.cs': `class Big { }\n${'// Pool.Shared\n'.repeat(20000)}` }, { values: { ...VALUES, 'index.file': 200 } });
+  p.h(['index']);
+  const out = `${p.h(['uses', 'Pool.Shared', '--in', '*.cs'])}`;
+  assert.match(out, /^7 lines in 1 file\n/); for (const n of [1, 2, 3, 4, 5, 6, 8]) assert.match(out, new RegExp(`^  ${n}: `, 'm'));
+  assert.match(out, /INCOMPLETE: 1 file larger than index\.file was not looked into/); assert.match(out, /1 other file holds these words, but not put together like this: h uses Shared/);
+  assert.match(`${p.h(['uses', 'RENT', '--in', '*.cs'])}`, /only written with other capitals:\n7 lines/);
+});
+test('a data file nested very deep costs nobody the index', (t) => {
+  const p = project(t, { 'deep.xml': `${'<a>'.repeat(50000)}<b name="Bottom"/>${'</a>'.repeat(50000)}`, 'src/Fine.cs': 'class Fine { }\n' });
+  const built = p.h(['index']);
+  assert.equal(built.code, 0, `${built}`);
+  assert.match(`${p.h(['find', 'Fine'])}`, /src\/Fine\.cs:1/); assert.match(`${p.h(['find', 'Bottom'])}`, /deep\.xml:1/);
+});
+test('whoever wants an exact name does not wait for everything that is like it', async (t) => {
+  const p = project(t, { 'a.cs': 'class Fire { }\nclass FireMode { }\nclass HeavyFire { }\n' }), { match } = await import(pathToFileURL(p.at('.harness/know/search.mjs')).href), asked = [];
+  const none = { all: () => [], get: () => ({ l: '[]' }) }, db = { prepare: (sql) => { asked.push(sql); return none; } };
+  assert.deepEqual(match(db, 'NotThereAtAll', { exact: true }), []); assert.ok(!asked.some((q) => /names MATCH|LIKE/.test(q)), 'loose matches can be half of a large project');
+  p.h(['index']);
+  assert.match(`${p.h(['find', 'Fire'])}`, /^class Fire  a\.cs:1.*\n\(2 other names start with or contain it/);
+  assert.match(`${p.h(['find', 'heavy fire mode'])}`, /Closest:\nclass HeavyFire .*\nclass FireMode |Closest:\nclass FireMode .*\nclass HeavyFire /, 'nothing holds all three, two hold two');
 });

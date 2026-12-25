@@ -11,6 +11,14 @@
   "what": "Longest line shown in a list, in characters.",
   "judge": "A normal line of this project's code should fit; generated or packed lines should not."
  },
+ "ask.size": {
+  "what": "Tokens of text one reader gets. A longer text goes to several at once.",
+  "judge": "Well below the reader's window and below a price step of its seat; shorter texts are read more closely, longer ones need fewer calls."
+ },
+ "ask.atonce": {
+  "what": "Readers that work at the same moment for one program.",
+  "judge": "More answer sooner. Stay below what the plan's limits and the machine take."
+ },
  "read.outline": {
   "what": "A file that costs more than this to take in whole is first answered with its outline. The same call again brings all of it.",
   "judge": "Below it, reading everything is cheaper than one more step."
@@ -26,6 +34,10 @@
  "index.file": {
   "what": "Largest file, in KB, whose contents are indexed. Larger files stay findable by name.",
   "judge": "Include real source and data files, leave out dumps and generated files."
+ },
+ "index.past": {
+  "what": "How many of the project's latest changes in git the search learns from. A file touched by a change is then also found by the words of that change's title. 0 leaves the history out.",
+  "judge": "Some thousands help where titles say what was done; hundreds of thousands make the first index slow. Titles that say nothing, such as \"update\", teach nothing."
  },
  "match.path": {
   "what": "How alike, from 0 to 1, a wrong path and a real one must be before the real one is suggested.",
@@ -126,6 +138,18 @@
   ],
   "app": true
  },
+ "seat.reader": {
+  "what": "Who answers one question about one text inside a program, in a single call without any history.",
+  "judge": "The cheapest seat whose answers hold: every quote is looked up in the text, and state/readers.jsonl shows how often it had to be asked twice.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ]
+ },
  "seat.artist": {
   "what": "Who sits in the artist's chair.",
   "judge": "The human's own order if they gave one. Eyes and taste matter more than price here.",
@@ -190,6 +214,18 @@
    "max"
   ],
   "app": true
+ },
+ "effort.reader": {
+  "what": "How long a reader thinks about its one question.",
+  "judge": "Low finds what stands in a text. Raise it when questions ask for a judgement.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ]
  },
  "effort.artist": {
   "what": "How long the artist thinks before each step.",
@@ -271,25 +307,36 @@
  "compact.main": {
   "what": "How much the main conversation may hold before it is condensed.",
   "judge": "Every step takes in all of it again. Condensing too eagerly loses what the work still needs: one study measured 13 to 24% fewer solved tasks. What is written down (h now, h try) softens the loss.",
-  "limits": "The app accepts 100000 or more.",
+  "limits": "The app accepts 100000 or more and starts condensing about 33000 below this number.",
+  "begin": { "value": 150000, "why": "calculated on 585 recorded conversations of 32 people: 19 to 27% fewer tokens than with the 400000 the app takes by itself, and less for every one of them; 100000 cost up to 9% more" },
+  "app": true
+ },
+ "compact.idle": {
+  "what": "From how many tokens on the main conversation is condensed when nobody has spoken for about an hour, just before it goes cold. 0 means never.",
+  "judge": "After an hour the next message takes in everything again at the full price and more: that is the most expensive step there is. Condensed before, it takes in only what is left.",
+  "limits": "The app accepts 100000 or more, and the computer has to stay awake for that hour.",
+  "begin": { "value": 100000, "why": "calculated on the same 585 conversations: up to 33% less where they may grow to a million, 2% less where compact.main keeps them small, and a chat is never taken in whole after a break" },
   "app": true
  },
  "compact.manager": {
   "what": "How much a manager may hold before it is condensed.",
   "judge": "Managers live long and hold the plan of many workers.",
-  "limits": "The app accepts 100000 or more.",
+  "limits": "The app accepts 100000 or more and starts condensing about 33000 below this number.",
+  "begin": { "value": 150000, "why": "the recordings behind compact.main" },
   "app": true
  },
  "compact.worker": {
   "what": "How much a worker may hold before it is condensed.",
   "judge": "Some seats charge several times more for a request above a certain size; h price shows it once recorded. A worker that is condensed often had too large a task.",
-  "limits": "The app accepts 100000 or more.",
+  "limits": "The app accepts 100000 or more and starts condensing about 33000 below this number.",
+  "begin": { "value": 120000, "why": "the smallest seat charges five times more for a step that takes in over 100000, and this stays below it: calculated on 700 recorded long jobs, 77 to 80% cheaper than going on to the app's own limit" },
   "app": true
  },
  "compact.artist": {
   "what": "How much an artist may hold before it is condensed.",
   "judge": "Pictures fill a mind fast.",
-  "limits": "The app accepts 100000 or more.",
+  "limits": "The app accepts 100000 or more and starts condensing about 33000 below this number.",
+  "begin": { "value": 150000, "why": "the recordings behind compact.main" },
   "app": true
  },
  "shell.chars": {
@@ -297,6 +344,11 @@
   "judge": "Keep it above output.keep, so that the harness, which keeps the errors, does the shortening.",
   "limits": "The app accepts 4000 to 128000.",
   "app": true
+ },
+ "carry.size": {
+  "what": "Tokens of the human's own words that a conversation gets back when it starts or was condensed, newest first. Their rules, open requests and last message come on top, always.",
+  "judge": "Every step carries them until the next condensing. Whatever does not fit stays findable, word for word: h said. If tier 1 often has to look there, or something had to be said twice, it is too low.",
+  "begin": { "value": 6000, "why": "in half of 585 recorded long conversations everything the human ever typed fits into this" }
  },
  "human.sheet": {
   "what": "Tokens of facts shown with each message from the human: unusual signals, related earlier messages and open requests.",
@@ -321,6 +373,21 @@
  "usage.lead": {
   "what": "Minutes before the reset at which that share should be reached.",
   "judge": "The human's own goal if they stated one."
+ },
+ "week.target": {
+  "what": "Share of the weekly limit, in percent, to have used when its last stretch begins. Then tier 1 works alone until the week starts anew.",
+  "judge": "The human's own goal if they stated one.",
+  "baseline": 95
+ },
+ "week.lead": {
+  "what": "Minutes before the weekly reset at which that share should be reached.",
+  "judge": "The human's own goal if they stated one.",
+  "baseline": 120
+ },
+ "week.ahead": {
+  "what": "Points of the weekly limit the work may run ahead of an even week. Beyond that nobody new is started until the window resets; whoever is at work goes on. 100 never holds anybody back: h usage then only says how far ahead the work is.",
+  "judge": "Large when the human wants something finished now, because later windows then get less. Small when the week matters more.",
+  "baseline": 100
  },
  "usage.window": {
   "what": "Minutes of recent readings from which the current pace is measured.",

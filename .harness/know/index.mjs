@@ -5,14 +5,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config } from '../core/config.mjs';
+import { tryGit } from '../core/git.mjs';
 import { value } from '../core/values.mjs';
-import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, read, rel, ROOT, STATE, words } from '../core/util.mjs';
+import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, rel, ROOT, STATE, words } from '../core/util.mjs';
+import { logError } from '../run/memo.mjs';
 import { BRACE_LANGS, extractBraces } from './extract/brace.mjs';
 import { extractLines, LINE_LANGS } from './extract/lines.mjs';
 import { extractXml } from './extract/xml.mjs';
+import { source } from './source.mjs';
 
 export const DB_FILE = path.join(STATE, 'index.db');
-const FORMAT = '3';
+const FORMAT = '5';
 const XML = new Set(['.xml', '.csproj', '.props', '.targets', '.config', '.xaml', '.plist', '.resx']);
 const PLAIN = new Set(['.txt', '.csv', '.tsv', '.html', '.htm', '.svg', '.css', '.scss', '.less', '.vue', '.svelte', '.proto', '.graphql', '.tf', '.sln', '.editorconfig', '.gitattributes', '.gitignore', '.bat', '.cmd', '.il', '.r', '.jl', '.ex', '.exs', '.erl', '.hs', '.ml', '.clj', '.fs', '.fsx', '.vb', '.pl', '.pm', '.zig', '.nim', '.cmake', '.gradle', '.jsonc', '.json5', '.jsonl']);
 export const isText = (ext) => ext in BRACE_LANGS || ext in LINE_LANGS || XML.has(ext) || PLAIN.has(ext);
@@ -39,9 +42,14 @@ CREATE INDEX IF NOT EXISTS links_src ON links(src, kind);
 CREATE INDEX IF NOT EXISTS links_file ON links(file);
 CREATE VIRTUAL TABLE IF NOT EXISTS names USING fts5(words, content='', contentless_delete=1, detail=none, prefix='3');
 CREATE VIRTUAL TABLE IF NOT EXISTS body USING fts5(text, content='', contentless_delete=1, detail=none, tokenize="unicode61 tokenchars '_'");
+CREATE VIRTUAL TABLE IF NOT EXISTS about USING fts5(base, dir, names, content='', contentless_delete=1, detail=column, tokenize='porter unicode61');
+CREATE TABLE IF NOT EXISTS past(id INTEGER PRIMARY KEY, key TEXT NOT NULL UNIQUE);
+CREATE VIRTUAL TABLE IF NOT EXISTS titles USING fts5(title, content='', contentless_delete=1, detail=none, tokenize='porter unicode61');
+CREATE TABLE IF NOT EXISTS touched(change INTEGER, file INTEGER, share REAL, PRIMARY KEY(change, file)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS touched_file ON touched(file);
 `;
 
-const TABLES = ['meta', 'files', 'symbols', 'links', 'names', 'body'];
+const TABLES = ['meta', 'files', 'symbols', 'links', 'names', 'body', 'about', 'past', 'titles', 'touched'];
 // The reading connection stays open between questions, so that a process that keeps running doesn't open the file each time.
 // Closing it is therefore nothing the caller has to care about; it is renewed when the file was replaced.
 let reader = null, readerFile = '';
@@ -101,13 +109,12 @@ export function adapters() {
   return loading;
 }
 
-function excluder() {
+// Folders that patterns such as **/build/** and **/.{tox,nox}/** name outright, in small letters.
+const folders = (g) => { const m = /^\*\*\/([^*?{}/]*)(?:\{([\w.,-]+)\})?([^*?{}/]*)\/\*\*$/.exec(g); return m ? (m[2] ?? '').split(',').map((x) => `${m[1]}${x}${m[3]}`.toLowerCase()) : null; };
+function excluder(globs = [...config().index.exclude, ...config().index.output]) {
   const names = new Set();
   const res = [];
-  for (const g of config().index.exclude) {
-    const m = /^\*\*\/([^*?{}/]+)\/\*\*$/.exec(g);
-    if (m) names.add(m[1].toLowerCase()); else res.push(globRe(g));
-  }
+  for (const g of globs) { const f = folders(g); if (f) for (const x of f) names.add(x); else res.push(globRe(g)); }
   return (p, isDir) => (isDir && names.has(p.slice(p.lastIndexOf('/') + 1).toLowerCase())) || res.some((r) => r.test(isDir ? `${p}/` : p) || (isDir && r.test(`${p}/x`)));
 }
 
@@ -117,8 +124,18 @@ function* walk(dir, skip) {
   for (const e of entries) {
     const full = path.join(dir, e.name);
     const p = rel(full);
-    if (e.isDirectory()) { if (!skip(p, true)) yield* walk(full, skip); } else if (e.isFile() && !skip(p, false)) yield { full, p };
+    // Where a link leads is walked already or is somebody else's, so only its name counts.
+    if (e.isDirectory()) { if (!skip(p, true)) yield* walk(full, skip); } else if ((e.isFile() || e.isSymbolicLink()) && !skip(p, false)) yield { full, p, link: e.isSymbolicLink() };
   }
+}
+
+// Whether some folder on the way to a file, or the file itself, is left out.
+const hides = (skip, p) => skip(p, false) || p.split('/').slice(0, -1).some((_, i, all) => skip(all.slice(0, i + 1).join('/'), true));
+// What git tracks in the folders that usually hold only what a build wrote.
+function* tracked(base, only = ['--', ...config().index.output.map((g) => `:(glob,icase)${g}`)]) {
+  if (!config().index.output.length) return;
+  const list = tryGit(base, ['ls-files', '-z', '--recurse-submodules', ...only]), skip = excluder(config().index.exclude);
+  for (const f of (list || '').split('\0')) if (f && !hides(skip, rel(path.join(base, f)))) yield { full: path.join(base, f), p: rel(path.join(base, f)) };
 }
 
 // Base classes and interfaces named in a type's header.
@@ -158,32 +175,39 @@ export async function declarations(p, text) {
 function writer(db, plugs) {
   const q = {
     delSym: db.prepare('SELECT id FROM symbols WHERE file=?'), delName: db.prepare('DELETE FROM names WHERE rowid=?'), delSyms: db.prepare('DELETE FROM symbols WHERE file=?'),
-    delLinks: db.prepare('DELETE FROM links WHERE file=?'), delBody: db.prepare('DELETE FROM body WHERE rowid=?'), delFile: db.prepare('DELETE FROM files WHERE id=?'),
-    addFile: db.prepare('INSERT INTO files(path,base,ext,size,mtime,lines,tag) VALUES(?,?,?,?,?,?,?)'), addSym: db.prepare('INSERT INTO symbols(file,kind,name,parent,line,end,sig) VALUES(?,?,?,?,?,?,?)'),
-    addName: db.prepare('INSERT INTO names(rowid,words) VALUES(?,?)'), addLink: db.prepare('INSERT INTO links(kind,src,dst,file,line,note) VALUES(?,?,?,?,?,?)'), addBody: db.prepare('INSERT INTO body(rowid,text) VALUES(?,?)'),
+    delLinks: db.prepare('DELETE FROM links WHERE file=?'), delBody: db.prepare('DELETE FROM body WHERE rowid=?'), delAbout: db.prepare('DELETE FROM about WHERE rowid=?'), delTouched: db.prepare('DELETE FROM touched WHERE file=?'), delFile: db.prepare('DELETE FROM files WHERE id=?'),
+    addFile: db.prepare('INSERT INTO files(id,path,base,ext,size,mtime,lines,tag) VALUES(?,?,?,?,?,?,?,?)'), addSym: db.prepare('INSERT INTO symbols(file,kind,name,parent,line,end,sig) VALUES(?,?,?,?,?,?,?)'),
+    addName: db.prepare('INSERT INTO names(rowid,words) VALUES(?,?)'), addLink: db.prepare('INSERT INTO links(kind,src,dst,file,line,note) VALUES(?,?,?,?,?,?)'), addBody: db.prepare('INSERT INTO body(rowid,text) VALUES(?,?)'), addAbout: db.prepare('INSERT INTO about(rowid,base,dir,names) VALUES(?,?,?,?)'),
   };
   const kb = value('index.file');
   const limit = kb === null ? Infinity : kb * 1024;
-  function drop(id) {
+  // Keep history attached to the same file number when its contents change.
+  function drop(id, gone = true) {
     for (const s of q.delSym.all(id)) q.delName.run(s.id);
-    q.delSyms.run(id); q.delLinks.run(id); q.delBody.run(id); q.delFile.run(id);
+    q.delSyms.run(id); q.delLinks.run(id); q.delBody.run(id); q.delAbout.run(id); q.delFile.run(id); if (gone) q.delTouched.run(id);
   }
-  function add(full, p, st) {
+  function add(full, p, st, link = false, number = null) {
     const ext = path.extname(p).toLowerCase();
-    const text = isText(ext) && st.size <= limit ? read(full) : null;
+    const got = link ? null : source(full, limit), text = got ?? null;
     let found = { symbols: [], links: [] };
-    let tag = '';
+    let tag = got === undefined ? 'large' : '';
     if (text !== null) {
-      for (const a of plugs) { const r = a.extract?.(p, ext, text, defaultExtract); if (r) { found = r; tag = r.tag || ''; break; } found.none = true; }
-      if (found.none || !plugs.length) found = defaultExtract(text, ext);
+      // One file that can't be taken apart stays findable by its words. It never costs the project its whole index.
+      try {
+        for (const a of plugs) { const r = a.extract?.(p, ext, text, defaultExtract); if (r) { found = r; tag = r.tag || ''; break; } found.none = true; }
+        if (found.none || !plugs.length) found = defaultExtract(text, ext);
+      } catch (e) { found = { symbols: [], links: [] }; tag = ''; logError(e, `index ${p}`); }
     }
     let lines = 0;
     if (text !== null) { lines = 1; for (let k = text.indexOf('\n'); k >= 0; k = text.indexOf('\n', k + 1)) lines += 1; }
-    const id = Number(q.addFile.run(p, path.posix.basename(p).toLowerCase(), ext, st.size, Math.round(st.mtimeMs), lines, tag).lastInsertRowid);
+    const id = Number(q.addFile.run(number, p, path.posix.basename(p).toLowerCase(), ext, st.size, Math.round(st.mtimeMs), lines, tag).lastInsertRowid);
+    const names = new Set(), at = p.lastIndexOf('/') + 1, split = (t) => words(t).join(' ');
     for (const s of found.symbols || []) {
       const sid = Number(q.addSym.run(id, s.kind, s.name, s.parent || '', s.line, s.end, s.sig || '').lastInsertRowid);
-      q.addName.run(sid, words(`${s.name} ${s.label || ''}`).join(' '));
+      const own = words(`${s.name} ${s.label || ''}`); for (const w of own) names.add(w);
+      q.addName.run(sid, own.join(' '));
     }
+    q.addAbout.run(id, split(p.slice(at).replace(/\.\w+$/, '')), split(p.slice(0, at)), [...names].join(' '));
     for (const l of found.links || []) q.addLink.run(l.kind, l.src, l.dst, id, l.line || 0, l.note || '');
     if (text !== null) q.addBody.run(id, text);
   }
@@ -204,6 +228,7 @@ async function build(plugs, { full = false, log = () => {} }) {
     const skip = excluder();
     for (const a of plugs) await a.prepare?.({ root: ROOT, config: config() });
     let added = 0, changed = 0, seen = 0, bytes = 0, known;
+    const met = new Set(); // two roots may lie in each other
     db.exec('BEGIN');
     try {
       if (anew) empty(db);
@@ -212,29 +237,39 @@ async function build(plugs, { full = false, log = () => {} }) {
       for (const r of config().index.roots) {
         const base = abs(r);
         if (!fs.existsSync(base)) { log(`Skipped ${r}: it does not exist here.`); continue; }
-        for (const { full: file, p } of walk(base, skip)) {
-          if (plugs.some((a) => a.skip?.(p))) continue;
+        for (const { full: file, p, link } of [walk(base, skip), tracked(base)].flatMap((g) => [...g])) {
+          if (plugs.some((a) => a.skip?.(p)) || met.has(p)) continue;
+          met.add(p);
           let st;
           try { st = fs.statSync(file); } catch { continue; }
+          if (link && !st.isFile()) continue;
           seen += 1;
           const old = known.get(p);
           if (old) {
             known.delete(p);
             if (old.size === st.size && old.mtime === Math.round(st.mtimeMs)) continue;
-            w.drop(old.id); changed += 1;
+            w.drop(old.id, false); changed += 1;
           } else added += 1;
-          w.add(file, p, st);
+          w.add(file, p, st, link, old?.id);
           bytes += st.size;
           if ((added + changed) % 5000 === 0) log(`${added + changed} files indexed, ${Math.round((Date.now() - started) / 1000)} s`);
         }
       }
       for (const f of known.values()) w.drop(f.id);
       for (const a of plugs) await a.finish?.(db);
+      const { learnPast } = await import('./past.mjs');
+      db.exec('SAVEPOINT search_history');
+      try { learnPast(db); } catch (e) {
+        if (damaged(e)) throw e;
+        db.exec('ROLLBACK TO search_history');
+        logError(e, 'index past');
+      }
+      db.exec('RELEASE search_history');
       const set = db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)');
       set.run('format', FORMAT); set.run('built', now());
       db.exec('COMMIT');
     } catch (e) { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } throw e; }
-    if (anew || added + changed > seen / 2) { db.exec("INSERT INTO names(names) VALUES('optimize')"); db.exec("INSERT INTO body(body) VALUES('optimize')"); db.exec('PRAGMA optimize'); }
+    if (anew || added + changed > seen / 2) { db.exec("INSERT INTO names(names) VALUES('optimize')"); db.exec("INSERT INTO body(body) VALUES('optimize')"); db.exec("INSERT INTO about(about) VALUES('optimize')"); db.exec('PRAGMA optimize'); }
     const symbols = db.prepare('SELECT count(*) n FROM symbols').get().n;
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
     return { files: seen, added, changed, removed: known.size, symbols, bytes, ms: Date.now() - started };
@@ -258,10 +293,10 @@ export async function updateFiles(list) {
     for (const f of todo) {
       const p = rel(f);
       const old = db.prepare('SELECT id FROM files WHERE path=?').get(p);
-      if (old) w.drop(old.id);
-      const parts = p.split('/');
-      const hidden = skip(p, false) || parts.slice(0, -1).some((_, i) => skip(parts.slice(0, i + 1).join('/'), true)) || plugs.some((a) => a.skip?.(p));
-      if (!hidden && fs.existsSync(f) && fs.statSync(f).isFile()) w.add(f, p, fs.statSync(f));
+      const hidden = (hides(skip, p) && ![...tracked(path.dirname(f), ['--', `:(literal)${path.basename(f)}`])].length) || plugs.some((a) => a.skip?.(p));
+      const st = hidden ? null : fs.statSync(f, { throwIfNoEntry: false }), there = st?.isFile();
+      if (old) w.drop(old.id, !there);
+      if (there) w.add(f, p, st, fs.lstatSync(f).isSymbolicLink(), old?.id);
       n += 1;
     }
     db.exec('COMMIT');

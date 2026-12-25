@@ -142,17 +142,17 @@ function wide(list, i) {
   // A text in front of a program, as PowerShell writes it, is run by it too.
   return PROGRAM.test(name) && !/h\.mjs$/.test(args[0] || '') && [...args, ...texts, ...(list[i - 1]?.name === '' ? list[i - 1].texts : [])].some((t) => INSIDE.test(t) || (LISTS.test(t) && ONE.test(t))) ? `${FOLDERS} from inside a program` : '';
 }
-const RUNS = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd|python[\d.]*|py|node|deno|bun|ruby|perl|php)$/;
+const SHELLS = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)$/;
 
 // What holds for the harness's own commands too.
-export function checkDoor(cmd) { const why = door(cmd); return why ? { deny: why } : null; }
+export function checkDoor(cmd, list) { const why = door(cmd, list); return why ? { deny: why } : null; }
 export function checkCommand(cmd, role = '', cwd = ROOT) {
-  const g = config().guard, shut = checkDoor(cmd);
+  const g = config().guard, list = calls(cmd), shut = checkDoor(cmd, list);
   if (g.harnessOnly.includes(role) && !isHarnessCommand(cmd)) return { deny: `A ${role} runs nothing but h. Give this command to a worker.` };
   if (shut) return shut;
-  const list = calls(cmd); let told = cmd;
+  let told = cmd;
   // A text that is only written somewhere may speak about anything. One that a program runs is part of the command.
-  list.forEach((c, i) => { const by = c.name ? c : list[i + 1]; if (by && (!RUNS.test(by.name) || /h\.mjs$/.test(by.args[0] || ''))) for (const t of c.texts) told = told.replace(t, () => ''); });
+  list.forEach((c, i) => { const by = c.name ? c : list[i + 1]; if (by && (!(SHELLS.test(by.name) || PROGRAM.test(by.name)) || /h\.mjs$/.test(by.args[0] || ''))) for (const t of c.texts) told = told.replace(t, () => ''); });
   for (const r of g.commands) {
     if (!new RegExp(r.match, 'i').test(told) || (r.unless && new RegExp(r.unless, 'i').test(told))) continue;
     if (r.roles && !r.roles.includes(role || 'main')) continue;
