@@ -39,13 +39,18 @@ export function targets() {
   // A cause is answered by an accepted change of the Agnostic Harness, or by one accepted here for it; a change answer counts
   // only while its test is still here and still passes. A cause that no check can answer is shown apart and never counts.
   const last = (id) => answers().filter((x) => x.cause === id).at(-1);
-  const holds = (id) => { const x = last(id); return !!x?.change && !!x.test && fs.existsSync(path.join(HOME, x.test)) && runIn(ROOT, `.harness/${x.test}`); };
+  // Here a cause stays answered only while its test still runs and passes here, and while it fails at the parent commit of its change.
+  const holds = (id) => { const x = last(id), up = upstream(); return !!x?.change && !!x.test && !!x.commit && !!up.root && fs.existsSync(path.join(HOME, x.test)) && tieHere(x) && runIn(ROOT, `.harness/${x.test}`) && failed(ver(up.root, `${x.commit}^`, x.test, 'before')); };
+  const tieHere = (x) => !!x.names && (fs.existsSync(path.join(HOME, x.test)) && fs.readFileSync(path.join(HOME, x.test), 'utf8').includes(x.names));
+  // In a child only the change tied to the cause by answer counts. In the Agnostic Harness itself an accepted change of its own counts while its test passes.
+  const adoptedHere = (id) => done.some((c) => c.for === id && c.state === 'accepted' && !!c.kase && fs.existsSync(path.join(HOME, c.kase)) && runIn(ROOT, `.harness/${c.kase}`));
   const causes = reviews().filter((r) => r.cause && !['outside', 'unclear'].includes(r.part));
-  const answered = new Map(causes.map((r) => [r.id, done.some((c) => c.for === r.id && c.state === 'accepted') || holds(r.id)]));
+  const answered = new Map(causes.map((r) => [r.id, config().agnostic ? holds(r.id) : adoptedHere(r.id)]));
   const open = causes.filter((r) => !answered.get(r.id) && !last(r.id)?.impossible);
   add('Causes behind the human\'s complaints that no check answers yet:', open.map((r) => `${r.id} [${r.part}] ${r.cause}`));
   add('No check can exist for these (shown apart; they do not count as answered):', causes.filter((r) => !answered.get(r.id) && last(r.id)?.impossible).map((r) => `${r.id} [${r.part}] ${r.cause} | no check can exist: ${last(r.id).impossible}`));
-  add('Order, for each open cause:', open.length ? ['1. in the Agnostic Harness: h improve start "<weakness>" --case tests/<name>.test.mjs --expect "<result>", then h improve check <H-id> once the test fails before and passes after', '2. here: h sync (brings the accepted change and its test file)', '3. here: h improve answer <M-id> --change <H-id> --test tests/<name>.test.mjs', '   or: h improve answer <M-id> --impossible "<one line why no check can exist>"'] : []);
+  add('Answered, with the line of the test that names the case each one prevents:', causes.filter((r) => answered.get(r.id) && last(r.id)?.names).map((r) => `${r.id} [${r.part}] ${r.cause} | ${last(r.id).names}`));
+  add('Order, for each open cause:', open.length ? ['1. in the Agnostic Harness: h improve start "<weakness>" --case tests/<name>.test.mjs --expect "<result>", then h improve check <H-id> once the test fails before and passes after', '2. here: h sync (brings the accepted change and its test file)', '3. here: h improve answer <M-id> --change <H-id> --test tests/<name>.test.mjs --names "<a line of that test that names the case it prevents>"', '   or: h improve answer <M-id> --impossible "<one line why no check can exist>"'] : []);
   add('The human\'s open requests:', asks().filter((a) => a.t === 'ask' && a.state === 'open').map((a) => `${a.id} ${a.text}`));
   const errors = (read(path.join(STATE, 'errors.log')) || '').trim().split('\n').filter(Boolean);
   add('Errors inside the harness:', errors.length ? [`${plural(errors.length, 'entry', 'entries')} in ${path.relative(ROOT, path.join(STATE, 'errors.log')).replaceAll('\\', '/')}, the last: ${errors.at(-1)}`] : []);
@@ -132,13 +137,17 @@ export function history() {
 
 // A cause is answered only by a change the Agnostic Harness accepted that has arrived here, with a test here that passes
 // now and fails before the change. Only the change's id comes down; nothing about the cause or the human goes up.
-const runIn = (dir, file) => spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { cwd: dir, encoding: 'utf8', timeout: 240000 }).status === 0;
+// Node runs an empty test file as one passing test of its own, so that row is not counted: a test runs only when it has tests of its own.
+const runOut = (dir, file) => { const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { cwd: dir, encoding: 'utf8', timeout: 240000 }); const rows = [...(r.stdout || '').matchAll(/^\s*(not ok|ok) \d+ - (.*)$/gm)].filter((m) => !m[2].trim().endsWith(path.basename(file)) && !/ # (SKIP|TODO)/i.test(m[2])); return { status: r.status, ran: rows.length, passed: rows.filter((m) => m[1] === 'ok').length }; };
+const passes = (o) => o.status === 0 && o.ran >= 1 && o.passed === o.ran;
+const failed = (o) => o.status !== 0;
+const runIn = (dir, file) => passes(runOut(dir, file));
 // Fixed folders under the ledger, overwritten each time (exportHarness overwrites), so nothing is left to delete.
-const ver = (root, commit, test, tag) => { const dir = path.join(LEDGER, 'verify', tag); const folder = exportHarness(root, commit, dir); fs.mkdirSync(path.dirname(path.join(folder, test)), { recursive: true }); fs.copyFileSync(path.join(HOME, test), path.join(folder, test)); return runIn(dir, `.harness/${test}`); };
-export function answer(cause, { change, test, impossible } = {}) {
+const ver = (root, commit, test, tag) => { const dir = path.join(LEDGER, 'verify', tag); const folder = exportHarness(root, commit, dir); fs.mkdirSync(path.dirname(path.join(folder, test)), { recursive: true }); fs.copyFileSync(path.join(HOME, test), path.join(folder, test)); return runOut(dir, `.harness/${test}`); };
+export function answer(cause, { change, test, impossible, names } = {}) {
   if (!cause || cause === true || !reviews().some((r) => r.id === cause && r.cause)) throw new Problem(`No cause "${cause}" with a complaint here. Run: h improve`);
   if (impossible && impossible !== true) { put({ t: 'answer', cause, impossible }); return `${cause}: no check can exist, because ${impossible}. Shown as such; it does not count as answered.`; }
-  if (!change || change === true || !test || test === true) throw new Problem('Write: h improve answer <M-id> --change <H-id of the Agnostic Harness> --test tests/<name>.test.mjs, or --impossible "<one line>".');
+  if (!change || change === true || !test || test === true) throw new Problem('Write: h improve answer <M-id> --change <H-id of the Agnostic Harness> --test tests/<name>.test.mjs --names "<a line of that test that names the case it prevents>", or --impossible "<one line>".');
   const up = upstream();
   if (!up.root) throw new Problem(up.none || 'This project has no Agnostic Harness to take the change from.');
   if (!fs.existsSync(path.join(HOME, test))) throw new Problem(`.harness/${test} does not exist. Write the test first: it must fail without the change.`);
@@ -146,9 +155,11 @@ export function answer(cause, { change, test, impossible } = {}) {
   if (!hit) throw new Problem(`${change} is not in the accepted history of the Agnostic Harness.`);
   const base = readJson(path.join(HOME, 'base.json'), {}).commit;
   if (!base || tryGit(up.root, ['merge-base', '--is-ancestor', hit[0], base]) === null) throw new Problem(`${change} has not arrived here yet. Run: h sync`);
+  if (!names || names === true) throw new Problem('Name the case the test prevents: --names "<a line of the test that says which case it prevents>". A change is tied to a cause only through that line.');
   if (!runIn(ROOT, `.harness/${test}`)) throw new Problem(`.harness/${test} does not pass here with ${change}. Nothing is answered.`);
-  if (ver(up.root, `${hit[0]}^`, test, 'before')) throw new Problem(`.harness/${test} passes without ${change} too, so it does not show the cause. Nothing is answered.`);
-  put({ t: 'answer', cause, change, commit: hit[0], test });
+  if (!failed(ver(up.root, `${hit[0]}^`, test, 'before'))) throw new Problem(`.harness/${test} does not fail without ${change} (it passes, or runs no test of its own), so it does not show the cause. Nothing is answered.`);
+  if (!fs.readFileSync(path.join(HOME, test), 'utf8').includes(names)) throw new Problem(`${names} is not in .harness/${test}. Nothing is answered.`);
+  put({ t: 'answer', cause, change, commit: hit[0], test, names });
   return `${cause} is answered by ${change}: .harness/${test} fails before the change and passes with it.`;
 }
 // A change made before improve start existed counts only with a test that fails before its commit and passes at it.
@@ -157,7 +168,7 @@ export function adopt(commit, { case: kase, expect } = {}) {
   const sha = tryGit(ROOT, ['rev-parse', '--verify', '-q', `${commit}^{commit}`]);
   if (!sha) throw new Problem(`No commit "${commit}" here.`);
   if (!fs.existsSync(path.join(HOME, kase))) throw new Problem(`.harness/${kase} does not exist. Write the test first.`);
-  if (ver(ROOT, `${sha}^`, kase, 'before') || !ver(ROOT, sha, kase, 'after')) throw new Problem(`.harness/${kase} must fail before ${sha.slice(0, 10)} and pass at it. Nothing is adopted.`);
+  if (!failed(ver(ROOT, `${sha}^`, kase, 'before')) || !passes(ver(ROOT, sha, kase, 'after'))) throw new Problem(`.harness/${kase} must fail before ${sha.slice(0, 10)} and pass at it. Nothing is adopted.`);
   const weak = git(ROOT, ['log', '-1', '--format=%s', sha]);
   const id = newId('H', readLines(FILE).map((e) => e.id));
   put({ t: 'start', id, weak, kase, expect, signal: '', for: '', before: rates(0), adopted: true });
