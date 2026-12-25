@@ -13,6 +13,8 @@ const recent = (l) => Object.fromEntries(Object.entries(l).filter(([, t]) => Dat
 export const anyOpen = () => Object.values(load().open).some((t) => Date.now() - t < DAY);
 // Whether this conversation began under the harness, so that everything the harness brings along is there for it.
 export const served = (id) => !!load().served[id];
+// Whether the harness ever heard of it.
+export const known = (id) => { const s = load(); return !!(s.served[id] || s.open[id]); };
 // The app needs a moment to pick up new hooks, and in that moment nothing is guarded. So where conversations were held before
 // the harness, commands come first, and the first message finds everybody at their post.
 export function arrive() {

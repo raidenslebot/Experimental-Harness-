@@ -15,7 +15,10 @@ const said = (a, from = 0) => a._.slice(from).join(' ').trim();
 // The longer text that came with a command, from the call or from the pipe.
 const given = () => { const w = caller(); if (w.resident) return w.text || ''; if (process.stdin.isTTY) return ''; try { return fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, ''); } catch { return ''; } };
 const act = (a, actions, use) => { const f = actions[a._[0]]; if (!f) throw new Problem(use); return f(); };
-const tier1 = () => { if (caller().id) throw new Problem('Only tier 1 does that. Tell your lead what you found.'); };
+const tier1 = () => {
+  if (caller().id) throw new Problem('Only tier 1 does that. Tell your lead what you found.');
+  if (caller().unsure) throw new Problem('Only tier 1 does that, and nobody can say whose step this is: it came out of a script, or the shell put its words together. Write the command out word for word in a step of your own, with a longer text behind <<\'EOF\', or ask through the tool h.');
+};
 
 export const commands = {
   // Finding things without guessing or reading whole files
