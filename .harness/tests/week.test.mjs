@@ -94,8 +94,21 @@ test('tier 1 hears the goal of this window, and nobody is held back unless it de
   assert.match(text, /Goal: 2\d% \(not 95%, because of the week\)/); assert.match(text, /a whole 5-hour window costs 18 to 22% of the week/); assert.match(text, /the week is used up around/);
   assert.match(say(p), /5-hour limit 60% used, goal 2\d%.*Weekly limit 42% used, goal 95% at .*An even week lets this window go to 2\d%\. This window is at 60%, so the work is [67]\.?\d* points of the week ahead\. Go easy/);
   const q = project(t, {}, { values: { ...VALUES, 'week.ahead': 3 } }); readings(q, list);
-  assert.match(start(q), /nobody new starts in this window, whoever is at work goes on.*decide week\.ahead anew/s); assert.equal(start(q, 'judge'), ''); assert.equal(work(q), '');
+  assert.match(start(q), /new work goes to the open outside providers first.*whoever is at work goes on.*decide week\.ahead anew/s); assert.equal(start(q, 'judge'), ''); assert.equal(work(q), '');
   assert.equal(p.errors() + q.errors(), '');
+});
+test('with the week ahead the output names the outside providers and larger steps, and holds no stop or wait', (t) => {
+  const now = Date.now(), r = now + 4 * H, w = now + 6.5 * DAY, list = [[now - 50 * MIN, 0, r, 30, w], [now - MIN, 60, r, 42, w]];
+  const forbidden = /\b(stop|stops|stopped|wait|waits|waiting|pause|pauses|rest|rests|resting|hold|holds|held|halt|halts|nobody|no more|start more|until it is back)\b/i;
+  for (const ahead of [100, 3]) {
+    const p = project(t, {}, { values: { ...VALUES, 'week.ahead': ahead } }); readings(p, list);
+    const text = `${p.h(['usage'])}`, said = say(p);
+    assert.match(text, /open outside providers first/, `week.ahead ${ahead}: the outside providers`);
+    assert.match(text, /larger steps/, `week.ahead ${ahead}: the larger steps`);
+    assert.doesNotMatch(text, forbidden, `week.ahead ${ahead}: no stop or wait in h usage`);
+    assert.match(said, /open outside providers first/, `week.ahead ${ahead}: the line names the outside providers`);
+    assert.equal(p.errors(), '');
+  }
 });
 test('at the weekly goal only tier 1 works on, also when a new window has begun', (t) => {
   const now = Date.now(), w = now + DAY, p = project(t);

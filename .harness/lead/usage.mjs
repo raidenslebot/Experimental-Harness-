@@ -237,7 +237,7 @@ function weekAhead(p) {
   const w = p.week;
   if (!w || w.done) return '';
   const start = w.resets - WEEK, even = w.target * Math.min(1, Math.max(0, (realNow() - start) / (w.end - start)));
-  return w.used > even ? `The week is ${round(w.used - even)} points ahead of its even pace, which is ${round(even)}% now: nobody is given more work until it is back on that line.` : '';
+  return w.used > even ? `The week is ${round(w.used - even)} points ahead of its even pace, which is ${round(even)}% now. The work goes on: what is hands-on goes to the open outside providers first, and leaders take fewer, larger steps.` : '';
 }
 function weekRoom(p, ratio) {
   const ahead = weekAhead(p);
@@ -272,7 +272,7 @@ export function line() {
   if (p.alone) return `5-hour limit ${p.l.used}% used: tier 1 works alone until ${showTime(p.l.resets)}.${old}`;
   if (p.needed === null) return `5-hour limit ${p.l.used}% used.${old}`;
   const how = p.p === null ? '' : p.p <= 0 ? ` Nothing is being used right now. ${weekRoom(p, Infinity)}` : p.needed === 0 ? (weekAhead(p) ? ' ' + weekAhead(p) : '') : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` ${weekRoom(p, p.needed / p.p)}`;
-  const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' Nobody new starts in this window; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now.';
+  const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' The week is ahead: new work goes to the open outside providers first, and leaders take fewer, larger steps; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now.';
   return `5-hour limit ${p.l.used}% used, goal ${whole(p.target)}% in ${span(p.minutes)}.${how}${windowOver(p) ? ' ' + windowOver(p) : ''}${more ? ` ${more}${slow}` : ''}${old}`;
 }
 const aloneText = (p) => `${p.by === 'week' ? p.week.target : p.target}% ${p.by === 'week' ? 'of the week ' : ''}is reached. Everybody else finishes the step they are in, reports and rests primed with all they know. Tier 1 carries on alone until ${showUntil(p)}, in ${span((p.until - realNow()) / 6e4)}, with small steps and few of them, so that the rest lasts; then everybody goes on from where they were.`;
@@ -298,15 +298,15 @@ export function report({ detail = false } = {}) {
   if (p.target === null || p.lead === null) out.push('usage.target and usage.lead are undecided: h values');
   else if (p.alone) out.push(aloneText(p));
   else {
-    if (p.minutes <= 0) out.push(p.room > 0 ? `Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.` : `Less than ${p.lead} minutes are left, and this window is past its goal by ${round(-p.room)}%. Nothing more is started for it.`);
+    if (p.minutes <= 0) out.push(p.room > 0 ? `Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.` : `Less than ${p.lead} minutes are left, and this window is past its goal by ${round(-p.room)}%. Its work carries on in the next window.`);
     else {
       out.push(`Goal: ${whole(p.target)}%${p.by === 'week' ? ` (not ${p.full}%, because of the week)` : ''} at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}.${p.needed > 0 ? ` That takes ${round(p.needed)}% per minute.` : ''}${windowOver(p) ? ' ' + windowOver(p) : ''}`);
-      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: nobody new starts in this window, whoever is at work goes on.` : `That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.${weekAhead(p) ? ' ' + weekAhead(p) : ''}`);
+      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: new work goes to the open outside providers first, and leaders take fewer, larger steps; whoever is at work goes on.` : `That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.${weekAhead(p) ? ' ' + weekAhead(p) : ''}`);
       else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : weekRoom(p, p.needed / p.p)}` : `Nothing is being used right now. ${weekRoom(p, Infinity)}`);
     }
     if (detail) {
       const e = estimated(p.l);
-      if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new tokens (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. ${p.room > 0 ? `The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}.` : `This window is past its goal, so no more tasks fit in it.`} Use on other computers or in the cloud moves the percentage without showing up here.`);
+      if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new tokens (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. ${p.room > 0 ? `The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}.` : `This window is past its goal, so its tasks go to the next window.`} Use on other computers or in the cloud moves the percentage without showing up here.`);
       const by = Object.entries(e?.by || {}).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), sum = by.reduce((n, [, c]) => n + c, 0);
       if (sum) out.push(`Counted here between the first and the last reading of this window: ${by.map(([s, c]) => `${s} ${whole((c / sum) * 100)}%`).join(', ')}, by list price.${by.length === 1 && e.moved > 0 ? ` One percent of the window stood for $${round(sum / e.moved)} of it.` : ''}`);
     }
