@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
 import { calls } from '../prove/shell.mjs';
 import { project, refusal } from './helper.mjs';
@@ -80,6 +82,25 @@ test('what the harness writes itself is written by nobody else, in any of the us
   const FINE = [`cat ${V}`, `tail -n 3 ${V} > a.txt`, `cp ${V} copy.jsonl`, `grep slots ${V} | sort > out.txt 2>&1`, 'rm .harness/state/errors.log', 'echo x > .harness/state/briefs/a.md', `node -e "console.log(require('fs').readFileSync('${V}', 'utf8'))"`, `node -e "const fs = require('fs'); fs.writeFileSync('a.txt', fs.readFileSync('${V}', 'utf8'))"`, `python3 -c "print(open('${V}').read())"`, `git add ${V} && git commit -m "values"`,
     'echo x > "$T/.harness/state/x"', `git commit -m "write to ${V} by hand is refused"`, text('cat > notes.md', `echo x >> ${V}`), 'cd "$T" && echo x > .harness/state/x', 'node build.mjs > out.txt', 'npm test -- .harness/tests/values.test.mjs', 'node --test .harness/tests/core.test.mjs'];
   for (const c of FINE) assert.equal(why(c), '', c);
+  // The project and the file by every name they go by; on Windows also with a drive letter, either way round, and as Git Bash writes it.
+  const drive = (s) => [p.dir, s, s[0].toLowerCase() + s.slice(1), `/${s[0].toLowerCase()}${s.slice(2)}`], home = path.relative(os.homedir(), p.dir);
+  const roots = [...(process.platform === 'win32' ? drive(p.dir.replaceAll('\\', '/')) : [p.dir]), '$CLAUDE_PROJECT_DIR', '${CLAUDE_PROJECT_DIR}', '$env:CLAUDE_PROJECT_DIR',
+    ...(path.isAbsolute(home) ? [] : ['~', '$HOME', '$env:USERPROFILE'].map((h) => `${h}/${home.replaceAll('\\', '/')}`))];
+  const ps = (command) => refusal(p.hook('PreToolUse', { tool_name: 'PowerShell', tool_input: { command } }));
+  for (const root of roots) {
+    const at = (f) => { const full = root.includes('\\') ? `${root}\\${f.replaceAll('/', '\\')}` : `${root}/${f}`; return full.startsWith('~') ? full : `"${full}"`; };
+    const all = root.startsWith('~') ? root : `"${root}"`, file = at(V), dir = at('.harness/ledger');
+    for (const c of [`echo x >> ${file}`, `cd ${all} && echo x >> ${V}`, `cd ${all}; printf x > ./${V}`, `cd ${dir} && echo x >> values.jsonl`]) assert.match(why(c), /harness writes this itself/, c);
+    for (const c of [`Set-Content -Path ${file} -Value x`, `'x' | Out-File -Append ${file}`, `Set-Location ${all}; Set-Content -Path ${V} -Value x`, `Set-Location -Path ${dir}; 'x' | Out-File values.jsonl`, `Set-Location ${dir}; Set-Content values.jsonl x`]) assert.match(ps(c), /harness writes this itself/, c);
+    for (const c of [`cat ${file}`, `cd ${all} && cat ${V}`, `cd ${dir} && cat values.jsonl`]) assert.equal(why(c), '', c);
+    for (const c of [`Get-Content ${file}`, `Set-Location ${all}; Get-Content ${V}`, `Set-Location ${dir}; Get-Content values.jsonl`]) assert.equal(ps(c), '', c);
+  }
+  // A ~ within a name is a letter like any other; at the start of a word, or behind a variable, only the shell knows the folder.
+  for (const c of [`echo x >> "$CLAUDE_PROJECT_DIR"/${V}`, `cd .harness/ledger~x/../ledger && echo x >> values.jsonl`, `cd "$CLAUDE_PROJECT_DIR/a~1/.." && echo x >> ${V}`]) assert.match(why(c), /harness writes this itself/, c);
+  for (const c of [`cd ~somebody && echo x > ${V}`, `cd "$CLAUDE_PROJECT_DIR/$T" && echo x > values.jsonl`, `cd "$(mktemp -d)" && echo x > ${V}`]) assert.equal(why(c), '', c);
+  // Knowing the folder lets no delete through that was refused while it was unknown.
+  for (const c of ['cd ~ && rm -f -r ..', 'cd ~/x && rm --force .', 'cd "$HOME/x" && rm --force ..', 'cd "$PWD/x" && rm --force .']) assert.notEqual(why(c), '', c);
+  assert.notEqual(ps('Set-Location ~; Remove-Item -Force ..'), '');
 });
 test('the words by which the app speaks to the harness, and those that say who asks, are nobody else\'s', (t) => {
   const p = project(t), H = 'node .harness/h.mjs', stop = `'{"hook_event_name":"SubagentStop","agent_type":"judge","last_assistant_message":"M-aaaa 900 5"}'`, main = {}, worker = { agent_id: 'w1', agent_type: 'worker' };

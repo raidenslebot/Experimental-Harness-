@@ -13,16 +13,29 @@ const RECORDS = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(
 // Briefs are written by hand, and the list of errors may be cleared once they are mended.
 export const kept = (file) => (isInside(file, STATE) && !isInside(file, BRIEFS) && !samePath(file, ERRORS)) || isInside(file, LEDGER) || (isInside(file, RECORDS) && /\.(?:jsonl|meta\.json)$/i.test(file));
 
-const project = (p) => slash(p).replace(/^(?:\$\{?(?:CLAUDE_PROJECT_DIR|env:CLAUDE_PROJECT_DIR)\}?|%CLAUDE_PROJECT_DIR%)(?=\/|$)/i, () => slash(ROOT));
-// Where a command stands after a cd to there, or nothing when only the shell can say.
-export const folder = (to, cwd) => (to && !/[$%*?{~]/.test(project(to)) ? placed(to, cwd) : null);
+// The names everybody knows for a folder, as they stand at the start of a word. $() is a program's answer: only the line that
+// writes there takes it for the present folder, a cd to there leads nobody knows where.
+const KNOWN = [[/^(?:\$\{?(?:CLAUDE_PROJECT_DIR|env:CLAUDE_PROJECT_DIR)\}?|%CLAUDE_PROJECT_DIR%)(?=\/|$)/i, ROOT], [/^(?:~|\$\{?HOME\}?|\$env:USERPROFILE|%USERPROFILE%)(?=\/|$)/i, os.homedir()], [/^(?:\$PWD|\$\{PWD\})(?=\/|$)/, '.']];
+// A word as [the folder such a name stands for, what was typed behind it]. Only what was typed is read as a shell reads it:
+// a real folder may carry any of these characters in its name, as Windows does with ~ when it writes a long name short.
+function parts(p) {
+  const t = slash(p);
+  for (const [name, at] of KNOWN) { const m = name.exec(t); if (m) return [slash(at), t.slice(m[0].length)]; }
+  return ['', t];
+}
+// Where a command stands after a cd to there, or nothing when only the shell can say. A ~ means that only at the start.
+export function folder(to, cwd) {
+  if (!to) return null;
+  const [head, typed] = parts(to);
+  return /[$%*?{]/.test(typed) || (!head && typed.startsWith('~')) ? null : placed(to, cwd);
+}
 // The file a word means, with the folders put in that everybody knows by a name.
 function placed(p, cwd) {
-  const t = project(p).replace(/^(?:~|\$\{?HOME\}?|\$env:USERPROFILE|%USERPROFILE%)(?=\/|$)/i, () => slash(os.homedir())).replace(/^(?:\$PWD|\$\{PWD\}|\$\(\)|\.)(?=\/|$)/, '.');
-  const full = process.platform === 'win32' ? t.replace(/^\/([a-z])(?=\/|$)/i, '$1:') : t;
-  if (/^[$%]/.test(full) || (cwd === null && !path.isAbsolute(full))) return null;
+  const [head, typed] = parts(p), here = head ? typed : typed.replace(/^\$\(\)(?=\/|$)/, '.');
+  const rest = !head && process.platform === 'win32' ? here.replace(/^\/([a-z])(?=\/|$)/i, '$1:') : here;
+  if ((!head && /^[$%]/.test(rest)) || (cwd === null && !path.isAbsolute(head + rest))) return null;
   // What stands before a pattern or a variable says enough about the folder.
-  return path.resolve(cwd ?? ROOT, full.replace(/[$%*?{].*$/s, ''));
+  return path.resolve(cwd ?? ROOT, head + rest.replace(/[$%*?{].*$/s, ''));
 }
 const VALUED = /^-(?:filepath|literalpath|path|destination|outfile|t|target-directory)$/i;
 const ALL = /^(?:tee|tee-object|out-file|set-content|add-content|clear-content|new-item|sc|ac|ni|clc|truncate|touch|shred|unlink|mv|move|move-item|mi|ren|rename|rename-item|rni|rimraf)$/, LAST = /^(?:cp|copy|copy-item|cpi|install|ln|rsync|scp|xcopy)$/;

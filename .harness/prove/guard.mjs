@@ -162,10 +162,11 @@ export function checkCommand(cmd, role = '', cwd = ROOT) {
     if (r.ask) return { ask: r.ask };
     if (r.note) return { note: r.note };
   }
-  let at = cwd, forged = false;
+  let at = cwd, forged = false, read = false;
   for (const [i, c] of list.entries()) {
-    if (/^(?:cd|chdir|pushd|popd|set-location|sl)$/.test(c.name)) { at = folder(c.args.find((a) => !a.startsWith('-')), at); continue; }
-    const why = never(c, at);
+    if (/^(?:cd|chdir|pushd|popd|set-location|sl)$/.test(c.name)) { const to = c.args.find((a) => !a.startsWith('-')); at = folder(to, at); read ||= /[$%~]/.test(to || ''); continue; }
+    // Where a name or a ~ had to be read to know the folder, a delete is also judged as if nobody knew it.
+    const why = never(c, at) || (read && never(c, null));
     if (why) return { deny: why };
     forged ||= byHand(list, i, at);
   }
