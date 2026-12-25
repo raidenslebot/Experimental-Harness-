@@ -60,6 +60,8 @@ export const DEFAULTS = {
   orders: {},
   // Lines of work the project declares as standing, by name. Watch says when one has nobody on it. Nothing declared, nothing said.
   standing: [],
+  // The number the project watches for a standstill: { name, target, command | files + committed }. Nothing named, nothing read.
+  pulse: null,
   // Numbers and choices are not here. Tier 1 decides them, with reasons: h values
 };
 
