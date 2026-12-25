@@ -6,7 +6,22 @@ import { value } from '../../core/values.mjs';
 import { short } from '../../core/util.mjs';
 import { once, quiet } from '../memo.mjs';
 
-export async function said(e) { e.notes.unshift(await quiet('usage', () => line())); return null; }
+// The same pace line from step to step, with nothing changing it: from the third step on, a line asks for the decision, and it
+// stays in view until the pace line changes. Nothing is taken away from the pace line itself.
+export function repeated(prev, text) {
+  if (!text) return { state: { text: '', n: 0 }, note: '' };
+  const n = text === prev.text ? prev.n + 1 : 1;
+  return { state: { text, n }, note: n >= 3 ? `The pace line has been the same for ${n} steps and nothing has changed it. Decide the pace: h values set with the line "usage.target = <percent> | why", or h usage set <percent> --resets <time>; or say in one line why it stays.` : '' };
+}
+let paceSaid = { text: '', n: 0 };
+export async function said(e) {
+  const text = await quiet('usage', () => line());
+  e.notes.unshift(text);
+  const r = repeated(paceSaid, text);
+  paceSaid = r.state;
+  if (r.note) e.notes.unshift(r.note);
+  return null;
+}
 export async function before(e) {
   const alone = await quiet('usage', () => tier1Only(), null);
   if (e.main) {
