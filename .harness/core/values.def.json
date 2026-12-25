@@ -79,7 +79,7 @@
   "what": "How many times in a row somebody may meet the same error before being told to change the method.",
   "judge": "The second try can be a correction. After that it is usually repetition."
  },
- "skills.line": { "what": "Most characters that a skill from outside this project keeps in the list tier 1 carries. This project's own skills keep every word.", "judge": "What it is for must still be clear; all the rest is read when the skill is used. An app with a hundred skills carries their full texts in every step." },
+ "skills.line": { "what": "Most characters that a skill from outside this project keeps in the list tier 1 carries. This project's own skills keep every word.", "judge": "What it is for must still be clear; all the rest is read when the skill is used. An app with a hundred skills carries their full texts in every step.", "app": true },
   "steps.single": {
   "what": "How many steps in a row may hold only one lookup before the harness points out that one call can hold many.",
   "judge": "Every step takes in everything the mind holds again. Low enough to save the next ones, high enough not to nag where each answer really decides the next question."
@@ -94,19 +94,19 @@
  },
  "budget.manager": {
   "what": "Tokens one manager may use. What it reads again from the cache doesn't count.",
-  "judge": "Managers live long, because they brief and review. 0 means no limit."
+  "judge": "Managers live long, because they brief and review. 0 means no limit.", "app": true
  },
  "budget.worker": {
   "what": "Tokens one worker may use. What it reads again from the cache doesn't count.",
-  "judge": "One well-cut task should fit. If many workers reach it, cut the tasks smaller before you raise it."
+  "judge": "One well-cut task should fit. If many workers reach it, cut the tasks smaller before you raise it.", "app": true
  },
  "budget.artist": {
   "what": "Tokens one artist may use. What it reads again from the cache doesn't count.",
-  "judge": "Looking at pictures costs much. 0 means no limit."
+  "judge": "Looking at pictures costs much. 0 means no limit.", "app": true
  },
  "budget.dreamer": {
   "what": "Tokens one dreamer may use. What it reads again from the cache doesn't count.",
-  "judge": "Dreaming is cheap and short. What costs is disproving, and that is a worker's task. 0 means no limit."
+  "judge": "Dreaming is cheap and short. What costs is disproving, and that is a worker's task. 0 means no limit.", "app": true
  },
  "budget.warn": {
   "what": "Share of the budget, from 0 to 1, at which somebody is told to finish and report.",
@@ -364,7 +364,7 @@
  },
  "voice.steps": {
   "what": "After how many steps a mind that lives long hears one more line of the voice.",
-  "judge": "What was said once fades with every step that follows. Too often, and it becomes noise."
+  "judge": "What was said once fades with every step that follows. Too often, and it becomes noise.", "app": true
  },
  "usage.target": {
   "what": "Share of the 5-hour limit, in percent, to have used when the last stretch begins. Then managers and workers stop and tier 1 works alone until the reset.",

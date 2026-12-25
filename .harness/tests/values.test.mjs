@@ -38,3 +38,9 @@ test('only tier 1 decides, and with everything decided it says so', (t) => {
   assert.match(`${p.ask('values set', 'answer.size = 1600 | x')}`, /Everything is decided/);
   assert.equal(Object.values(VALUES).every((v) => v !== undefined && v !== null), true);
 });
+test('a value that the part inside the app carries reaches it with the decision, not with some later step', (t) => {
+  const p = project(t), set = () => { const text = p.read('.claude/skills/harness-force/hooks/register.js'), number = (name) => Number(text.match(new RegExp(`"${name}":(\\d+)`))[1]); return { budget: JSON.parse(text.match(/"budget":(\{[^}]*\})/)[1]), skill: number('skill'), steps: number('steps') }; };
+  p.ask('values set', 'budget.worker = 4321 | x\nbudget.manager = 4322 | x\nbudget.artist = 4323 | x\nbudget.dreamer = 4324 | x\nskills.line = 123 | x\nvoice.steps = 45 | x');
+  const all = set(); assert.deepEqual(all.budget, { worker: 4321, manager: 4322, artist: 4323, dreamer: 4324 }); assert.equal(all.skill, 123); assert.equal(all.steps, 45);
+  for (const [line, there] of [['budget.worker = 5000 | x', (s) => s.budget.worker === 5000], ['budget.dreamer = 5001 | x', (s) => s.budget.dreamer === 5001], ['skills.line = 124 | x', (s) => s.skill === 124], ['voice.steps = 46 | x', (s) => s.steps === 46]]) { p.ask('values set', line); assert.ok(there(set()), line); }
+});
