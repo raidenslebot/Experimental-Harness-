@@ -42,29 +42,51 @@ export async function before(e) {
   }
   const bad = await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
   if (bad.length) return { kind: 'brief-returned', deny: `The brief points to things that don't exist, and the mind would build on them. Fix them (if something is to be created, say so in that line) and start again:\n- ${bad.join('\n- ')}` };
-  appendLine(EXPECTED, { t: Date.now(), role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id });
+  appendLine(EXPECTED, { t: Date.now(), role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id, session: e.session_id });
   return null;
 }
+// Starts that were asked for and those that came to life. The app says who was born, but not from which call: its own note on
+// a mind, which names the call, is written after this event. With one start open there is nothing to mix up; with several the
+// mind learns at its first step who it is, and there the app's note also puts right what was taken for granted here.
+const HOUR = 36e5;
+function starts() {
+  const rows = readLines(EXPECTED), of = new Map(rows.filter((x) => x.born).map((x) => [x.id, x.born])), taken = new Set(of.values()), asked = rows.filter((x) => x.use && !x.born);
+  return { of, all: asked, open: (role, session) => asked.filter((x) => x.role === role && !taken.has(x.use) && (!x.session || x.session === session) && Date.now() - x.t < HOUR) };
+}
+const claim = (e, use) => appendLine(EXPECTED, { t: Date.now(), born: use, id: e.agent_id });
+async function identity(e, m, parent, task) {
+  if (m && m.id !== e.agent_id) await quiet('born', () => bank.born(m.name, who(e)));
+  e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${parent ? ` Your lead is ${bank.byId(parent)?.name || parent}.` : ''}`);
+  // What the index knows about the names in the task saves the first round of looking.
+  if (task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(task, { budget: value('pack.size'), quiet: true })));
+}
+const named = (x) => (x?.name ? bank.named().get(x.name.toLowerCase()) : null);
 export async function born(e) {
-  const role = e.role;
-  const all = readLines(EXPECTED).filter((x) => x.role === role && !bornFrom.has(x.use)), meta = agentMeta(e.transcript_path, e.agent_id);
-  const x = all.find((y) => meta?.toolUseId && y.use === meta.toolUseId) || all[0];
-  if (x) bornFrom.add(x.use);
-  await quiet('minds', () => noteAgent('start', { ...e, agent_type: role }, { parent: x?.parent || '', task: meta?.description || '' }));
+  const role = e.role, s = starts(), open = s.open(role, e.session_id), meta = agentMeta(e.transcript_path, e.agent_id);
+  const x = meta?.toolUseId ? s.all.find((y) => y.use === meta.toolUseId) : open.length === 1 ? open[0] : null, parent = meta?.parentAgentId || x?.parent || '';
+  if (x) claim(e, x.use);
+  await quiet('minds', () => noteAgent('start', { ...e, agent_type: role }, { parent, task: meta?.description || '' }));
   if (role === 'judge') { e.notes.push(packet() || 'There is nothing to score.'); return null; }
   if (!OURS.includes(role)) return null;
-  const m = nameIn(meta?.description) || (x?.name && bank.named().get(x.name.toLowerCase())) || bank.byId(e.agent_id), most = budgetFor(role);
-  if (m && m.id !== e.agent_id) await quiet('born', () => bank.born(m.name, who(e)));
-  e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} tokens.` : ''}${x?.parent ? ` Your lead is ${bank.byId(x.parent)?.name || x.parent}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`);
-  // What the index knows about the names in the task saves the first round of looking.
-  if (x?.task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(x.task, { budget: value('pack.size'), quiet: true })));
-  e.notes.push(voice(role, e.agent_id));
+  const most = budgetFor(role), m = nameIn(meta?.description) || named(x) || bank.byId(e.agent_id);
+  if (x || m) await identity(e, m, parent, x?.task); else e.notes.push(`Who you are here and who leads you comes with your first step.`);
+  e.notes.push([most ? `Your budget: ${short(most)} tokens.` : '', config().orders[role] || ''].filter(Boolean).join(' '), voice(role, e.agent_id));
   return null;
 }
-const bornFrom = new Set();
+async function settle(e) {
+  const meta = agentMeta(e.transcript_path, e.agent_id);
+  if (!meta?.toolUseId || !once(e.agent_id, 'who')) return;
+  const s = starts(); if (s.of.get(e.agent_id) === meta.toolUseId) return;
+  const x = s.all.find((y) => y.use === meta.toolUseId), parent = meta.parentAgentId || x?.parent || '';
+  claim(e, meta.toolUseId);
+  await quiet('minds', () => noteAgent('start', { ...e, agent_type: e.role }, { parent, task: meta.description || '' }));
+  await identity(e, nameIn(meta.description) || named(x) || bank.byId(e.agent_id), parent, x?.task);
+}
 // At the first step the task is on record: what was proven here before and is close to it comes along.
 export async function first(e) {
-  if (e.main || !OURS.includes(e.role) || !once(e.agent_id, 'lessons')) return null;
+  if (e.main || !OURS.includes(e.role)) return null;
+  await quiet('who', () => settle(e));
+  if (!once(e.agent_id, 'lessons')) return null;
   const task = follow(agentFile(e.transcript_path, e.agent_id)).prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [];
   if (!found.length) return null;
   count('lessons', { n: found.length });
@@ -72,6 +94,8 @@ export async function first(e) {
   return null;
 }
 export async function report(e) {
+  // Somebody who answered without taking a step is somebody all the same.
+  if (OURS.includes(e.role)) await quiet('who', () => settle({ ...e, notes: [] }));
   const text = e.last_assistant_message || '', role = e.role;
   if (OURS.includes(role) && text.trim() && value('report.returns') !== null) {
     const f = follow(e.agent_transcript_path || agentFile(e.transcript_path, e.agent_id));

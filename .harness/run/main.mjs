@@ -13,7 +13,9 @@ export async function main(argv, input) {
       return 0;
     } catch (e) { logError(e, 'hook'); throw e; }
   }
+  // The app names the conversation in every shell it opens.
   let who = {}; try { who = JSON.parse(process.env.HARNESS_CALLER || '{}'); } catch { /* nobody known */ }
+  who.session ||= process.env.CLAUDE_CODE_SESSION_ID || '';
   const r = await within(who, () => run(argv));
   if (r.text) (r.ok ? process.stdout : process.stderr).write(`${r.text}\n`);
   return r.ok ? 0 : 1;

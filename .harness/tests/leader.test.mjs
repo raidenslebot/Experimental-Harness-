@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
-import { project, refusal } from './helper.mjs';
+import { context, project, refusal } from './helper.mjs';
 
 const said = (p, prompt, session_id) => { const r = spawnSync('node', [p.at('.harness/off.mjs'), 'said'], { cwd: p.dir, env: { ...process.env, ...p.env }, input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id, prompt }), encoding: 'utf8' }); return r.stdout ? JSON.parse(r.stdout).reason : ''; };
 const NOTE = '<project_claude_message session="x" thread_id="y">\n<relay from="coordinator">Commit the files. No, not like that, this is wrong!</relay>';
@@ -40,4 +40,22 @@ test('what is handed over from a shell belongs to the conversation that leads, n
   p.put('.harness/state/transcripts.jsonl', '{"session":"lead"}\n{"session":"other"}\n');
   p.h(['harvest'], 'rule: doors open slowly | "slowly please"\n');
   assert.equal(JSON.parse(p.read(at('lead'))).harvested, true); assert.equal(JSON.parse(p.read(at('other'))).harvested, false);
+  // The app names the conversation in the shell.
+  spawnSync('node', [p.at('.harness/h.mjs'), 'harvest'], { cwd: p.dir, env: { ...process.env, ...p.env, CLAUDE_CODE_SESSION_ID: 'other' }, input: 'rule: windows stay shut | "shut please"\n' }); assert.equal(JSON.parse(p.read(at('other'))).harvested, true);
+});
+test('two minds started at the same moment each learn their own name, lead and task, though the app says late which call was theirs', (t) => {
+  const p = project(t, { 'a.txt': 'x\n' }), CHARACTER = ['who', 'drive', 'sees', 'decides', 'refuses', 'craft', 'speaks', 'stuck'].map((k) => `${k}: what ${k} says here`).join('\n');
+  const ask = (use, description, prompt, by = {}) => p.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: use, tool_input: { subagent_type: 'manager', description, prompt }, ...by });
+  for (const n of ['Vulcan', 'Portunus']) p.ask(`summon "${n}" --tier manager --field "field of ${n}"`, CHARACTER);
+  ask('u1', 'Vulcan: the path', 'One.'); ask('u2', 'Portunus: the doors', 'Two.');
+  const told = ['m2', 'm1'].map((id) => context(p.pipe('SubagentStart', { agent_id: id, agent_type: 'manager' })));
+  for (const x of told) { assert.doesNotMatch(x, /Vulcan|Portunus/); assert.match(x, /comes with your first step/); }
+  p.meta('m1', { agentType: 'manager', toolUseId: 'u1', description: 'Vulcan: the path' }); p.meta('m2', { agentType: 'manager', toolUseId: 'u2', description: 'Portunus: the doors' });
+  const step = (id, role = 'manager') => context(p.pipe('PreToolUse', { agent_id: id, agent_type: role, tool_name: 'Read', tool_use_id: `r${id}`, tool_input: { file_path: p.at('a.txt') } }));
+  assert.match(step('m2'), /You are reached as "Portunus"/); assert.match(step('m1'), /You are reached as "Vulcan"/); assert.doesNotMatch(step('m1'), /You are reached as/, 'said once');
+  for (const [id, by] of [['w1', 'm1'], ['w2', 'm2']]) p.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: `u${id}`, tool_input: { subagent_type: 'worker', description: 'help', prompt: 'Do it.' }, agent_id: by, agent_type: 'manager' });
+  for (const id of ['w1', 'w2']) p.pipe('SubagentStart', { agent_id: id, agent_type: 'worker' });
+  for (const [id, by] of [['w1', 'm1'], ['w2', 'm2']]) p.meta(id, { agentType: 'worker', toolUseId: `u${id}`, description: 'help', parentAgentId: by });
+  assert.match(step('w2', 'worker'), /Your lead is Portunus/); assert.match(step('w1', 'worker'), /Your lead is Vulcan/);
+  assert.equal(p.errors(), '');
 });

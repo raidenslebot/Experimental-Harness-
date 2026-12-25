@@ -61,8 +61,8 @@ ${minds.length ? `Minds from before, still reachable with SendMessage under thei
 ${orders()}`.trim();
 }
 export async function harvest(text, who) {
-  // A command in a shell says itself whose it is; without that it is the conversation that leads, or the last one seen.
-  const session = who.session || process.env.CLAUDE_CODE_SESSION_ID || leader()?.session || readLines(path.join(STATE, 'transcripts.jsonl')).at(-1)?.session, m = session ? known(session) : null;
+  // Where nobody says whose it is, it is the conversation that leads, or the last one seen.
+  const session = who.session || leader()?.session || readLines(path.join(STATE, 'transcripts.jsonl')).at(-1)?.session, m = session ? known(session) : null;
   if (!text?.trim()) throw new Problem('Give the lines as the text: fact, trap, rule, decision, open, next. One per line, with " | " before the proof.');
   const good = [], bad = [];
   const id = (t) => words(t).slice(0, 5).join('-').slice(0, 60);
