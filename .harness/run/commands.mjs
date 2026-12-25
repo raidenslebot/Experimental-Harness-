@@ -56,6 +56,7 @@ export const commands = {
   decide: { use: 'decide "<decision>" --why "<reason>"', run: async (a) => (await part('ledger')).decide(said(a), a.why === true ? '' : a.why) },
   snap: { heavy: true, use: 'snap "<what this state is>"  keeps the current files, so that nothing is lost by trying', run: async (a) => (await part('ledger')).snap(said(a)) },
   away: { use: 'away <exact name> [<more>...]  takes files or folders out of the project; they can be taken back | away list  what is away, and where', run: async (a) => { const w = await part('away'), other = Object.keys(a).find((k) => k !== '_'); if (a._.length === 1 && a._[0] === 'list') return w.list(a.budget); if (other) throw new Problem(`--${other} is no name. If a file is called that, write ./--${other}`); if (!a._.length) throw new Problem(commands.away.use); return w.away(a._); } },
+  space: { use: 'space  shows the room on the drive and what the harness made in the temp folder | space clear  moves that into the harness\'s bin | space back <id>  takes it back', run: async (a) => (await import('../prove/space.mjs')).run(a._) },
   back: { use: 'back <id>  puts what was moved away where it came from', run: async (a) => (await part('away')).back(a._[0]) },
   now: { use: 'now  what the next conversation starts from; with text it is replaced', run: async (a) => { const l = await part('ledger'), t = said(a) || await given(); return t.trim() ? l.setNow(t) : l.resume(a.budget ? Number(a.budget) : undefined) || 'Nothing recorded yet.'; } },
   // Learning
