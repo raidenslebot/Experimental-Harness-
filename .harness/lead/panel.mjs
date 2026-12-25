@@ -28,6 +28,8 @@ export function panel() {
     tiers: { manager: tier(s.manager), worker: tier(s.worker) }, bank: { count: [...people.values()].filter((m) => m.state === 'banked').length, places: value('bank.manager') }, minds, waiting: pending().length, note: off() ? 'Switched off by the human' : null };
 }
 let wrote = 0;
+// A file from the future is as stale as an old one: the clock of the computer was set back.
+export const stale = (ms) => { const at = safe(() => fs.statSync(FILE).mtimeMs, 0); return Math.abs(Date.now() - at) > ms; };
 export function refresh(force) { if (!force && Date.now() - wrote < 1000) return; wrote = Date.now(); writeJson(FILE, panel()); }
 // The human's own hand. It asks nobody, works without tier 1, and still loses nothing: every mind is saved first.
 export function hand(what, a, b) {

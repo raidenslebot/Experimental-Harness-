@@ -13,7 +13,16 @@ import { adapters } from '../know/index.mjs';
 
 const said = (a, from = 0) => a._.slice(from).join(' ').trim();
 // The longer text that came with a command, from the call or from the pipe.
-const given = () => { const w = caller(); if (w.resident) return w.text || ''; if (process.stdin.isTTY) return ''; try { return fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, ''); } catch { return ''; } };
+// Text that came in through a pipe. A pipe that stays open with no text would hold the command for ever, so after a short silence it counts as empty.
+const PIPE_SILENCE = 2000;
+const piped = () => new Promise((done) => {
+  let text = '', timer = null;
+  const onData = (d) => { text += d; clearTimeout(timer); timer = setTimeout(finish, PIPE_SILENCE); };
+  const finish = () => { clearTimeout(timer); process.stdin.off('data', onData); process.stdin.off('end', finish); process.stdin.off('error', finish); process.stdin.pause(); done(text.replace(/^\uFEFF/, '')); };
+  process.stdin.setEncoding('utf8'); process.stdin.on('data', onData); process.stdin.on('end', finish); process.stdin.on('error', finish);
+  timer = setTimeout(finish, PIPE_SILENCE);
+});
+const given = async () => { const w = caller(); if (w.resident) return w.text || ''; if (process.stdin.isTTY) return ''; return piped(); };
 const act = (a, actions, use) => { const f = actions[a._[0]]; if (!f) throw new Problem(use); return f(); };
 const tier1 = () => {
   if (caller().id) throw new Problem('Only tier 1 does that. Tell your lead what you found.');
@@ -22,7 +31,7 @@ const tier1 = () => {
 
 export const commands = {
   // Many steps in one, and only the result comes back
-  do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(given(), a) },
+  do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(await given(), a) },
   // Finding things without guessing or reading whole files
   find: { use: 'find <name>  declarations: Owner.Name, the start of a name, or words. --in <folder> --kind class,method', run: async (a) => (await part('search')).find(said(a), a) },
   show: { use: 'show <Owner.Name | file:line | file:10-40 | file#Name>  just that code. --all --pick <n>', flags: ['all'], run: async (a) => (await part('search')).show(said(a), a) },
@@ -36,27 +45,27 @@ export const commands = {
   note: { use: 'note <file> "<digest>"  what a large file is for and where its important parts are; the next reader gets it first', run: async (a) => (await part('notes')).addNote(a._[0], said(a, 1)) },
   index: { use: 'index  brings the index up to date. --full builds it from nothing', heavy: true, flags: ['full'], run: async (a) => { const r = await (await part('index')).buildIndex({ full: !!a.full, log: (m) => process.stderr.write(`${m}\n`) }); return `${plural(r.files, 'file')}, ${plural(r.symbols, 'declaration')}: ${r.added} new, ${r.changed} changed, ${r.removed} gone, ${(r.ms / 1000).toFixed(1)} s`; } },
   // Proving
-  check: { use: 'check <file | ->  tests a report against the files: paths, lines, quotes, names, unproven wording', run: async (a) => { const t = a._[0] && a._[0] !== '-' ? read(abs(a._[0])) : given(); if (!t) throw new Problem('Give a file, or the text itself.'); const bad = await (await part('check')).checkText(t, { cwd: ROOT }); return bad.length ? bad.map((x) => `- ${x}`).join('\n') : 'Nothing in it is plainly wrong: what it names and can be looked up here exists. That proves nothing right; it only rules out invented references.'; } },
+  check: { use: 'check <file | ->  tests a report against the files: paths, lines, quotes, names, unproven wording', run: async (a) => { const t = a._[0] && a._[0] !== '-' ? read(abs(a._[0])) : await given(); if (!t) throw new Problem('Give a file, or the text itself.'); const bad = await (await part('check')).checkText(t, { cwd: ROOT }); return bad.length ? bad.map((x) => `- ${x}`).join('\n') : 'Nothing in it is plainly wrong: what it names and can be looked up here exists. That proves nothing right; it only rules out invented references.'; } },
   coverage: { use: 'coverage "<pattern>"  which of these files were really opened. --session <id>', run: coverage },
   // Solving
   try: { heavy: true, use: 'try start "<problem>" --target "<what perfect looks like>" --measure "<command, count or comparison>" | try log <P-id> "<what changed>" --score <0-100> --by "<how measured>" --gaps "<still wrong>" [--better "<other way>"] | try show, brief, done, reopen <P-id>', run: attempt },
   why: { use: 'why <P-id> "<cause>" [--of <C-id>] [--proof "<path:line or command>"], or --root | --fixed | --refuted <C-id> --proof "..."', run: async (a) => (await part('ledger')).why(a._[0], said(a, 1), a) },
   guess: { use: 'guess add "<guess>" --test "<cheapest check that would disprove it>" [--for <P-id>] | kill <G-id> "<evidence>" | confirm <G-id> "<evidence>" | list', flags: ['all'], run: async (a) => { const { guess } = await part('ledger'); return act(a, { add: () => guess.add(said(a, 1), a), kill: () => guess.settle(a._[1], 'dead', said(a, 2)), confirm: () => guess.settle(a._[1], 'fact', said(a, 2)), list: () => guess.list(a.all) }, commands.guess.use); } },
-  dream: { use: 'dream start "<what should become possible>" | add "<about>" (dreams as the text) | cross | kill <D-id> "<evidence>" | survives <D-id> "<evidence>" | list', run: async (a) => { const d = await part('dream'); return act(a, { start: () => d.start(said(a, 1)), add: () => d.add(said(a, 1), given()), cross: () => d.cross(), kill: () => d.settle(a._[1], 'dead', said(a, 2)), survives: () => d.settle(a._[1], 'survived', said(a, 2)), list: () => d.list() }, commands.dream.use); } },
+  dream: { use: 'dream start "<what should become possible>" | add "<about>" (dreams as the text) | cross | kill <D-id> "<evidence>" | survives <D-id> "<evidence>" | list', run: async (a) => { const d = await part('dream'); return act(a, { start: () => d.start(said(a, 1)), add: async () => d.add(said(a, 1), await given()), cross: () => d.cross(), kill: () => d.settle(a._[1], 'dead', said(a, 2)), survives: () => d.settle(a._[1], 'survived', said(a, 2)), list: () => d.list() }, commands.dream.use); } },
   decide: { use: 'decide "<decision>" --why "<reason>"', run: async (a) => (await part('ledger')).decide(said(a), a.why === true ? '' : a.why) },
   snap: { heavy: true, use: 'snap "<what this state is>"  keeps the current files, so that nothing is lost by trying', run: async (a) => (await part('ledger')).snap(said(a)) },
   away: { use: 'away <exact name> [<more>...]  takes files or folders out of the project; they can be taken back | away list  what is away, and where', run: async (a) => { const w = await part('away'), other = Object.keys(a).find((k) => k !== '_'); if (a._.length === 1 && a._[0] === 'list') return w.list(a.budget); if (other) throw new Problem(`--${other} is no name. If a file is called that, write ./--${other}`); if (!a._.length) throw new Problem(commands.away.use); return w.away(a._); } },
   back: { use: 'back <id>  puts what was moved away where it came from', run: async (a) => (await part('away')).back(a._[0]) },
-  now: { use: 'now  what the next conversation starts from; with text it is replaced', run: async (a) => { const l = await part('ledger'), t = said(a) || given(); return t.trim() ? l.setNow(t) : l.resume(a.budget ? Number(a.budget) : undefined) || 'Nothing recorded yet.'; } },
+  now: { use: 'now  what the next conversation starts from; with text it is replaced', run: async (a) => { const l = await part('ledger'), t = said(a) || await given(); return t.trim() ? l.setNow(t) : l.resume(a.budget ? Number(a.budget) : undefined) || 'Nothing recorded yet.'; } },
   // Learning
   eyes: { use: 'eyes mark <picture> <0-10> [--note "..."] | eyes marks | eyes ask --new <state>=<picture> (repeat) --of <file> (repeat)', run: async (a) => { const m = await part('eyes'); const [c, ...rest] = a._; if (c === 'marks') return m.marks().map((x) => `${x.score} ${x.file}`).join('\n') || 'No marks yet.'; if (c === 'mark') { tier1(); return m.mark(rest[0], rest[1], a.note || ''); } if (c === 'ask') { const news = Object.fromEntries(list(a.new).map((x) => x.split('=')).map(([s, ...p]) => [s, p.join('=')])), r = m.ask(news, list(a.of)); if (r.refuse) throw new Problem(r.refuse); return r.brief; } throw new Problem('eyes mark | eyes marks | eyes ask'); } },
   learn: { use: 'learn "<rule in one sentence>" --id <short-name> --when "<situation>" --proof "<evidence>" [--scope agnostic|user] [--files a,b] [--body "..."] [--expires 2027-01-31]', flags: ['force'], run: async (a) => { const r = (await part('lessons')).add(said(a), a); return `Recorded as "${r.id}" (${r.status}, ${r.scope}).${r.scope === 'agnostic' ? ' The Agnostic Harness gets it with the next exchange.' : ''}`; } },
   lessons: { use: 'lessons [words] | helped <id> | wrong <id> "<why>" | trust <id> | retire <id>', run: async (a) => { const l = await part('lessons'), id = a._[1]; const f = { helped: () => l.helped(id), wrong: () => l.wrong(id, said(a, 2)), trust: () => { tier1(); return l.trust(id); }, retire: () => l.retire(id) }[a._[0]]; return f && id ? f() : l.listing(said(a)); } },
-  gold: { use: 'gold [words]  why minds end up doing what they do, what controls it and why that works | gold add <id>, with end, why, control, works, proof, grade as lines of text', run: async (a) => { const g = await part('gold'); return a._[0] === 'add' ? g.add(a._[1], given()) : g.gold(said(a)); } },
+  gold: { use: 'gold [words]  why minds end up doing what they do, what controls it and why that works | gold add <id>, with end, why, control, works, proof, grade as lines of text', run: async (a) => { const g = await part('gold'); return a._[0] === 'add' ? g.add(a._[1], await given()) : g.gold(said(a)); } },
   library: { use: 'library <words>  searches collected skills, roles and commands | library use <skill>  copies one into this project', run: async (a) => { const l = await part('library'); return a._[0] === 'use' ? l.use(a._[1]) : l.library(said(a), a); } },
-  harvest: { use: 'harvest  hands over what an older conversation learned: lines fact, trap, rule, decision, open, next as the text', run: async () => (await part('takeover')).harvest(given(), caller()) },
+  harvest: { use: 'harvest  hands over what an older conversation learned: lines fact, trap, rule, decision, open, next as the text', run: async () => (await part('takeover')).harvest(await given(), caller()) },
   // Listening
-  review: { use: 'review <M-id>  prints a message and the review form; with the review as the text, checks and stores it', run: async (a) => { tier1(); return (await part('review')).review(a._[0], given()); } },
+  review: { use: 'review <M-id>  prints a message and the review form; with the review as the text, checks and stores it', run: async (a) => { tier1(); return (await part('review')).review(a._[0], await given()); } },
   human: { use: 'human  what they praise, complain about, asked for and decided, how well they are foreseen, how the score moved | human facts <M-id> | human import <file>', run: async (a) => { const k = await part('knowing'); return a._[0] === 'facts' ? k.facts(a._[1]) : a._[0] === 'import' ? (await part('record')).importMessages(abs(a._[1] || '')) : k.profile(); } },
   said: { use: 'said "<words>"  everything the human ever said about it, word for word, newest first | said <M-id>  one message whole | said  the newest', run: async (a) => (await part('said')).said(said(a), a) },
   asks: { use: 'asks  open requests | asks done <A-id> "<proof>" | asks dropped <A-id> "<their words>"', run: async (a) => { const s = await part('score'); if (a._[0]) { tier1(); return s.settle(a._[1], a._[0] === 'done' ? 'done' : 'dropped', said(a, 2)); } return s.openAsks().map((x) => `${x.id} ${x.text} ("${x.quote}")`).join('\n') || 'No open requests.'; } },
@@ -64,11 +73,11 @@ export const commands = {
   // Leading
   minds: { use: 'minds  slots, the bank and who is doing what, one line each. --all with those who are finished', flags: ['all'], run: async (a) => `${(await part('bank')).list()}\n${(await part('minds')).agents(a)}` },
   ground: { use: 'ground  who may change what right now, and who has changed what in a copy | ground <file, file#Name, src/ui/**>  whether that is free', run: async (a) => { const g = await part('ground'), w = caller(), names = g.claimed(`Changes: ${said(a)}`); if (!names.length) return g.listing(w.session); const { places, unclear } = await g.places(names), { same, near } = g.met(places, { session: w.session, giver: w.id }); return [...unclear, ...(same.length ? ['Not free:', ...g.told(same)] : ['Free.']), ...(near.length ? ['In the same files, in other parts:', ...g.told(near)] : [])].join('\n'); } },
-  summon: { use: 'summon "<Name>" --tier manager|worker|artist|dreamer --field "<what they are for>"  calls somebody into being; the character is the text', run: async (a) => (await part('bank')).summon(said(a), a, given()) },
-  adopt: { use: 'adopt <id> "<Name>" --tier <tier> --field "<what they know>"  gives a name to a mind that has none; the character is the text', run: async (a) => (await part('bank')).adopt(a._[0], said(a, 1), a, given(), caller()) },
+  summon: { use: 'summon "<Name>" --tier manager|worker|artist|dreamer --field "<what they are for>"  calls somebody into being; the character is the text', run: async (a) => (await part('bank')).summon(said(a), a, await given()) },
+  adopt: { use: 'adopt <id> "<Name>" --tier <tier> --field "<what they know>"  gives a name to a mind that has none; the character is the text', run: async (a) => (await part('bank')).adopt(a._[0], said(a, 1), a, await given(), caller()) },
   arm: { use: 'arm <Name>  wakes somebody from the bank with all they know. --light  character only, the rest through recall', flags: ['light'], run: async (a) => { tier1(); return (await part('bank')).arm(said(a), a, caller()); } },
   bank: { use: 'bank  who is there | bank <Name>  puts a primed mind away whole', run: async (a) => { const b = await part('bank'); if (!a._.length) return b.list(); tier1(); return b.bank(said(a), a.why); } },
-  merge: { use: 'merge <Name> <into Name>  two become one; what both knew stays findable. The text may say what is carried over', run: async (a) => { tier1(); return (await part('bank')).merge(a._[0], a._[1], given()); } },
+  merge: { use: 'merge <Name> <into Name>  two become one; what both knew stays findable. The text may say what is carried over', run: async (a) => { tier1(); return (await part('bank')).merge(a._[0], a._[1], await given()); } },
   delete: { use: 'delete <Name> "<why>"  takes the least valuable out of a full bank', run: async (a) => { tier1(); return (await part('bank')).remove(a._[0], said(a, 1)); } },
   recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them | recall me "<words>"  the same out of your own past, also what was condensed away', run: async (a) => (a._[0] === 'me' ? mine(said(a, 1), a) : (await part('bank')).recall(a._[0], said(a, 1), a)) },
   handover: { use: 'handover <Name or id>  the task word for word and everything done so far, for whoever goes on with it', run: async (a) => (await part('handover')).handover(said(a), caller()) },
@@ -127,7 +136,7 @@ async function values(a) {
   const v = await part('values');
   if (a._[0] !== 'set') return `${v.listing(await evidence(), said(a))}\nDecide with: h values set, and lines "name = number | why" as the text`;
   tier1();
-  const lines = said(a, 1) || given();
+  const lines = said(a, 1) || await given();
   if (!lines.trim()) throw new Problem('Give lines of the form: name = number | why');
   const { out, bad } = v.decideMany(lines), forApp = out.some((o) => v.definitions()[o.split(' =')[0]]?.app), written = forApp ? (await part('host')).generate() : '';
   if (bad.length) throw new Problem([...out.map((o) => `Decided: ${o}`), ...bad].join('\n'));

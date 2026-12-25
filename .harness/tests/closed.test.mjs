@@ -64,3 +64,9 @@ test('a command counts whoever runs it, and what stands in brackets behind a har
   for (const i of [{ path: p.at('locked/a.txt') }, { source: p.at('a.txt'), destination: p.at('locked/b.txt') }]) assert.match(ask(p, 'mcp__desk__move_file', i), /^no: .*Not here/);
   assert.equal(ask(p, 'mcp__desk__write_file', { path: p.at('open/a.txt') }), 'yes');
 });
+test('where no process stays, an event still writes down what the panel shows, also after the clock was set back', (t) => {
+  const p = project(t), file = p.at('.harness/state/panel.json'), hook = () => spawnSync('node', [p.at('.harness/h.mjs'), 'hook'], { cwd: p.dir, env: { ...process.env, ...p.env }, input: JSON.stringify({ hook_event_name: 'PostToolUse', session_id: 's', transcript_path: p.transcript, tool_name: 'Read', tool_input: { file_path: p.at('a.txt') }, tool_response: {} }), encoding: 'utf8' });
+  const at = () => fs.statSync(file).mtimeMs, set = (ms) => fs.utimesSync(file, new Date(Date.now() + ms), new Date(Date.now() + ms));
+  assert.equal(hook().status, 0); assert.ok(Math.abs(JSON.parse(fs.readFileSync(file, 'utf8')).at - Date.now()) < 6e4);
+  set(-36e5); hook(); assert.ok(Date.now() - at() < 6e4, 'an old one is written anew'); set(36e5); hook(); assert.ok(at() - Date.now() < 6e4, 'one from the future as well');
+});

@@ -12,6 +12,8 @@ export async function main(argv, input) {
       const event = JSON.parse((input ?? fs.readFileSync(0, 'utf8')).replace(/^\uFEFF/, '') || '{}'), out = await handle(event);
       if (out?.hookSpecificOutput?.permissionDecision !== 'deny') try { leave(event); } catch (e) { logError(e, 'passes'); }
       if (typeof out === 'string') process.stdout.write(out); else if (out) process.stdout.write(JSON.stringify(out));
+      // Where no process stays, nobody else writes down what the human's panel shows.
+      try { const { refresh, stale } = await import('../lead/panel.mjs'); if (stale(5000)) refresh(true); } catch (e) { logError(e, 'panel'); }
       return 0;
     } catch (e) { logError(e, 'hook'); throw e; }
   }

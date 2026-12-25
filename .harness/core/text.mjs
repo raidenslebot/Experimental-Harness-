@@ -5,7 +5,7 @@ import { slash } from './places.mjs';
 export const sha = (v, n = 12) => crypto.createHash('sha256').update(v).digest('hex').slice(0, n);
 // About how many tokens a text takes: word parts, groups of up to three digits, single symbols, line ends.
 export function cost(text) { const m = String(text).match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d{1,3}|[^\sA-Za-z\d]|\n+/g); return m ? m.length : 0; }
-export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+export const plural = (n, one, many = `${one}s`) => (Number.isFinite(n) ? `${n.toLocaleString('en-US')} ${n === 1 ? one : many}` : `unknown ${many}`);
 export const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}m` : n >= 1000 ? `${(n / 1000).toFixed(n >= 1e4 ? 0 : 1)}k` : `${Math.round(n)}`);
 export const today = () => new Date().toISOString().slice(0, 10);
 // A number nobody has yet: a double would hide one of the two for good.
