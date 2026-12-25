@@ -8,7 +8,7 @@ const flat = (b) => JSON.stringify(b.messages), alive = (p) => Boolean(began(p))
 async function house(steps = 6, change = {}) {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper-')), dir = path.join(top, 'keeper'), project = path.join(top, 'project'), log = path.join(top, 'log.jsonl'); fs.mkdirSync(dir); fs.mkdirSync(project);
   const slow = (i) => ({ tool: 'Bash', input: { command: `sleep 0.4; echo step ${i}` } }), mock = await startMock({ scenario: { roles: { mind: 'MIND' }, mind: [...Array.from({ length: steps }, (_, i) => slow(i)), { say: 'FINISHED' }] }, logFile: log, project });
-  const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, letter: 64, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
+  const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, back: true, letter: 64, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
   const set = (o) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(Object.assign(config, o))); set({});
   const h = { top, dir, set, ask: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.role === 'mind') : []), hand: (name, text = 'MIND long job', role = 'worker') => call(dir, { do: 'hand', name, text, role }), who: async (n) => (await call(dir, { do: 'list' })).minds.find((m) => m.name === n), news: (wait = 25) => call(dir, { do: 'news', wait }), file: (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) };
   h.at = (n, count) => until(() => h.ask().filter((r) => flat(r.body).includes(n)).length >= count, `${n} at step ${count}`);
@@ -37,6 +37,10 @@ describe('keeper', { concurrency: 4 }, () => {
   test('the keeper itself is killed: it returns alone, and the work is finished by one process', async () => {
     const h = await house(9); await h.hand('Ada'); await h.at('MIND', 3); const { pid } = await h.who('Ada'), was = h.file('door.json').pid; process.kill(was, 'SIGKILL');
     await until(() => { try { return h.file('door.json').pid !== was; } catch { return false; } }, 'a new keeper'); const [r] = await h.news(); assert.equal(r.text, 'FINISHED'); assert.ok(!alive(pid)); assert.notEqual((await h.who('Ada')).pid, pid);
+  });
+  test('without `back` a broken keeper stays down until the next command', async () => {
+    const h = await house(9, { back: false }); await h.hand('Ada'); await h.at('MIND', 3); const was = h.file('door.json').pid; process.kill(was, 'SIGKILL'); await nap(2500); assert.equal(h.file('door.json').pid, was, 'nobody took its place');
+    assert.equal((await h.news())[0].text, 'FINISHED'); assert.notEqual(h.file('door.json').pid, was);
   });
   test('the end of whoever started it reaches nobody', async () => {
     const h = await house(9), code = `import{call}from${JSON.stringify(KEEPER)};await call(${JSON.stringify(h.dir)},{do:'hand',name:'Ada',text:'MIND long job',role:'worker'});setInterval(()=>{},1000)`;

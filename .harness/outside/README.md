@@ -12,7 +12,7 @@
 
 - `<folder>/config.json` decides every number. A missing one is named, never guessed.
 - A crashed mind comes back with all it knew and is told to look at what is already done. After the allowed tries it stays down and says so.
-- A keeper that breaks is started again. After the computer was off, nobody goes on alone: interrupted work is reported.
+- A keeper that breaks starts itself again if `back` is true; otherwise the next command starts it. After the computer was off, nobody goes on alone: interrupted work is reported.
 - `pace` in the config names a file `{"run": 3, "why": "...", "until": <milliseconds or null>}`. It limits new starts only. If it can't be read, nobody starts.
 - Only the holder of the key in `door.json` gets in. Every program of the same user can read that file, minds included, so keep them away from it.
 - No mind works without permission checks. `HARNESS_MIND` and `HARNESS_ROLE` mark each one.

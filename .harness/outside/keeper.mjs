@@ -32,6 +32,7 @@ const WHAT = {
   tries: ['number', 'how often a mind that crashed is started again before somebody has to look'],
   pause: ['number', 'seconds before the first new start after a crash; it doubles each time'],
   grace: ['number', 'seconds a mind gets to end by itself when it is stopped'],
+  back: ['boolean', 'whether the keeper starts itself again when it breaks; without it the next command does'],
   letter: ['number', 'largest message in kilobytes'],
 };
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
@@ -241,7 +242,7 @@ function serve(dir) {
 // Starts the keeper again if it breaks. Ends when it was switched off, or when another one is already there.
 function guard(dir) {
   let quick = 0;
-  const go = () => { const t = Date.now(), c = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve', dir], { stdio: ['ignore', 'ignore', fs.openSync(path.join(dir, 'keeper.log'), 'a', 0o600)], windowsHide: true }); c.on('exit', (code) => { if (code === 3 || code === 4) process.exit(0); quick = Date.now() - t < 1e4 ? quick + 1 : 0; if (quick > 5) process.exit(1); setTimeout(go, 200 * 2 ** quick); }); };
+  const go = () => { const t = Date.now(), c = spawn(process.execPath, [fileURLToPath(import.meta.url), 'serve', dir], { stdio: ['ignore', 'ignore', fs.openSync(path.join(dir, 'keeper.log'), 'a', 0o600)], windowsHide: true }); c.on('exit', (code) => { if (code === 3 || code === 4 || !configOf(dir).back) process.exit(0); quick = Date.now() - t < 1e4 ? quick + 1 : 0; if (quick > 5) process.exit(1); setTimeout(go, 200 * 2 ** quick); }); };
   go();
 }
 

@@ -1,8 +1,8 @@
-// Runs the keeper against the real service, on the machine where it will work: node live.mjs <claude program> [model]
+// Runs the keeper against the real service, on the machine where it will work: node live.mjs <claude program> [model] [stay-down]
 // It works in a new temporary folder, ends every process it started, and prints one JSON object per check.
 import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path'; import { execFileSync, spawn } from 'node:child_process'; import { fileURLToPath } from 'node:url';
 import { call, off, began } from './keeper.mjs';
-const [program, model = 'claude-haiku-5-5'] = process.argv.slice(2), WINDOWS = process.platform === 'win32', here = path.dirname(fileURLToPath(import.meta.url));
+const [program, model = 'claude-haiku-5-5', down] = process.argv.slice(2), WINDOWS = process.platform === 'win32', here = path.dirname(fileURLToPath(import.meta.url));
 const top = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper live ')), dir = path.join(top, 'keeper'), project = path.join(top, 'project'); fs.mkdirSync(dir); fs.mkdirSync(project);
 const nap = (ms) => new Promise((r) => { setTimeout(r, ms); }), say = (check, o) => console.log(JSON.stringify({ check, ...o })), alive = (p) => Boolean(began(p));
 const until = async (f, what, s = 120) => { const end = Date.now() + s * 1000; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`waited in vain: ${what}`); await nap(200); } };
@@ -11,7 +11,7 @@ fs.writeFileSync(path.join(project, 'step.mjs'), "import fs from 'node:fs'; cons
 fs.writeFileSync(path.join(project, 'facts.md'), Array.from({ length: 600 }, (_, i) => `Shelf ${i} holds ${(i * 7919) % 1000} jars, painted ${['red', 'green', 'blue', 'white'][(i * 31) % 4]}.`).join('\n'));
 const lean = (tools) => ['--model', model, '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--tools', tools];
 const extra = process.env.LIVE_ENV ? JSON.parse(process.env.LIVE_ENV) : {}, set = (o) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(o));
-const config = { program, project, permission: 'auto', most: 4, memory: 1000, rest: 0, tries: 2, pause: 1, grace: 8, letter: 256, roles: { worker: lean('Bash,PowerShell'), reader: lean('Read'), mother: lean('Read,Agent') }, env: { CLAUDE_CODE_FORK_SUBAGENT: '1', ...extra } }; set(config);
+const config = { program, project, permission: 'auto', most: 4, memory: 1000, rest: 0, tries: 2, pause: 1, grace: 8, back: down !== 'stay-down', letter: 256, roles: { worker: lean('Bash,PowerShell'), reader: lean('Read'), mother: lean('Read,Agent') }, env: { CLAUDE_CODE_FORK_SUBAGENT: '1', ...extra } }; set(config);
 const steps = (name, n) => `Run these ${n} commands in this folder, one after another, each in a call of its own, never two in one call: ${Array.from({ length: n }, (_, i) => `node step.mjs ${name} ${i + 1}`).join(' ; ')}. After the last one answer with the single word FINISHED.`;
 const lines = (n) => { try { return fs.readFileSync(path.join(project, `${n}.txt`), 'utf8').trim().split('\n'); } catch { return []; } };
 const who = async (n) => (await call(dir, { do: 'list' })).minds.find((m) => m.name === n), news = async (s = 180) => (await call(dir, { do: 'news', wait: s })), hand = (name, role, text) => call(dir, { do: 'hand', name, role, text });
