@@ -10,7 +10,7 @@ import { times } from '../memo.mjs';
 
 export const finished = () => readJson(path.join(STATE, 'done.json'), {}).ok === true;
 const NOT = String.raw`(?:do\s?n[o']?t|do not|never|not|without|nobody|instead of|no need to)\s+(?:\w+\s+){0,2}$`;
-const END = /(^|[.!?\n;:,(]\s*|\b(?:please|now|must|should|to|and|you|then|just|can|will|have)\s+)(stop|halt|abort|cease|quit|cancel|end|wrap(?:\s+\w+)?\s+up|stand\s+down|shut\s*down|discontinue|terminate|drop|pause)(?=\s*(?:$|[.!,;:)\n])|\s+(?:now|here|there|immediately|at once|work(?:ing)?|your|this|the work|the task|the invention|the research|what you|everything|all|it|that|right away|after|before|and|so|to save)\b)/gi;
+const END = /(^|[.!?\n;:,(]\s*|\b(?:please|now|must|should|to|and|you|then|just|can|will|have)\s+)(stop|halt|abort|cease|quit|cancel|end|wrap(?:\s+\w+)?\s+up|stand\s+down|shut\s*down|discontinue|terminate|drop|pause)(?=\s*(?:$|[.!,;:)\n])|\s+(?:now|here|there|immediately|at once|work(?:ing)?|your|this|the work|the task|the invention|the research|what you|everything|all|it|that|right away|after|before|and|so|to save|these|those|them|yourself|yourselves|the|my|his|her|its|their|every|each)\b)/gi;
 // An order to end, not a word about ending: "stop now and hand over", but not "don't stop" and not "stop the server".
 // The word "end" between commas in the innermost ( ) [ ] or { } that holds three or more items, each at most four words and
 // none of them saying you, your, please, now, then or report, names a field: no order. Stop, halt, drop and the rest always count.
@@ -35,9 +35,16 @@ function listed(t, at, word) {
   const items = t.slice(open + 1, close).split(',').map((x) => x.trim());
   return items.length >= 3 && items.every((x) => x && x.split(/\s+/).length <= 4 && !/\b(?:you|your|please|now|then|report)\b/i.test(x));
 }
+// The thing ended is a program, process or job of an outside engine, not a mind: nothing in the rest of the order names
+// a mind (you, your, yourself, a mind, an agent, a worker, a manager). Those orders are refused, whatever else they name.
+const OUTER = /\b(?:programs?|processes|process|jobs?|scripts?|servers?|apps?|services?|builds?|timers?|containers?|tasks? running)\b/i, MIND = /\b(?:you|your|yourself|yourselves|minds?|agents?|workers?|managers?|tier\s*\d|slots?|people|persons?)\b/i;
+function outer(rest) {
+  const tail = String(rest).split(/[.!?\n;]/)[0];
+  return OUTER.test(tail) && !MIND.test(tail);
+}
 export function endsWork(text) {
   const t = String(text || '');
-  for (const m of t.matchAll(END)) { if (listed(t, m.index + m[1].length, m[2])) continue; const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
+  for (const m of t.matchAll(END)) { if (listed(t, m.index + m[1].length, m[2])) continue; if (outer(t.slice(m.index + m[0].length))) continue; const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
   return false;
 }
 const WHY = 'What it knows and its warm start would be gone, and the next one would pay for both again.';

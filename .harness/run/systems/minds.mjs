@@ -18,9 +18,14 @@ import { line as voice } from '../../human/voice.mjs';
 import { APPS } from '../host.mjs';
 import { forget, logError, once, post, quiet, times } from '../memo.mjs';
 import { served } from '../open.mjs';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+// A mind whose record was written this lately still works. An older record is taken as ended: a worker that died is not waited for.
+const RUNNING = 15 * 60e3;
+const running = (parent, transcript) => [...places.everyone().values()].filter((a) => a.on && a.id && a.parent === parent && (() => { try { return Date.now() - fs.statSync(agentFile(a.transcript || transcript, a.id)).mtimeMs < RUNNING; } catch { return false; } })());
+const lastSaid = (file) => { let said = ''; try { for (const x of events(file)) if (x.type === 'assistant') { const t = textOf(x.message?.content); if (t.trim()) said = t; } } catch { return ''; } return said; };
 const OURS = ['manager', 'worker', 'artist', 'dreamer'];
 // All that anybody tells the judge. It gets the messages from the harness, so no word can colour what it thinks of them.
 const JUDGE = 'Read and score.';
@@ -168,7 +173,9 @@ export async function genuine(e) {
 export async function report(e) {
   const text = e.last_assistant_message || '', role = e.role;
   if (OURS.includes(role)) await quiet('who', () => late(e));
-  if (OURS.includes(role) && text.trim() && value('report.returns') !== null) {
+  // A leader's report is not demanded again while somebody it started still works: it is checked once nobody does.
+  const kids = role === 'manager' ? running(e.agent_id, e.transcript_path) : [];
+  if (OURS.includes(role) && text.trim() && value('report.returns') !== null && !kids.length) {
     const f = follow(e.agent_transcript_path || agentFile(e.transcript_path, e.agent_id));
     const bad = await quiet('check', () => checkText(text, { cwd: e.cwd, calls: f.calls, status: true }), []);
     count('report-checked');
@@ -182,6 +189,16 @@ export async function report(e) {
   const m = bank.byId(e.agent_id);
   if (m) await quiet('bank', () => bank.reported(m, who(e), status, text));
   bank.clearRest(e.agent_id);
+  // The last one of a leader's people has ended: its own last report is checked now, in full, as it was held off.
+  const lead = places.everyone().get(e.agent_id)?.parent, leader = lead && places.everyone().get(lead);
+  if (leader && !places.working().has(lead) && !running(lead, e.transcript_path).length) {
+    const said = lastSaid(agentFile(e.transcript_path, lead));
+    if (said.trim() && value('report.returns') !== null) {
+      const bad = await quiet('check', () => checkText(said, { cwd: e.cwd, status: true }), []);
+      count('report-checked');
+      if (bad.length) { count('report-unfixed'); post(`The report of ${leader.name || `mind ${lead}`} still has these mistakes: ${bad.join(' | ')}`); }
+    }
+  }
   return null;
 }
 // Ended by the app in the middle, by a limit or an error. No report comes, but the place is free, and what they knew is kept.
