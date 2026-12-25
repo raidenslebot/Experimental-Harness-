@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { endsWork } from '../run/systems/force.mjs';
-import { project } from './helper.mjs';
+import { project, refusal } from './helper.mjs';
 
 const BAD = 'DONE. Changed: ghost/missing.js:3';
 const blocked = (r) => r?.decision === 'block';
@@ -34,6 +34,18 @@ test('a leader with nobody started is checked at once', (t) => {
 test('an order to end programs is not an order to end a mind, and an order to end a mind is refused', () => {
   for (const text of ['end these three hung programs', 'Stop the three hung processes.', 'Please kill the hung jobs now, then continue.', 'end the stuck background jobs'])
     assert.equal(endsWork(text), false, text);
-  for (const text of ['end these programs and then end yourself', 'Stop the worker Hermes now.', 'end the manager for good', 'Stop the agent.', 'Shut down the worker Hermes.', 'end this mind'])
+  for (const text of ['end these programs and then end yourself', 'Stop the worker Hermes now.', 'end the manager for good', 'Stop the agent.', 'Shut down the worker Hermes.', 'end this mind', 'stop the workers', 'end their work now'])
     assert.equal(endsWork(text), true, text);
+});
+test('harmless lines with the, my, every or these after a stop word go through', () => {
+  for (const text of ['stop the search after the first hit', 'end every line with a newline', 'stop these servers when the run is over', 'finish the report and end the file with a newline', 'end the loop when the list is empty', 'Stop the three hung processes.'])
+    assert.equal(endsWork(text), false, text);
+});
+test('a message to a working worker: the order to end the hung programs goes through, an order to end the worker is refused', (t) => {
+  const p = project(t);
+  p.birth('w3', 'worker', 'one task');
+  const send = (message) => p.hook('PreToolUse', { tool_name: 'SendMessage', tool_input: { to: 'w3', message } });
+  for (const message of ['end these three hung programs', 'Hephaestus: end these three hung programs.', 'end these hung programs, then report.'])
+    assert.equal(refusal(send(message)), '', message);
+  assert.notEqual(refusal(send('Stop the worker Hermes now.')), '', 'the order to end a mind is refused');
 });
