@@ -34,7 +34,8 @@ export async function start(e) {
 // Files outside the project belong to somebody else until the human names them; the guard's own rules come from the project.
 export async function before(e) {
   let r = null;
-  if (e.command) r = e.own ? checkDoor(e.command) : checkCommand(e.command, e.role, e.cwd || undefined);
+  // A relative delete target is judged from the root and from the working directory; a refusal from either stands, so the working directory can only tighten the answer.
+  if (e.command) { if (e.own) r = checkDoor(e.command); else { const root = checkCommand(e.command, e.role), here = e.cwd ? checkCommand(e.command, e.role, e.cwd) : null; r = root?.deny ? root : here?.deny ? here : root || here; } }
   else if (EDITS.test(e.tool)) {
     const f = e.args.file_path || e.args.notebook_path || '';
     r = checkPath(f, e.role);
