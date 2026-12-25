@@ -72,6 +72,7 @@ const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 // Splits off what is certainly not the person's own writing, so that it says nothing about their style: marked pastes and
 // code blocks. After a line with only "::" anything can follow, their own orders or a paste, so that part keeps its
 // place among the statements, stays out of the style signals, and the review says who wrote it.
+const TYPED = 20000;
 export function ownWords(raw) {
   let text = raw.replace(/\r\n/g, '\n');
   const pasted = [];
@@ -79,9 +80,12 @@ export function ownWords(raw) {
   lift(/<pasted_content[^>]*>[\s\S]*?<\/pasted_content[^>]*>/g);
   lift(/^[ \t]*```[\s\S]*?^[ \t]*```[ \t]*$/gm);
   const cut = /^[ \t]*::[ \t]*$/m.exec(text);
-  const unsure = cut ? text.slice(cut.index + cut[0].length).trim() : '';
+  // Nobody types that much in one go: the middle of a very long text is a log or a file. What they say about it stands before
+  // or after it. Measuring all of it would take minutes, and the app doesn't wait that long for an answer.
+  const ends = (t) => { if (t.length <= 2 * TYPED) return t; pasted.push(t.slice(TYPED, -TYPED)); return `${t.slice(0, TYPED)}\n${t.slice(-TYPED)}`; };
+  const unsure = cut ? ends(text.slice(cut.index + cut[0].length).trim()) : '';
   if (cut) text = text.slice(0, cut.index);
-  return { text: text.trim(), unsure, pasted };
+  return { text: ends(text.trim()), unsure, pasted };
 }
 // Numbered statements of the message. A long unpunctuated line still counts as one.
 export function statements(text) {
