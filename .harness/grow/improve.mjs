@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { caller } from '../core/call.mjs';
 import { config } from '../core/config.mjs';
-import { describe, gateOf } from './gate.mjs';
+import { clean, describe, gateOf } from './gate.mjs';
 import { publish } from './live.mjs';
 import { accept, ACCEPTED, accepted, exportHarness, git, tryGit } from '../core/git.mjs';
 import { upstream } from './sync.mjs';
@@ -138,7 +138,8 @@ export function history() {
 // A cause is answered only by a change the Agnostic Harness accepted that has arrived here, with a test here that passes
 // now and fails before the change. Only the change's id comes down; nothing about the cause or the human goes up.
 // Node runs an empty test file as one passing test of its own, so that row is not counted: a test runs only when it has tests of its own.
-const runOut = (dir, file) => { const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { cwd: dir, encoding: 'utf8', timeout: 240000 }); const rows = [...(r.stdout || '').matchAll(/^\s*(not ok|ok) \d+ - (.*)$/gm)].filter((m) => !m[2].trim().endsWith(path.basename(file)) && !/ # (SKIP|TODO)/i.test(m[2])); return { status: r.status, ran: rows.length, passed: rows.filter((m) => m[1] === 'ok').length }; };
+// The same isolation as a gate's test run (gate.mjs node): the caller's harness variables and test context do not reach the test.
+export const runOut = (dir, file) => { const r = spawnSync(process.execPath, ['--test', '--test-reporter=tap', file], { cwd: dir, encoding: 'utf8', timeout: 240000, env: clean() }); const rows = [...(r.stdout || '').matchAll(/^\s*(not ok|ok) \d+ - (.*)$/gm)].filter((m) => !m[2].trim().endsWith(path.basename(file)) && !/ # (SKIP|TODO)/i.test(m[2])); return { status: r.status, ran: rows.length, passed: rows.filter((m) => m[1] === 'ok').length }; };
 const passes = (o) => o.status === 0 && o.ran >= 1 && o.passed === o.ran;
 const failed = (o) => o.status !== 0;
 const runIn = (dir, file) => passes(runOut(dir, file));

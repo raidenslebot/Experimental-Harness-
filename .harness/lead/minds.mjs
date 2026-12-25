@@ -89,6 +89,8 @@ export function agents(options = {}) {
 
 // Prints one line whenever an agent gets stuck or the pace leaves the plan. Made for the Monitor tool: tier 1 sleeps
 // until a line comes.
+// The notice when a five-hour limit was reset: the lead may wake the minds that rested primed.
+export const resetNotice = (p) => `The 5-hour limit was reset at ${showTime(p.l.resets)}. Everybody who rests primed may go on.`;
 export function watch(print) {
   const every = need('watch.seconds'), told = new Set();
   const tell = (key, text) => { if (!told.has(key)) { told.add(key); print(text); } };
@@ -109,10 +111,11 @@ export function watch(print) {
     for (const l of standingLines()) { if (gaps.open.includes(l)) tell(`open ${l}`, `Line of work with nobody on it: ${l}`); else told.delete(`open ${l}`); }
     estimate();
     const p = plan();
-    for (const t of watchStep(st, { now: Date.now(), rows, free: freeGB(), reset: !!(p.known && p.fresh) }, thresholds())) print(t);
-    const next = !p.known ? '' : p.alone ? 'alone' : p.needed === null || p.p === null ? '' : p.p > p.needed ? 'fast' : p.minutes > 0 && p.ends < p.target ? 'room' : '';
+    // The reset is said by resetNotice below, once per change, so the watchman does not say it a second time.
+    for (const t of watchStep(st, { now: Date.now(), rows, free: freeGB(), reset: false }, thresholds())) print(t);
+    const next = !p.known ? '' : p.fresh ? 'fresh' : p.alone ? 'alone' : p.needed === null || p.p === null ? '' : p.p > p.needed ? 'fast' : p.minutes > 0 && p.ends < p.target ? 'room' : '';
     // Said once per change, and not while the pace only wavers around the plan.
-    if (next && next !== state && (next === 'alone' || Math.abs(p.ends - p.target) >= need('watch.drift'))) { state = next; print(line()); }
+    if (next && next !== state && (next === 'fresh' || next === 'alone' || Math.abs(p.ends - p.target) >= need('watch.drift'))) { state = next; print(next === 'fresh' ? resetNotice(p) : line()); }
     sleep(every * 1000);
   }
 }

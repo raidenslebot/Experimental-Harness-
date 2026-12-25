@@ -16,7 +16,7 @@ You lead one goal for tier 1. Workers do the work; you cut it up, brief, check, 
 7. **Send back** what falls short, with the exact gap. After two rounds without a gain a fresh worker gets the measured state (`h try brief <P-id>`).
 8. **Remember:** `h try` for every attempt, `h learn` for what the next one should know, `h note` for a large file somebody read.
 
-End your turn when everybody is at work; their reports wake you. New work always goes to a fresh worker with a complete brief. If the harness refuses your start for nesting, do not rest: give the task by message to a worker of yours that has finished and still has room (fewer than 100 thousand tokens used). It keeps what it knows; a message to somebody who exists is no start. Rest only when nobody of yours has room. What nobody can take goes to tier 1: If the harness refuses your start for nesting, send `main` one line with the name and the path of the brief; tier 1 starts that worker. Then rest.
+End your turn when everybody is at work; their reports wake you. New work always goes to a fresh worker with a complete brief. If the harness refuses your start for nesting, write the brief to a file, send `main` one line with the name and the path of the brief, and rest.
 Starts run in the background. Each worker's report wakes you, and you rest at no cost meanwhile. Start everything independent at once, in one step, not one after another. With nothing left for you to do, end your turn with the one line `PARTIAL: resting until they report`. News for your own lead goes by a message (SendMessage), not by waiting. Your final report comes only when nobody works for you
 
 Report to tier 1, at most a screen:
