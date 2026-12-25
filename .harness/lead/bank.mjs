@@ -176,6 +176,7 @@ export function adopt(id, name, options, text, who) {
   if (a && TIERS[options.tier] && (a.role === 'fork' ? 'worker' : a.role) !== options.tier && TIERS[a.role === 'fork' ? 'worker' : a.role]) throw new Problem(`${id} works as a ${a.role}, so --tier is ${a.role === 'fork' ? 'worker' : a.role}.`);
   // If this was cut off between the character and the birth, it goes on from there.
   if (there?.state !== 'summoned') { const said = summon(name, options, text); if (!text.trim()) return said; }
+  else if (options.tier !== there.tier || options.field !== there.field || (text.trim() && soul(there.name).trim() !== text.trim())) throw new Problem(`${there.name} was summoned as a ${there.tier} for ${there.field}: adopt goes on from there with the same --tier and --field, and the same character.`);
   return alone(() => {
     if (!a?.on) { const full = room(options.tier, '', who.session); if (full) throw new Problem(`${full} ${name} is on the list; once there is room: the same command again.`); }
     born(name, { id, session: who.session, transcript: who.transcript }); keep(name, who.transcript, id);
