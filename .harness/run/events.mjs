@@ -13,14 +13,14 @@ import { met } from './open.mjs';
 
 const ORDER = {
   SessionStart: ['human.start', 'minds.start', 'work.start'],
-  UserPromptSubmit: ['takeover.said', 'human.said', 'minds.said', 'pace.said'],
+  UserPromptSubmit: ['pause.said', 'takeover.said', 'human.said', 'minds.said', 'pace.said'],
   PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
   PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after'],
   PostToolUseFailure: ['minds.failed', 'work.failed'],
   SubagentStart: ['minds.born'],
   SubagentStop: ['minds.genuine', 'human.judged', 'minds.report'],
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
-  Interrupt: ['human.interrupt'],
+  Interrupt: ['human.interrupt', 'pause.interrupt'],
   StopFailure: ['pace.limit', 'minds.cutOff'],
   PreCompact: ['minds.condense', 'work.condense'],
 };
@@ -31,7 +31,7 @@ const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await i
 
 // The steps that keep damage away. When one of them fails, whatever could change something waits; looking around goes on, and
 // so do the harness's own commands, which say what is wrong and mend it.
-const PACING = /^(?:human|pace|minds|reads)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
+const PACING = /^(?:human|pace|pause|minds|reads)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
 // What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
 const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
 const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });

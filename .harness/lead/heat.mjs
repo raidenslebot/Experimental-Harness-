@@ -20,6 +20,6 @@ export function heat(who) {
   const me = who?.transcript ? follow(who.transcript) : null, cold = [];
   for (const f of [me, ...rows.map((r) => (r.m.transcript ? follow(agentFile(r.m.transcript, r.m.id)) : null))]) if (f) { const s = [...f.steps.values()]; for (let i = 1; i < s.length; i += 1) { const known = s[i - 1].read + s[i - 1].write; if (known && s[i].read < known / 2) cold.push({ gap: s[i].at - s[i - 1].at, lost: s[i].write }); } }
   const slow = cold.filter((c) => c.gap > FIVE), other = cold.length - slow.length;
-  return [rows.length ? rows.map(({ m, w }) => `${m.name} (${m.field}): ${stateOf(m)}, ${w.left ? `warm for ${Math.ceil(w.left / 6e4)} min` : 'cold'}, ${short(w.size)}${full !== null && w.size > full ? ', nearly full: a light start is cheaper' : ''}`).join('\n') : 'Nobody with a name is awake.',
+  return [rows.length ? rows.map(({ m, w }) => `${m.name} (${m.field}): ${stateOf(m)}, ${w.left ? `warm for ${Math.ceil(w.left / 6e4)} min` : 'cold'}, ${short(w.size)}${full !== null && w.size > full ? ', nearly full: a light start is cheaper' : ''}`).join('\n') + '\nNobody spends anything while they rest, stopped or not. Once somebody is cold, what they know is taken in one more time; nothing is lost.' : 'Nobody with a name is awake.',
     cold.length ? `${plural(cold.length, 'cold step')} so far, ${short(cold.reduce((n, c) => n + c.lost, 0))} taken in twice: ${slow.length} after a pause, ${other} because something at the start of the conversation changed.` : 'No step was cold so far.'].join('\n');
 }

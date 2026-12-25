@@ -302,19 +302,27 @@ export function rearm(who, fresh = false) {
   const line = (l) => l.map((m) => `${m.name} (${m.tier}, ${m.field})`).join('; ');
   return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : ''].filter(Boolean).join('\n');
 }
+// Whom the human's stop ended. The app marks those whom tier 1 started itself, and whoever works below them ended with them.
+function stopped(who) {
+  const on = working(who.session), note = (a) => agentMeta(a.transcript || who.transcript, a.id);
+  const hit = (id, n = on.size) => { const a = n >= 0 && on.get(id), m = a && note(a); return !!m?.stoppedByUser || (!!a && hit(a.parent || m?.parentAgentId || '', n - 1)); };
+  return [...on].filter(([id]) => hit(id));
+}
+// Whether somebody was at work, and the stop ended all of them. One mind that was ended by itself is no stop for the others.
+export const halted = (who) => { const n = working(who.session).size; return n > 0 && stopped(who).length === n; };
 // The human's stop ends everybody who works in this conversation. Who that was is noted, and tier 1 learns it with the next
-// message: only what the human says there decides whether they go on.
+// message: only what the human says there decides whether they go on. The app never wakes them again with a message, so
+// whoever goes on starts anew, with the same character and everything the earlier one left behind.
 export function stoppedByHand(who) {
   if (!who.transcript) return '';
   const out = [];
-  for (const [id, a] of working(who.session)) {
-    if (!agentMeta(a.transcript || who.transcript, id)?.stoppedByUser) continue;
-    const m = byId(id);
+  for (const [id, a] of stopped(who)) {
+    const m = byId(id), from = a.transcript || who.transcript;
     appendLine(ALIVE, { t: Date.now(), what: 'cut', id, session: who.session });
-    if (m) keep(m.name, a.transcript || who.transcript, id);
-    out.push(m?.name || `${a.role} ${id}${a.task ? ` ("${a.task}")` : ''}`);
+    if (m) { keep(m.name, from, id); note(m.name, 'bank', { why: 'stopped by the human' }); note(m.name, 'light'); }
+    out.push(m ? `${m.name}: start a ${m.tier} with the description "${m.name}: <task>", who finds everything they knew with h recall ${m.name} "<words>"` : `${a.role} ${id}${a.task ? ` ("${a.task}")` : ''}: start a ${a.role} for what is left; everything done so far is in ${agentFile(from, id)}`);
   }
-  return out.length ? `The human's stop also ended ${out.join(', ')} in the middle of their work. Nothing they knew is lost. If this message wants the work to go on, call each of them with SendMessage, one after the other; if it doesn't say, ask in one line. Never go on against a stop.` : '';
+  return out.length ? `The human's stop also ended these in the middle of their work, and the app wakes none of them with a message. Nothing they knew is lost. If this message wants the work to go on, this is how; if it doesn't say, ask in one line. Never go on against a stop.\n${out.join('\n')}` : '';
 }
 // A name in place of an id, wherever somebody is addressed, and never a way around the bank: every number that somebody was
 // ever reached by leads to who they are now. rests: a nameless one who has reported, and whom a message would wake.
