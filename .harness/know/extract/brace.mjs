@@ -94,7 +94,9 @@ const LINE_ENDS = {
   kt: soft, scala: soft, swift: soft,
 };
 
-const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'lock', 'fixed', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'checked', 'unchecked', 'await', 'yield', 'typeof', 'nameof', 'sizeof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as', 'constructor_']);
+const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'await', 'yield', 'typeof', 'sizeof']);
+// Words of C# that any other language gives to its functions: Go has its init, Java its get and remove.
+const CS_WORDS = new Set(['lock', 'fixed', 'checked', 'unchecked', 'nameof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as']);
 
 // Removes leading [Attribute(...)] or @Annotation(...) groups and returns them separately.
 function splitAttributes(head) {
@@ -191,7 +193,7 @@ export function extractBraces(text, ext) {
       const m = re.exec(probe);
       if (!m) continue;
       const name = m.groups.name.replace(/\s+/g, ' ').replace(/^`|`$/g, '').trim();
-      if (NOT_A_NAME.has(name)) return null;
+      if (lang === 'cs' ? NOT_A_NAME.has(name) || CS_WORDS.has(name) : NOT_A_NAME.has(name) && !(lang === 'js' && inType)) return null;
       const kind = kindRule === '$1' ? m.groups.kind.split(' ')[0].replace('@', '') : kindRule;
       const cleaned = kind === 'field' || kind === 'const' ? sig : left;
       const s = { kind, name, parent: sym ? (sym.parent && sym.kind !== 'impl' ? `${sym.parent}.${sym.name}` : sym.name) : '', line: headLine, end: line, sig: cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned };

@@ -17,3 +17,8 @@ test('where a line end ends the statement, each declaration stands on its own', 
   has('.scala', 'package plant\n\nimport plant.water._\n\ncase class Pump(litres: Int) extends Machine\n\nobject Station {\n  val limit = 3\n  def open(n: Int): Unit = {\n    println(n)\n  }\n}\n', 'class Pump 5-5', 'object Station 7-12', 'property Station.limit 8-8', 'def Station.open 9-11');
   has('.js', 'export const first = 1\n\n// The second one.\nexport const second = () => 2', 'const first 1-1', 'function second 4-4');
 });
+test('a word that is special in one language is a plain name in the others', () => {
+  has('.java', 'class Box {\n  Object get(int i) { return null; }\n  void add(Object o) { }\n  boolean remove(Object o) { return true; }\n}\n', 'method Box.get 2-2', 'method Box.add 3-3', 'method Box.remove 4-4');
+  has('.go', 'package a\n\nfunc init() {\n}\n\nfunc (b *Box) lock() {\n}\n', 'function init 3-4'); has('.ts', 'class Task {\n  set(a: number) { }\n  catch(f: Handler) { }\n}\n', 'method Task.set 2-2', 'method Task.catch 3-3');
+  assert.deepEqual(all('.cs', 'class Box { int Size { get { return 1; } set { } } }\n'), ['class Box 1-1', 'property Box.Size 1-1']);
+});
