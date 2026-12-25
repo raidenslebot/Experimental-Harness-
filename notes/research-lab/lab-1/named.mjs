@@ -1,0 +1,35 @@
+// The check as it would run: the other work is under way (what it changed is known), the new one names things in its text.
+// Every pair of the history counts, no sample.  usage: node named.mjs <repo> [part of 4]
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { BRACE_LANGS, extractBraces } from '/home/user/eh/.harness/know/extract/brace.mjs'
+import { extractLines, LINE_LANGS } from '/home/user/eh/.harness/know/extract/lines.mjs'
+const name = process.argv[2], repo = `/home/user/repos/${name}`, T = Date.now()
+const git = (args, input) => spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', maxBuffer: 2 ** 31 - 1, input }).stdout
+const all = fs.readFileSync(`/home/user/data/${name}.jsonl`, 'utf8').trim().split('\n').map((l) => JSON.parse(l)), works = new Map(all.filter((x) => x.kind === 'work').map((x) => [x.id, x]))
+const main = git(['log', '--first-parent', '--reverse', '--format=%H']).trim().split('\n'), at = new Map(main.map((h, i) => [h, i]))
+const pairs = new Map(); for (const p of all) if (p.kind === 'pair') { const k = `${p.b} ${p.a}`, o = pairs.get(k) || { b: p.b, a: p.a, same: 0, hit: 0, base: at.get(p.base) }; o.same ||= p.same.length ? 1 : 0; o.hit ||= p.bad.length ? 1 : 0; o.base = Math.min(o.base, at.get(p.base)); pairs.set(k, o) }
+// What every landed work changed, by declaration: one diff for each, all texts in one go.
+const used = new Set([...pairs.values()].map((p) => p.a)), hunk = new Map(), need = new Set()
+{ const list = [...used].map((i) => works.get(i)), raw = git(['log', '--first-parent', '-m', '--no-walk=unsorted', '--stdin', '-U0', '--no-renames', '--no-color', '--no-ext-diff', '-p', '--format=@@@%H'], list.map((w) => w.merge).join('\n') + '\n'); const by = new Map(list.map((w) => [w.merge, w])); let w = null, f = '', skip = false
+  for (let i = 0; i < raw.length;) { let e = raw.indexOf('\n', i); if (e < 0) e = raw.length; const c = raw.charCodeAt(i); if (c === 64 || c === 100) { const l = raw.slice(i, Math.min(e, i + 1000)); if (l.startsWith('@@@')) { w = by.get(l.slice(3).split(' ')[0]); hunk.set(w.id, new Map()) } else if (l.startsWith('diff --git ')) { f = l.slice(l.indexOf(' b/') + 3); hunk.get(w.id).set(f, []); need.add(`${w.before}:${f}`); need.add(`${w.merge}:${f}`) } else { const m = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(l); if (m) hunk.get(w.id).get(f).push({ o: +m[1], on: +(m[2] ?? 1), n: +m[3], nn: +(m[4] ?? 1) }) } } i = e + 1 } }
+const syms = new Map(), HOLDS = /^(?:namespace|class|struct|interface|record|enum|trait|module|mod|impl|object|extension|h\d)/, code = (f) => { const x = path.extname(f).toLowerCase(); return x in BRACE_LANGS || x in LINE_LANGS }
+const ask = [...need].filter(code)
+for (let s = 0; s < ask.length; s += 4000) { const part = ask.slice(s, s + 4000), r = spawnSync('git', ['-C', repo, 'cat-file', '--batch'], { input: part.join('\n') + '\n', maxBuffer: 2 ** 31 - 1 }).stdout; let i = 0; for (const k of part) { const e = r.indexOf(10, i), head = r.toString('utf8', i, e); if (!/ blob \d+$/.test(head)) { i = e + 1; continue } const n = +head.split(' ').pop(), ext = path.extname(k).toLowerCase(); if (n < 1e6) try { const t = r.toString('utf8', e + 1, e + 1 + n); syms.set(k, (ext in BRACE_LANGS ? extractBraces(t, ext) : extractLines(t, ext)).map((x) => ({ k: x.kind, n: x.name, p: x.parent || '', a: x.line, z: x.end }))) } catch { /* without declarations */ } i = e + 2 + n } }
+function inside(k, line) { let best = null; for (const x of syms.get(k) || []) if (x.a <= line && x.z >= line && (!best || x.z - x.a <= best.z - best.a)) best = x; return best }
+const touched = new Map(); for (const i of used) { const w = works.get(i), decl = new Set(), files = new Set(); for (const [f, hs] of hunk.get(i) || []) { files.add(f); for (const h of hs) for (const [k, from, n] of [[`${w.before}:${f}`, h.o, h.on], [`${w.merge}:${f}`, h.n, h.nn]]) for (let l = from; l < from + Math.min(n, 300); l += 1) { const s = inside(k, l); if (s) { decl.add(`${s.n}`); if (HOLDS.test(s.k)) decl.add(`type ${s.n}`) } } } touched.set(i, { decl, files, bases: new Set([...files].map((f) => path.posix.basename(f).toLowerCase())) }) }
+// The text of a work, as in feats.mjs: title and commit messages.
+const own = new Map(); for (const x of git(['log', '-z', '--format=%H%x09%P%x09%B']).split('\0').filter(Boolean)) { const [h, p, ...b] = x.split('\t'); own.set(h, { p: p.split(' '), b: b.join('\t').trim() }) }
+const text = (w) => { const l = w.msg.split('\n'), m = /^Merge pull request #\d+ from [^/\s]+\/(\S+)/.exec(l[0]); const out = [(m ? [m[1].replace(/[-/]/g, ' '), ...l.slice(1)] : l).join('\n')]; let x = w.tip; for (let n = 0; x && !at.has(x) && n < 60; n += 1) { const c = own.get(x); if (!c) break; if (c.p.length === 1) out.push(c.b); x = c.p[0] } return out.join('\n').replace(/^(?:Signed-off-by|Co-authored-by|Reviewed-by).*$/gim, '') }
+const snaps = fs.readdirSync(`/home/user/snaps/${name}`).map(Number).sort((a, b) => a - b), dbs = new Map()
+const db = async (i) => { const s = snaps.filter((x) => x <= i).at(-1) ?? snaps[0]; if (!dbs.has(s)) { const ix = await import(pathToFileURL(`/home/user/snaps/${name}/${s}/.harness/know/index.mjs`).href), d = await ix.openIndex(); dbs.set(s, { sym: d.prepare("SELECT count(*) n FROM symbols WHERE name=? COLLATE BINARY"), base: d.prepare('SELECT count(*) n FROM files WHERE base=?') }) } return dbs.get(s) }
+const bs = new Map(); for (const p of pairs.values()) { if (!bs.has(p.b)) bs.set(p.b, []); bs.get(p.b).push(p) }
+const count = {}, add = (k, p) => { count[k] ||= { hit: 0, same: 0, no: 0, hand: new Set() }; count[k][p.hit ? 'hit' : p.same ? 'same' : 'no'] += 1; count[k].hand.add(p.b) }; let named = 0
+for (const [b, ps] of bs) { const w = works.get(b), t = text(w), q = await db(ps[0].base)
+  const names = [...new Set([...(t.match(/`([^`\n]+)`/g) || []).map((x) => x.slice(1, -1).replace(/\(.*$/, '').trim()), ...(t.match(/\b[A-Za-z_]\w*(?:(?:[._]|::)[A-Za-z]\w*)+\b|\b[A-Za-z]*[a-z][A-Z]\w*\b|\b\w+_\w+\b|[\w./-]+\/[\w.-]+\.\w+|\b[\w-]+\.\w{1,5}\b/g) || [])])].filter((x) => x && x.length < 100)
+  const D = new Set(), F = new Set(); for (const n of names) { const f = n.split('/').at(-1).toLowerCase(); if (q.base.get(f).n) { F.add(f); continue } const last = n.split(/::|[.#]/).filter(Boolean).at(-1); if (last) { const k = q.sym.get(last).n; if (k && k <= 5) D.add(last) } }
+  if (D.size || F.size) named += 1
+  for (const p of ps) { const o = touched.get(p.a); add('all', p); const d = [...D].some((x) => o.decl.has(x)), f = [...F].some((x) => o.bases.has(x)), ty = [...D].some((x) => o.decl.has(`type ${x}`)); if (d) add('names a declaration it changed', p); if (d && !ty) add('  of these, not only a type', p); if (f) add('names a file it changed', p); if (d || f) add('either', p) } }
+fs.writeFileSync(`/home/user/data/${name}.named.json`, JSON.stringify({ hand: bs.size, named, count: Object.fromEntries(Object.entries(count).map(([k, v]) => [k, { ...v, hand: v.hand.size }])) })); console.log(name, bs.size, `${((Date.now() - T) / 1000).toFixed(0)} s`)

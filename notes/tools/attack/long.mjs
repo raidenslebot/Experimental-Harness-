@@ -1,0 +1,7 @@
+// The record of the messages, longer than the longest text the language can hold (512 MB), after many pasted logs: long.mjs [MB]
+import { make, clean, hook, say, MSG, asked } from './kit.mjs'; import fs from 'node:fs';
+const p = make({ 'a.txt': 'a\n' }); p.h(['repair']); await hook(p, 'UserPromptSubmit', { prompt: 'The first one.' }); const one = JSON.parse(p.read(MSG).trim()), log = '2026-12-25T10:00:00Z WARN door.mjs:12 the hinge is stuck, trying again\n'.repeat(700000);
+for (let i = 0, mb = Number(process.argv[2] || 540); i * 50 < mb; i += 1) fs.appendFileSync(p.at(MSG), `${JSON.stringify({ ...one, id: `M-lg${String(i).padStart(2, '0')}`, text: `${i} ${log}` })}\n`);
+console.log(`${Math.round(fs.statSync(p.at(MSG)).size / 1e6)} MB`);
+for (const [e, i] of [['UserPromptSubmit', { prompt: 'A short one.' }], ['PreToolUse', { tool_name: 'Bash', tool_input: { command: 'ls' } }], ['Stop', { last_assistant_message: 'Done.' }]]) { const t = Date.now(), r = await hook(p, e, i); console.log(`${e}: ${Date.now() - t} ms, code ${r.code} ${r.signal || ''} ${r.err.slice(0, 200)} ${r.out.slice(0, 260)}`); }
+const { readLines } = await import(p.at('.harness/core/store.mjs')); let last = ''; try { last = readLines(p.at(MSG)).at(-1).text; } catch (e) { last = e.message; } say('a short message after that is on record', last === 'A short one.', last.slice(0, 80)); console.log(p.errors().split('\n').slice(0, 3).join('\n').slice(0, 500)); await clean();

@@ -1,0 +1,1 @@
+Read `HANDOFF.md` first, then the top of `OPEN.md`. They hold the state of the work, how to test it and what comes next. Assume nothing from earlier conversations: what isn't in these files or in the code isn't known.

@@ -1,0 +1,9 @@
+// A chat that works in a second working tree of the project (git worktree), as the app makes them for a chat of its own.
+import { make, clean, rows, say, MSG } from './kit.mjs'; import { spawnSync } from 'node:child_process'; import fs from 'node:fs'; import path from 'node:path';
+const p = make({ 'a.txt': 'a\n' }); p.h(['repair']); p.run('git', ['init', '-q', '-b', 'main']); p.run('git', ['add', '-A']); console.log(p.run('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'start']));
+console.log('tracked:', p.run('git', ['ls-files', '.harness/ledger', '.harness/state', '.claude', '.mcp.json']).trim().split('\n').join(' '));
+p.run('git', ['worktree', 'add', '-q', '.claude/worktrees/one', '-b', 'one']); const w = p.at('.claude/worktrees/one');
+const ev = (dir, name, input) => { const r = spawnSync(process.execPath, [path.join(dir, '.harness/h.mjs'), 'hook'], { cwd: w, encoding: 'utf8', env: { ...process.env, ...p.env, CLAUDE_PROJECT_DIR: dir }, input: JSON.stringify({ session_id: 'w1', transcript_path: path.join(p.app, 'projects', 'w', 'w1.jsonl'), cwd: w, hook_event_name: name, ...input }) }); return r.stdout + r.stderr; };
+console.log('harness of the tree:', fs.existsSync(path.join(w, '.harness/h.mjs')), 'settings:', fs.existsSync(path.join(w, '.claude/settings.json')));
+if (fs.existsSync(path.join(w, '.harness/h.mjs'))) { console.log(ev(w, 'UserPromptSubmit', { prompt: 'said in a tree of its own' }).slice(0, 300)); say('said in a tree, the message is on record in the project', rows(p, MSG).some((m) => m.text === 'said in a tree of its own'), fs.existsSync(path.join(w, MSG)) ? 'it is in the tree, which is removed when the work is done' : 'nowhere'); console.log(ev(w, 'PreToolUse', { tool_name: 'Bash', tool_input: { command: 'rm x' } }).slice(0, 300)); }
+await clean();

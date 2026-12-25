@@ -1,0 +1,1713 @@
+From 27f531525b4919300b4c65badff6418ca3fe0f23 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 04:37:18 +0000
+Subject: [PATCH 1/2] New tier 2 and tier 3 minds start on DeepSeek while the
+ plan runs low
+
+Before: once the plan was nearly used up, nobody new could start until the reset.
+
+After: the harness sees that the 5-hour or the weekly limit runs low and starts new managers and workers on DeepSeek, each in a
+process of its own, with the same role, tools, guards, places, records and reports. After the reset new ones start on the plan
+again. Whoever is there is never moved. The human switches it with one word in the chat (deepseek on, off, auto, stop), the cost
+is counted apart, and if DeepSeek takes nobody, nothing is lost and the plan is not used in its place.
+
+The key comes from the user variable DEEPSEEK_API_KEY at the moment of a start and stays in one process.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .harness/core/config.mjs              |   1 +
+ .harness/core/seats.mjs               |  55 +++++++++
+ .harness/core/store.mjs               |   2 +-
+ .harness/core/transcript.mjs          |   7 +-
+ .harness/core/values.def.json         |  38 +++++-
+ .harness/core/values.mjs              |   2 +-
+ .harness/grow/host.mjs                |   7 +-
+ .harness/grow/rehearse.mjs            |   4 +-
+ .harness/host/force/hooks/register.js |   3 +-
+ .harness/host/skills/lead/SKILL.md    |   2 +
+ .harness/lead/bank.mjs                |  17 ++-
+ .harness/lead/deepseek.json           |  10 ++
+ .harness/lead/deepseek.mjs            | 122 +++++++++++++++++++
+ .harness/lead/focus.mjs               |   4 +-
+ .harness/lead/heat.mjs                |   6 +-
+ .harness/lead/meter.mjs               |  13 +-
+ .harness/lead/minds.mjs               |   9 +-
+ .harness/lead/panel.mjs               |  10 +-
+ .harness/lead/seats.mjs               | 109 +++++++++++++++++
+ .harness/lead/usage.mjs               |   4 +-
+ .harness/off.mjs                      |   2 +
+ .harness/run/commands.mjs             |  10 +-
+ .harness/run/events.mjs               |  19 +--
+ .harness/run/host.mjs                 |   8 +-
+ .harness/run/main.mjs                 |   5 +-
+ .harness/run/parts.mjs                |   2 +-
+ .harness/run/passes.mjs               |   5 +-
+ .harness/run/relay.mjs                |  82 +++++++++++++
+ .harness/run/seat.mjs                 | 166 ++++++++++++++++++++++++++
+ .harness/run/serve.mjs                |   3 +-
+ .harness/run/systems/minds.mjs        |  25 +++-
+ .harness/run/systems/pace.mjs         |   6 +-
+ .harness/run/systems/seats.mjs        |  24 ++++
+ .harness/tests/app.test.mjs           |   4 +-
+ .harness/tests/closed.test.mjs        |   2 +-
+ .harness/tests/deepseek.test.mjs      |  91 ++++++++++++++
+ .harness/tests/elsewhere.mjs          |  81 +++++++++++++
+ .harness/tests/helper.mjs             |   4 +-
+ .harness/tests/share.test.mjs         |   2 +-
+ 39 files changed, 905 insertions(+), 61 deletions(-)
+ create mode 100644 .harness/core/seats.mjs
+ create mode 100644 .harness/lead/deepseek.json
+ create mode 100644 .harness/lead/deepseek.mjs
+ create mode 100644 .harness/lead/seats.mjs
+ create mode 100644 .harness/run/relay.mjs
+ create mode 100644 .harness/run/seat.mjs
+ create mode 100644 .harness/run/systems/seats.mjs
+ create mode 100644 .harness/tests/deepseek.test.mjs
+ create mode 100644 .harness/tests/elsewhere.mjs
+
+diff --git a/.harness/core/config.mjs b/.harness/core/config.mjs
+index ded8da0..0537762 100644
+--- a/.harness/core/config.mjs
++++ b/.harness/core/config.mjs
+@@ -31,6 +31,7 @@ export const DEFAULTS = {
+     // Shell commands: { match: regex, unless?: regex, roles?: [...], and one of deny, ask or note: "why" }.
+     commands: [
+       { match: '\\.harness[\\\\/]+(?:off\\.(?:mjs|cmd)|on\\.cmd)', unless: '^\\s*(?:cat|head|tail|rg|grep|git|ls|dir|type|Get-Content|Select-String)\\b[^|;&>]*$', deny: 'That switch belongs to the human: they write "harness off" or "harness on" in the chat.' },
++      { match: 'DEEPSEEK_API_KEY|ANTHROPIC_AUTH_TOKEN', unless: '^\\s*(?:rg|grep|git|Select-String)\\b[^|;&>]*$', deny: 'That key belongs to the human alone. Nobody reads, prints or sets it; the harness asks for it itself when somebody starts on DeepSeek. What stands there: h deepseek' },
+       { match: '(?:ledger[\\\\/]+human|state[\\\\/]+(?:live|yes))', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|Get-Content|Select-String)\\b[^>]*$', deny: RECORD },
+     ],
+     // Files that Edit and Write may touch only under conditions: { match: glob, except?: glob, roles?: [...], and one of deny, ask or note }.
+diff --git a/.harness/core/seats.mjs b/.harness/core/seats.mjs
+new file mode 100644
+index 0000000..7d40a3e
+--- /dev/null
++++ b/.harness/core/seats.mjs
+@@ -0,0 +1,55 @@
++// Minds that work in a process of their own, because DeepSeek answers them. The app sends whatever belongs to a conversation to
++// one address, so whoever is answered from another one can't live inside it. To the harness they are minds like all others:
++// this file knows who they are, where their record lies, and turns what their own process reports into the events of a mind.
++import fs from 'node:fs';
++import path from 'node:path';
++import { STATE } from './places.mjs';
++import { appendLine, keptJson, readJson, readLines, withLock, write, writeJson } from './store.mjs';
++import { sha } from './text.mjs';
++
++const DIR = path.join(STATE, 'seats'), LETTERS = path.join(STATE, 'letters.jsonl'), ID = /^ds[0-9a-f]{12}$/;
++// Set in the process of such a mind and in everything it starts.
++export const HERE = () => process.env.HARNESS_SEAT || '';
++// The number comes from the name of their record, so each of the two leads to the other.
++export const idOf = (uuid) => `ds${String(uuid).replaceAll('-', '').slice(0, 12)}`;
++const file = (id) => path.join(DIR, `${id}.json`);
++// Shared and not to be changed; change() is the way to do that. id, uuid, record, role, name, about, parent, session, use, mode,
++// state (starts, works, rests, held, cut, waits), pid, next: what it has not been told yet, why.
++export const seat = (id) => (ID.test(id || '') ? keptJson(file(id), null) : null);
++export const isSeat = (id) => !!seat(id);
++export const seats = () => { let all = []; try { all = fs.readdirSync(DIR); } catch { /* nobody yet */ } return all.filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((id) => ID.test(id)).map(seat).filter(Boolean); };
++export const AT_WORK = ['starts', 'works'];
++export function change(id, fn) { return withLock(id, () => { const s = readJson(file(id), null), next = fn(s); if (next) writeJson(file(id), next); return next || s; }); }
++// Whose record this is, if it is one of theirs.
++export const seatOfRecord = (f) => { const m = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(f); return m && isSeat(idOf(m[1])) ? idOf(m[1]) : ''; };
++// The app's note on such a mind, in the same words as for all others.
++export const noteOn = (id) => { const s = seat(id); return s && { agentType: s.role, description: s.about, toolUseId: s.use, parentAgentId: s.parent || undefined, spawnDepth: s.parent ? 2 : 1, name: s.called || undefined, seat: 'deepseek' }; };
++// Which step started or woke whom: the process that is to run them finds them by it.
++const step = (use) => path.join(DIR, 'steps', sha(use));
++export const mark = (use, id) => write(step(use), id);
++export const marked = (use) => { try { return fs.readFileSync(step(use), 'utf8'); } catch { return ''; } };
++// Only what this file wrote itself goes, by its full name.
++export function forget(id) { if (!ID.test(id)) return; for (const f of [path.join(DIR, id, 'settings.json'), file(id)]) fs.rmSync(f, { force: true }); try { fs.rmdirSync(path.join(DIR, id)); } catch { /* there was none */ } }
++export function forgetSteps(before) { const dir = path.join(DIR, 'steps'); let all = []; try { all = fs.readdirSync(dir); } catch { /* nobody started yet */ } for (const f of all.map((x) => path.join(dir, x))) try { if (fs.statSync(f).mtimeMs < before) fs.unlinkSync(f); } catch { /* somebody else was faster */ } }
++
++const RUNNING = { SessionStart: 'SeatStart', UserPromptSubmit: 'SeatSaid', StopFailure: 'SeatFailed', Interrupt: 'SeatHeld' };
++const list = (v) => { if (Array.isArray(v)) return v; try { const l = JSON.parse(v); return Array.isArray(l) ? l : []; } catch { return []; } };
++// An event of such a process as the event of a mind in the conversation it belongs to. Whoever they started themselves is
++// already a mind there and only changes the conversation. Nobody in such a process ever counts as tier 1.
++export function seated(i) {
++  const id = HERE(); if (!id || i.seat) return i;
++  const s = seat(id) || { role: 'worker', session: i.session_id }, name = i.hook_event_name, all = { ...i, seat: id, app_event: name, session_id: s.session };
++  if (i.agent_id) return all;
++  // As long as somebody or something they started goes on, the end of a turn is no report.
++  const waits = name === 'Stop' && list(i.background_tasks).some((t) => t.status === 'running');
++  return { ...all, agent_id: id, agent_type: s.role, hook_event_name: name === 'Stop' ? (waits ? 'SeatWaits' : 'SubagentStop') : RUNNING[name] || name, ...(name === 'Stop' ? { agent_transcript_path: i.transcript_path } : {}) };
++}
++
++// What they have to say to whoever leads them ('' is tier 1), until it is handed over. Exactly one takes each letter.
++export const send = (to, session, text) => withLock('letters', () => appendLine(LETTERS, { t: Date.now(), to: to || '', session, text }));
++const forThem = (to, session) => (l) => l.to === (to || '') && l.session === session;
++export const waiting = (to, session) => readLines(LETTERS).some(forThem(to, session));
++export function letters(to, session) {
++  if (!waiting(to, session)) return [];
++  return withLock('letters', () => { const all = readLines(LETTERS), mine = forThem(to, session), rest = all.filter((l) => !mine(l)); write(LETTERS, rest.map((l) => `${JSON.stringify(l)}\n`).join('')); return all.filter(mine).map((l) => l.text); });
++}
+diff --git a/.harness/core/store.mjs b/.harness/core/store.mjs
+index 1d121b6..53ef174 100644
+--- a/.harness/core/store.mjs
++++ b/.harness/core/store.mjs
+@@ -118,7 +118,7 @@ export function write(file, content) {
+ }
+ export const writeJson = (file, value) => write(file, `${JSON.stringify(value, null, 2)}\n`);
+ 
+-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
++export const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+ // A process number says something only where it was given: the same folder can be open in Windows and in a Linux beside it.
+ const HERE = sha(`${process.platform} ${os.hostname()}`, 6), mine = new Set(), ME = `${process.pid} ${Math.random().toString(36).slice(2)} ${HERE}`;
+ const LEFT = 30000, LONG = 40 * LEFT, LOOK = LEFT / 60, GIVE_UP = 3000;
+diff --git a/.harness/core/transcript.mjs b/.harness/core/transcript.mjs
+index 393b0f5..e53616f 100644
+--- a/.harness/core/transcript.mjs
++++ b/.harness/core/transcript.mjs
+@@ -4,6 +4,7 @@ import path from 'node:path';
+ import { read, write } from './store.mjs';
+ import { STATE } from './places.mjs';
+ import { beat } from './pulse.mjs';
++import { noteOn, seat, seatOfRecord } from './seats.mjs';
+ import { sha } from './text.mjs';
+ 
+ export const textOf = (c) => (typeof c === 'string' ? c : (c || []).map((b) => b.text ?? (typeof b.content === 'string' ? b.content : textOf(b.content))).filter(Boolean).join('\n'));
+@@ -73,8 +74,9 @@ export function addUse(byId, e) {
+ }
+ export function usageOf(source) { const byId = new Map(); for (const e of typeof source === 'string' ? events(source) : source) addUse(byId, e); return byId; }
+ 
+-export const agentFile = (transcript, id) => path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${id}.jsonl`);
+-export const isAgentFile = (f) => /[\\/](?:subagents|workflows)[\\/]|[\\/]agent-/.test(f);
++// Whoever works in a process of their own has a record of their own, and it doesn't lie below the one of the conversation.
++export const agentFile = (transcript, id) => seat(id)?.record || path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${id}.jsonl`);
++export const isAgentFile = (f) => /[\\/](?:subagents|workflows)[\\/]|[\\/]agent-/.test(f) || !!seatOfRecord(f);
+ 
+ // What is known about one conversation, kept in memory and brought up to date by reading only what was added. Of tier 1's own
+ // conversation, which can go on for weeks, only what somebody asks for later is kept: which files, which commands, what it cost.
+@@ -144,5 +146,6 @@ export const forgetTranscripts = () => followed.clear();
+ 
+ // The app's note on a mind: { agentType, toolUseId, parentAgentId, spawnDepth, model, isFork, description }.
+ export function agentMeta(transcript, id) {
++  if (seat(id)) return noteOn(id);
+   try { return JSON.parse(fs.readFileSync(agentFile(transcript, id).replace(/\.jsonl$/, '.meta.json'), 'utf8')); } catch { return null; }
+ }
+diff --git a/.harness/core/values.def.json b/.harness/core/values.def.json
+index 50acd2c..d4e8f45 100644
+--- a/.harness/core/values.def.json
++++ b/.harness/core/values.def.json
+@@ -406,5 +406,41 @@
+  "persona.size": {
+   "what": "Fewest tokens the character of a named mind takes.",
+   "judge": "Eight parts that each say something only this one would say. Too short and it is a label, too long and every start pays for it."
++ },
++ "deepseek.five": {
++  "what": "Share of the 5-hour limit, in percent, from which on new tier 2 and tier 3 minds start on DeepSeek until the reset. Undecided it is usage.target; 0 means never by itself.",
++  "judge": "Early enough that tier 1 keeps what it needs to lead them, late enough that the plan is used first. Whoever is at work stays where they are."
++ },
++ "deepseek.week": {
++  "what": "The same share of the weekly limit. Undecided it is usage.target; 0 means never by itself.",
++  "judge": "What is left has to carry tier 1 to the weekly reset, which can be days away."
++ },
++ "deepseek.manager": {
++  "what": "Who answers a tier 2 mind on DeepSeek.",
++  "judge": "deepseek-flash is what DeepSeek itself recommends for this work, and it sees pictures. deepseek-v4-pro costs about four times as much and sees none. Compare what their reports are worth here.",
++  "kind": "word",
++  "options": ["deepseek-flash", "deepseek-v4-pro"],
++  "baseline": "deepseek-flash",
++  "from": "DeepSeek's own guide"
++ },
++ "deepseek.worker": {
++  "what": "Who answers a tier 3 mind on DeepSeek, and everybody whom a mind there starts itself.",
++  "judge": "As for deepseek.manager. An artist needs one that sees pictures.",
++  "kind": "word",
++  "options": ["deepseek-flash", "deepseek-v4-pro"],
++  "baseline": "deepseek-flash",
++  "from": "DeepSeek's own guide"
++ },
++ "deepseek.patience": {
++  "what": "Minutes a mind there goes on trying while DeepSeek is overloaded or can't be reached. Then it rests with everything it knows, and its lead hears why.",
++  "judge": "Waiting costs nothing but time and the place it holds.",
++  "baseline": 30,
++  "from": "a guess: nobody has seen a real overload here yet"
++ },
++ "deepseek.dollars": {
++  "what": "Most dollars DeepSeek may cost in 24 hours. Then nobody new starts there, and whoever works there rests.",
++  "judge": "It is the human's money: their word if they gave one. 0 means no limit; h deepseek shows what a day costs.",
++  "baseline": 0,
++  "from": "nobody has set a limit"
+  }
+-}
+\ No newline at end of file
++}
+diff --git a/.harness/core/values.mjs b/.harness/core/values.mjs
+index 80f6a10..0e6109d 100644
+--- a/.harness/core/values.mjs
++++ b/.harness/core/values.mjs
+@@ -74,7 +74,7 @@ export function listing(evidence = {}, only = '') {
+   for (const [name, d] of Object.entries(definitions())) {
+     if (only && !name.startsWith(only)) continue;
+     const c = current().get(name), pick = d.options ? ` One of: ${d.options.join(', ')}.` : d.kind === 'list' ? ' A list with commas, or none.' : '';
+-    const base = d.baseline !== undefined ? `${name} = ${d.baseline}  (baseline, from the human's order). ${d.what} ${d.judge}` : '';
++    const base = d.baseline !== undefined ? `${name} = ${d.baseline}  (baseline, from ${d.from || 'the human\'s order'}). ${d.what} ${d.judge}` : '';
+     rows.push(c ? `${name} = ${shown(c.value)}  (${c.at.slice(0, 10)}, ${c.by}: ${c.why}${c.before.length ? `; before that ${c.before.map((b) => shown(b.value)).join(' | ')}` : ''})` : base || `${name} UNDECIDED. ${d.what} ${d.judge}${pick}${d.limits ? ` ${d.limits}` : ''}`);
+     if (evidence[name]) rows.push(`  evidence: ${evidence[name]}`);
+   }
+diff --git a/.harness/grow/host.mjs b/.harness/grow/host.mjs
+index f268f09..fcf2cfd 100644
+--- a/.harness/grow/host.mjs
++++ b/.harness/grow/host.mjs
+@@ -13,7 +13,7 @@ import { anyOpen, arrive } from '../run/open.mjs';
+ 
+ export const SETTINGS = path.join(APP, 'settings.json');
+ const DONE = path.join(STATE, 'generated.json'), SOURCE = path.join(CODE, 'host');
+-const FIELDS = ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'permission_mode', 'source', 'reason', 'last_assistant_message', 'stop_hook_active', 'prompt_id', 'agent_transcript_path', 'error', 'error_details', 'is_interrupt', 'trigger', 'tool_input', 'tool_response'];
++const FIELDS = ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'permission_mode', 'source', 'reason', 'last_assistant_message', 'stop_hook_active', 'prompt_id', 'agent_transcript_path', 'error', 'error_details', 'is_interrupt', 'trigger', 'tool_input', 'tool_response', 'background_tasks'];
+ const through = { type: 'mcp_tool', server: 'h', tool: 'event', input: Object.fromEntries(FIELDS.map((f) => [f, `\${${f}}`])), timeout: 60 };
+ // At its start and with the human's message a conversation gets an answer even where the running process isn't there yet. The
+ // app starts it in whatever folder tier 1 stands in just then, so the path is whole; and no shell has to start in between.
+@@ -23,6 +23,9 @@ const switches = { type: 'command', command: 'node', args: ['${CLAUDE_PROJECT_DI
+ // The app lets a step pass when the running process is gone. So whatever could change something, end somebody's work or start
+ // somebody is looked at by a process of its own, and its failure is a refusal (run/blind.mjs).
+ const guarded = (usual) => [{ matcher: LOOKS, hooks: [usual] }, { matcher: `^(?!(?:${LOOKS})$).*`, hooks: [{ ...fresh, onFailure: 'block' }] }];
++// Beside the steps that start or call somebody: the process of a mind that DeepSeek answers, for as long as it works. And beside
++// tier 1 while it rests: whoever brings their reports, and wakes it. Both hold nothing up and end at once where nobody is there.
++const WEEK = 604800, beside = (what, more) => ({ ...fresh, args: [fresh.args[0], what], async: true, ...more, timeout: WEEK });
+ const EVENTS = { SessionStart: fresh, UserPromptSubmit: fresh, PreToolUse: through, PostToolUse: through, PostToolUseFailure: through, SubagentStart: through, SubagentStop: through, Stop: through, Interrupt: through, StopFailure: through, PreCompact: through };
+ // Also the ones a project adds through its project.json: whatever runs from .harness is written anew each time.
+ export const isOurs = (h) => /\.harness[\\/]|harness[\\/]+(?:hook|h)\.mjs|"server":"h"/.test(JSON.stringify(h));
+@@ -37,6 +40,8 @@ export function settings() {
+     hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? guarded(usual) : [{ hooks: [usual] }]]; })),
+   };
+   s.hooks.UserPromptSubmit.push({ hooks: [switches] });
++  s.hooks.PreToolUse.push({ matcher: '^(?:Agent|SendMessage)$', hooks: [beside('seat')] });
++  s.hooks.Stop.push({ hooks: [beside('letters', { asyncRewake: true })] });
+   const main = value('compact.main'), chars = value('shell.chars');
+   if (main !== null) {
+     s.autoCompactWindow = main;
+diff --git a/.harness/grow/rehearse.mjs b/.harness/grow/rehearse.mjs
+index 3b85811..9d454ca 100644
+--- a/.harness/grow/rehearse.mjs
++++ b/.harness/grow/rehearse.mjs
+@@ -8,7 +8,7 @@ import path from 'node:path';
+ import { spawnSync } from 'node:child_process';
+ import { pathToFileURL } from 'node:url';
+ 
+-const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60 };
++const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60, 'deepseek.five': 0, 'deepseek.week': 0 };
+ const shell = (command, who = {}) => ['PreToolUse', { tool_name: 'Bash', tool_input: { command }, ...who }], edit = (file_path, who = {}) => ['PreToolUse', { tool_name: 'Edit', tool_input: { file_path, old_string: 'a', new_string: 'b' }, ...who }];
+ const start = (subagent_type, prompt = 'Count the doors.', description = 'one task', who = {}) => ['PreToolUse', { tool_name: 'Agent', tool_use_id: `use ${description}`, tool_input: { subagent_type, description, prompt: `${prompt}\nChanges: nothing` }, ...who }];
+ const born = (id, role) => ['SubagentStart', { agent_id: id, agent_type: role }], worker = { agent_id: 'w1', agent_type: 'worker' }, manager = { agent_id: 'm1', agent_type: 'manager' };
+@@ -72,7 +72,7 @@ export function rehearse(version, copy) {
+       fs.writeFileSync(path.join(home, 'project.json'), JSON.stringify({ name: 'Test', harness: 'Test Harness', goals: 'Pass.' }));
+       const defined = JSON.parse(fs.readFileSync(path.join(home, 'core', 'values.def.json'), 'utf8'));
+       fs.writeFileSync(path.join(home, 'ledger', 'values.jsonl'), Object.entries(defined).map(([k, d]) => `${JSON.stringify({ at: '2026-01-01T00:00:00Z', name: k, value: SET[k] ?? d.baseline ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1), why: 'rehearsal', by: 'rehearsal' })}\n`).join(''));
+-      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$)/.test(k)));
++      const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|DEEPSEEK_|NODE_TEST_CONTEXT$)/.test(k)));
+       const r = spawnSync(process.execPath, [import.meta.filename, 'play', home, name], { cwd: dir, encoding: 'utf8', timeout: 60000, windowsHide: true, maxBuffer: Infinity, env: { ...env, HARNESS_QUIET: '1', HARNESS_LIVE: 'work', CLAUDE_CONFIG_DIR: path.join(dir, 'app') } });
+       let got = null; try { got = JSON.parse(r.stdout.trim().split('\n').at(-1)); } catch { /* it did not get that far */ }
+       if (got) { Object.assign(out.cases, got.cases); out.sick.push(...got.sick.map((s) => `${name}: ${s}`)); } else out.sick.push(`${name}: nothing answers (${(r.stderr || r.error?.message || `exit ${r.status}`).split('\n').find((l) => /error/i.test(l))?.trim() || 'no answer'})`);
+diff --git a/.harness/host/force/hooks/register.js b/.harness/host/force/hooks/register.js
+index 8342bc3..3c84d8a 100644
+--- a/.harness/host/force/hooks/register.js
++++ b/.harness/host/force/hooks/register.js
+@@ -111,7 +111,8 @@ export function register(on) {
+   on('session.measure', async ($, e, next) => { if (e.rateLimits && e.rateLimits.length) await put($, 'limits.json', { at: Date.now(), limits: e.rateLimits }); return next(e) })
+   on('turn.step', async function* ($, e, next) {
+     const r = yield* next(e), u = r && r.usage, id = e.agentId || 'main'
+-    if (u) {
++    // Whoever DeepSeek answers is measured where it is asked, not here: this would pass for a step of tier 1.
++    if (u && !(id === 'main' && /^deepseek/.test(u.model || ''))) {
+       const input = u.input_tokens || 0, write = u.cache_creation_input_tokens || 0, output = u.output_tokens || 0
+       if (!(id in spent)) spent[id] = (await json($, 'heat/' + id + '.json', {})).spent || 0
+       spent[id] += input + write + output
+diff --git a/.harness/host/skills/lead/SKILL.md b/.harness/host/skills/lead/SKILL.md
+index aac9714..44d4479 100644
+--- a/.harness/host/skills/lead/SKILL.md
++++ b/.harness/host/skills/lead/SKILL.md
+@@ -20,6 +20,8 @@ description: How tier 1 runs many minds at once - names, slots, bank, splitting,
+ 
+ **Slots** are how much runs at once: `h values set` with `slots.manager = <n> | <why>`. The baseline is seven leads with three workers each and a shared rest. More when the pace has room, fewer when it runs hot. Fewer slots never end anybody: whoever works finishes and rests primed.
+ 
++**DeepSeek.** While the plan runs low, new tier 2 and tier 3 minds start on DeepSeek by themselves, in a process of their own; after the reset they start on the plan again. You start, brief and call them like all others: the step comes back as refused, says who is at work, and the report wakes you. Whoever is there stays there, also after the reset. `h deepseek` says why it stands as it stands and what it costs; from which share on the plan counts as low is yours: `deepseek.five` and `deepseek.week`. If DeepSeek takes nobody, tell the human why in one line, and start nobody on the plan in its place.
++
+ **Circle.** Managers first, then their workers: `h minds`. Silence, repeated errors and drift get a message now. Run `node .harness/h.mjs watch` with the Monitor tool, and it calls you when something is wrong instead of you asking.
+ 
+ **The bank.** When the harness says a review is due: who knows something that is needed soon, who knows the same as another (`h merge`), who is worth the least? Deleting comes last.
+diff --git a/.harness/lead/bank.mjs b/.harness/lead/bank.mjs
+index 03c7e1f..947be09 100644
+--- a/.harness/lead/bank.mjs
++++ b/.harness/lead/bank.mjs
+@@ -4,6 +4,7 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { config } from '../core/config.mjs';
++import { change, isSeat, seat, seatOfRecord } from '../core/seats.mjs';
+ import { agentFile, agentMeta, follow } from '../core/transcript.mjs';
+ import { appendLine, cost, escapeRe, HOME, now, plural, Problem, read, readJson, readLines, short, sleep, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
+ import { need, value } from '../core/values.mjs';
+@@ -152,7 +153,9 @@ function held(m) {
+ }
+ // Puts a record into the current conversation's folder, so that a message to the id goes on where it left off. The app's
+ // own note comes along unchanged: a stop by the human's own hand stays marked as one.
+-function plant({ file, meta }, transcript, id) {
++function plant({ file, meta }, transcript, id, session = '') {
++  // Whoever DeepSeek answers goes on in their own process: only the conversation they belong to changes.
++  const own = seat(id); if (own) { if (!fs.existsSync(own.record)) write(own.record, fs.readFileSync(file)); change(id, (s) => ({ ...s, session: session || s.session, parent: '' })); return id; }
+   const to = agentFile(transcript, id), { id: old, ...rest } = meta;
+   writeJson(to.replace(/\.jsonl$/, '.meta.json'), rest);
+   write(to, old && old !== id ? fs.readFileSync(file, 'utf8').replaceAll(`"agentId":"${old}"`, `"agentId":"${id}"`) : fs.readFileSync(file));
+@@ -196,8 +199,8 @@ export const arm = (name, { light } = {}, who = {}) => alone(() => {
+   if (what.meta.stoppedByUser) note(m.name, 'light');
+   if (what.meta.stoppedByUser) return `The human stopped ${m.name} by their own hand, so nobody just wakes them. If the human has asked to go on since: start a ${m.tier} with the description "${m.name}: <task>"; the character comes along, and h recall ${m.name} "<words>" finds everything they knew.`;
+   if (!who.transcript) throw new Problem('Arming puts the record into the conversation that asks, and this call came from outside of one.');
+-  const id = plant(what, who.transcript, fs.existsSync(agentFile(who.transcript, what.meta.id)) ? freshId() : what.meta.id);
+-  note(m.name, 'arm', { id, session: who.session, transcript: who.transcript });
++  const own = seat(what.meta.id), id = plant(what, who.transcript, !own && fs.existsSync(agentFile(who.transcript, what.meta.id)) ? freshId() : what.meta.id, who.session);
++  note(m.name, 'arm', { id, session: who.session, transcript: own?.record || who.transcript });
+   return `${m.name} is awake with everything they knew (${short(m.size || 0)} tokens to take in once, because it went cold). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;
+ });
+ export const bank = (name, why = '') => alone(() => {
+@@ -295,7 +298,7 @@ export function rearm(who, fresh = false) {
+       const what = held(m); if (!what) continue;
+       if (a?.on) end(a);
+       if (what.meta.stoppedByUser) { note(m.name, 'bank', { why: 'stopped by the human' }); continue; }
+-      note(m.name, 'arm', { id: plant(what, who.transcript, what.meta.id), session: who.session, transcript: who.transcript });
++      note(m.name, 'arm', { id: plant(what, who.transcript, what.meta.id, who.session), session: who.session, transcript: seat(what.meta.id)?.record || who.transcript });
+       (was ? cut : back).push(m);
+     }
+   });
+@@ -303,13 +306,15 @@ export function rearm(who, fresh = false) {
+   return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : ''].filter(Boolean).join('\n');
+ }
+ // Whom the human's stop ended. The app marks those whom tier 1 started itself, and whoever works below them ended with them.
++// Whoever DeepSeek answers is not within the app's reach, so its stop is no word about them: they are held in lead/seats.mjs.
++const inside = (session) => new Map([...working(session)].filter(([id, a]) => !isSeat(id) && !(a.transcript && seatOfRecord(a.transcript))));
+ function stopped(who) {
+-  const on = working(who.session), note = (a) => agentMeta(a.transcript || who.transcript, a.id);
++  const on = inside(who.session), note = (a) => agentMeta(a.transcript || who.transcript, a.id);
+   const hit = (id, n = on.size) => { const a = n >= 0 && on.get(id), m = a && note(a); return !!m?.stoppedByUser || (!!a && hit(a.parent || m?.parentAgentId || '', n - 1)); };
+   return [...on].filter(([id]) => hit(id));
+ }
+ // Whether somebody was at work, and the stop ended all of them. One mind that was ended by itself is no stop for the others.
+-export const halted = (who) => { const n = working(who.session).size; return n > 0 && stopped(who).length === n; };
++export const halted = (who) => { const n = inside(who.session).size; return n > 0 && stopped(who).length === n; };
+ // The human's stop ends everybody who works in this conversation. Who that was is noted, and tier 1 learns it with the next
+ // message: only what the human says there decides whether they go on. The app never wakes them again with a message, so
+ // whoever goes on starts anew, with the same character and everything the earlier one left behind.
+diff --git a/.harness/lead/deepseek.json b/.harness/lead/deepseek.json
+new file mode 100644
+index 0000000..f3957f4
+--- /dev/null
++++ b/.harness/lead/deepseek.json
+@@ -0,0 +1,10 @@
++{
++ "at": "2026-12-24",
++ "source": "https://api-docs.deepseek.com/quick_start/pricing",
++ "note": "Dollars per million, off the peak hours. In the peak hours (UTC, from and to) everything costs twice as much. DeepSeek leaves out Chinese holidays; they are not known here, so what is shown is never too low.",
++ "peak": { "days": [1, 2, 3, 4, 5], "hours": [[1, 4], [6, 10]], "times": 2 },
++ "prices": {
++  "deepseek-flash": { "in": 0.15, "read": 0.003, "out": 0.6 },
++  "deepseek-v4-pro": { "in": 0.66, "read": 0.022, "out": 1.98 }
++ }
++}
+diff --git a/.harness/lead/deepseek.mjs b/.harness/lead/deepseek.mjs
+new file mode 100644
+index 0000000..c5669fb
+--- /dev/null
++++ b/.harness/lead/deepseek.mjs
+@@ -0,0 +1,122 @@
++// Who answers a new tier 2 or tier 3 mind: the human's own plan, or DeepSeek while that plan runs low. Only a start chooses.
++// Whoever is there stays with whoever answers them, with everything they know. The key is the human's: it is read from their
++// environment at the moment somebody starts, and it is never written down, printed, or given to a mind.
++import { execFileSync } from 'node:child_process';
++import path from 'node:path';
++import { HERE } from '../core/seats.mjs';
++import { appendLine, now, plural, readJson, readLines, short, STATE, withLock, write, writeJson } from '../core/util.mjs';
++import { current, value } from '../core/values.mjs';
++import { costOf } from './meter.mjs';
++import { limit, plan, realNow, showTime } from './usage.mjs';
++
++const FILE = path.join(STATE, 'deepseek.json'), LOOKED = path.join(STATE, 'deepseek-looked.json'), COSTS = path.join(STATE, 'deepseek-costs.jsonl'), DAY = 864e5, MIN = 6e4;
++const table = () => readJson(path.join(import.meta.dirname, 'deepseek.json'), { prices: {}, peak: { days: [], hours: [], times: 1 } });
++export const KEY = 'DEEPSEEK_API_KEY';
++// For the tests, and only on this computer: a key must never go to any other address.
++export const address = () => (/^http:\/\/127\.0\.0\.1:\d+$/.test(process.env.HARNESS_DEEPSEEK_URL || '') ? process.env.HARNESS_DEEPSEEK_URL : 'https://api.deepseek.com');
++
++// Windows gives a program the variables of the moment it was started. The app may have been open for days, so the newest value
++// is asked for where Windows keeps it.
++export const inRegistry = (text) => /^\s*DEEPSEEK_API_KEY\s+REG_(?:EXPAND_)?SZ\s+(\S+)\s*$/m.exec(text || '')?.[1] || '';
++let kept = { at: -Infinity, key: '' };
++function registry() { if (performance.now() - kept.at > 1e4) kept = { key: looked(), at: performance.now() }; return kept.key; }
++function looked() { try { return inRegistry(execFileSync('reg', ['query', 'HKCU\\Environment', '/v', KEY], { encoding: 'utf8', windowsHide: true, timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] })); } catch { return ''; } }
++export const key = (env = process.env, there = process.platform === 'win32' ? registry() : '') => there || (env[KEY] || '').trim();
++
++// The windows of the plan, each with the share from which on it counts as low.
++const WINDOWS = { five_hour: ['deepseek.five', '5-hour limit'], seven_day: ['deepseek.week', 'weekly limit'] };
++const markOf = (w) => value(WINDOWS[w][0]) ?? value('usage.target');
++// low: which windows count as low, since when and until when. A share only falls when its window begins anew, so once low stays
++// low until that reset, however much the readings waver around the mark. seen: the readings now. marks: 0 or null for never.
++export function weigh(low, seen, marks, at) {
++  const next = {};
++  for (const w of Object.keys(WINDOWS)) {
++    const l = seen[w] && !seen[w].over ? seen[w] : null, mark = marks[w]; let is = low[w] || null;
++    if (is && (!mark || is.used < mark || (is.resets ? at >= is.resets || (l?.resets > is.resets + 10 * MIN && l.used < mark) : l && l.used < is.used / 2))) is = null;
++    if (!is && mark && l && l.used >= mark) is = { since: at, used: l.used, resets: l.resets || null };
++    if (is) next[w] = is;
++  }
++  return next;
++}
++const state = () => ({ mode: 'auto', low: {}, ...readJson(FILE, {}) });
++function lowNow() {
++  const five = plan(), week = limit('seven_day'), seen = { five_hour: five.known && !five.fresh ? five.l : null, seven_day: week }, was = state().low;
++  const next = weigh(was, seen, { five_hour: markOf('five_hour'), seven_day: markOf('seven_day') }, realNow());
++  if (JSON.stringify(next) !== JSON.stringify(was)) withLock('deepseek', () => writeJson(FILE, { ...state(), low: next }));
++  return next;
++}
++const when = (ms) => { const far = ms - realNow() > DAY; return far ? new Intl.DateTimeFormat('en-US', { weekday: 'long', hour: 'numeric', minute: '2-digit' }).format(ms) : showTime(ms); };
++// on: whether a new mind starts there. why: in one sentence. asleep: low, but nobody ever set this up here, so nothing changes.
++export function standing() {
++  const { mode, at } = state(), low = lowNow(), lows = Object.entries(low), day = String(at || '').slice(0, 16).replace('T', ' ');
++  if (mode === 'on') return { on: true, mode, low, why: `the human switched it on${day ? ` (${day} UTC)` : ''}`, back: 'It stays that way until they write: deepseek auto' };
++  if (mode === 'off') return { on: false, mode, low, why: `the human switched it off${day ? ` (${day} UTC)` : ''}`, back: 'It stays that way until they write: deepseek auto' };
++  if (!lows.length) return { on: false, mode, low, why: `the plan has room: ${Object.keys(WINDOWS).map((w) => { const l = w === 'five_hour' ? plan().l : limit(w); return `${l && !l.over ? `${Math.round(l.used)}%` : 'no reading'} of the ${WINDOWS[w][1]}, ${markOf(w) ? `low from ${markOf(w)}% on` : 'which never counts as low here'}`; }).join('; ')}`, back: '' };
++  const why = lows.map(([w, l]) => `${Math.round(l.used)}% of the ${WINDOWS[w][1]} was used, and from ${markOf(w)}% on that counts as low`).join('; '), last = Math.max(...lows.map(([, l]) => l.resets || 0));
++  const asleep = !key() && !Object.values(WINDOWS).some(([v]) => current().has(v));
++  return { on: !asleep, asleep, mode, low, why, back: lows.every(([, l]) => l.resets) ? `New ones start on the plan again after its reset, ${when(last)}` : 'New ones start on the plan again as soon as a reading shows that it was reset' };
++}
++export const ROLES = ['manager', 'worker', 'artist', 'dreamer'];
++// Whether a new mind of this role starts there. Whoever is answered by DeepSeek starts their own people in their own process.
++export const goes = (role) => !HERE() && ROLES.includes(role) && standing().on;
++export const seatFor = (role) => value(`deepseek.${role === 'manager' ? 'manager' : 'worker'}`);
++export function switchTo(mode) {
++  withLock('deepseek', () => writeJson(FILE, { ...state(), mode, at: now() }));
++  const s = standing();
++  return mode === 'auto' ? `The harness decides again by itself. Now new minds start on ${s.on ? 'DeepSeek' : 'your plan'}: ${s.why}.${s.back ? ` ${s.back}.` : ''}` : `From now on every new tier 2 and tier 3 mind starts on ${mode === 'on' ? 'DeepSeek' : 'your plan'}. Whoever is at work stays where they are.${mode === 'on' && !key() ? ` But no key is set on this computer (your user variable ${KEY}), so nobody can start there yet.` : ''} Back to deciding by itself: deepseek auto`;
++}
++// The human's own words in the chat.
++export const said = (text) => /^\s*deepseek(?:\s+(on|off|auto|stop))?\s*[.!]?\s*$/i.exec(text || '');
++
++// Whether DeepSeek takes somebody right now. A good answer holds for a minute, so that ten who start at once ask once.
++export async function ready(at = Date.now()) {
++  const most = value('deepseek.dollars'), k = key(), bad = (kind, why, mend) => { const r = { ok: false, kind, why, mend }; writeJson(LOOKED, { at, ...r }); return r; };
++  if (!k) return bad('key', 'no key for DeepSeek is set on this computer', `The human sets it as their user variable ${KEY}; it never goes into this chat`);
++  if (most && spentSince(at - DAY) >= most) return bad('dollars', `DeepSeek has cost $${spentSince(at - DAY).toFixed(2)} in the last 24 hours, and $${most} is the most it may (deepseek.dollars)`, 'It goes on by itself once the day has moved on, or with a higher value');
++  const was = readJson(LOOKED, null); if (was?.ok && at - was.at >= 0 && at - was.at < MIN) return was;
++  let r; try { r = await fetch(`${address()}/user/balance`, { headers: { authorization: `Bearer ${k}`, accept: 'application/json' }, signal: AbortSignal.timeout(8000) }); } catch (e) { return bad('away', `DeepSeek can't be reached (${e?.cause?.code || e?.name || 'no answer'})`, 'Try again in a few minutes'); }
++  if (r.status === 401 || r.status === 403) return bad('refused', 'DeepSeek refuses the key', `The human makes a new one and sets it as their user variable ${KEY}; it never goes into this chat`);
++  const b = await r.json().catch(() => null), left = (b?.balance_infos || []).map((x) => `${x.total_balance} ${x.currency}`).join(' and ');
++  if (r.status === 402 || b?.is_available === false) return bad('balance', `the balance at DeepSeek is used up${left ? ` (${left} left)` : ''}`, 'The human tops it up at DeepSeek');
++  // Anything else is a trouble of that one page. Whether the work itself is answered shows in a moment.
++  const ok = { ok: true, left, at }; writeJson(LOOKED, ok); return ok;
++}
++export const doubt = () => writeJson(LOOKED, { at: 0, ok: false });
++
++// What it cost, by the prices of the day the table was made or by those somebody recorded since (h price).
++export const peak = (at, p = table().peak) => { const d = new Date(at); return p.days.includes(d.getUTCDay()) && p.hours.some(([a, b]) => d.getUTCHours() >= a && d.getUTCHours() < b); };
++export function costs(seat, u, at = Date.now()) {
++  const own = costOf(seat, { write: 0, ...u }); if (own !== null) return own;
++  const t = table(), p = t.prices[seat] || Object.entries(t.prices).find(([k]) => String(seat).startsWith(k))?.[1]; if (!p) return null;
++  return ((u.input * p.in + u.read * p.read + u.output * p.out) / 1e6) * (peak(at, t.peak) ? t.peak.times : 1);
++}
++export const paid = (row) => withLock('deepseek-costs', () => appendLine(COSTS, row));
++const sum = (rows) => rows.reduce((n, r) => ({ dollars: n.dollars + (r.dollars || 0), input: n.input + r.input, read: n.read + r.read, output: n.output + r.output, steps: n.steps + (r.steps || 1) }), { dollars: 0, input: 0, read: 0, output: 0, steps: 0 });
++export const spentSince = (from, who = '') => sum(readLines(COSTS).filter((r) => r.t >= from && (!who || r.seat === who))).dollars;
++// What each of them cost so far.
++export const each = () => { const all = new Map(); for (const r of readLines(COSTS)) all.set(r.seat, (all.get(r.seat) || 0) + (r.dollars || 0)); return all; };
++// What is older than two days only has to add up, so one row for each mind and day is enough.
++export const fold = (at = Date.now(), many = 2000) => (readLines(COSTS).length < many ? 0 : withLock('deepseek-costs', () => {
++  const days = new Map(), young = [];
++  for (const r of readLines(COSTS)) {
++    if (r.t >= at - 2 * DAY) { young.push(r); continue; }
++    const k = `${Math.floor(r.t / DAY)} ${r.seat} ${r.by}`, d = days.get(k); if (!d) { days.set(k, { ...r, who: r.seat, steps: r.steps || 1 }); continue; }
++    for (const n of ['input', 'read', 'output', 'dollars']) d[n] = (d[n] || 0) + (r[n] || 0);
++    d.steps += r.steps || 1;
++  }
++  write(COSTS, [...days.values(), ...young].map((r) => `${JSON.stringify(r)}\n`).join('')); return days.size;
++}));
++export const total = (from = 0) => sum(readLines(COSTS).filter((r) => r.t >= from));
++const money = (n) => `$${n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
++export const shownCost = (s) => `${money(s.dollars)} for ${plural(s.steps, 'step')} (${short(s.input)} new, ${short(s.read)} known already, ${short(s.output)} written)`;
++// Everything about it in a few lines, for the human and for tier 1.
++export function report(people = []) {
++  const s = standing(), l = readJson(LOOKED, null), all = total();
++  return [`New tier 2 and tier 3 minds start on ${s.on ? 'DeepSeek' : 'the plan'}: ${s.why}.${s.back ? ` ${s.back}.` : ''}`,
++    s.asleep ? `DeepSeek could take them, but no key is set on this computer (${KEY}).` : key() ? `The key is set.${l?.ok === false && l.at ? ` But ${l.why}. ${l.mend}.` : l?.left ? ` ${l.left} left there (${new Date(l.at).toISOString().slice(0, 16).replace('T', ' ')} UTC).` : ''}` : `No key is set on this computer (${KEY}), so nobody can start there.`,
++    `Tier 2 is answered by ${seatFor('manager')}, tier 3 by ${seatFor('worker')}.`,
++    all.steps ? `Cost, apart from the plan: ${shownCost(total(Date.now() - DAY))} in the last 24 hours, ${shownCost(all)} in all. Prices of ${table().at}.` : 'It has cost nothing so far.',
++    people.length ? `On DeepSeek:\n${people.join('\n')}` : '', 'The human switches it by writing in the chat: deepseek on | deepseek off | deepseek auto, and deepseek stop holds whoever works there now'].filter(Boolean).join('\n');
++}
++// The same for the panel, as data.
++export const glance = () => { const s = standing(), l = readJson(LOOKED, null); return { on: s.on, mode: s.mode, why: s.why, back: s.back, key: !!key(), trouble: l?.ok === false && l.at ? l.why : null, left: l?.left || null, day: total(Date.now() - DAY).dollars, all: total().dollars, at: Date.now() }; };
+diff --git a/.harness/lead/focus.mjs b/.harness/lead/focus.mjs
+index 4be01a1..fc53e61 100644
+--- a/.harness/lead/focus.mjs
++++ b/.harness/lead/focus.mjs
+@@ -3,7 +3,7 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { config } from '../core/config.mjs';
+-import { transcriptDirs, transcripts } from './meter.mjs';
++import { isForeign, transcriptDirs, transcripts } from './meter.mjs';
+ import { lastReview } from '../human/score.mjs';
+ import { begunAt, events, placeOf } from '../core/transcript.mjs';
+ import { appendLine, Problem, readLines, short, STATE } from '../core/util.mjs';
+@@ -31,7 +31,7 @@ export function shares(since = Date.parse(lastReview()?.at || 0) || 0) {
+     for (const e of events(f, { from: placeOf(f, since) })) {
+       const t = Date.parse(e.timestamp);
+       const u = e.type === 'assistant' && e.message?.usage;
+-      if (!u || t < since) continue;
++      if (!u || t < since || isForeign(e.message.model)) continue;
+       const n = (u.input_tokens || 0) + (u.cache_creation_input_tokens || 0) + (u.output_tokens || 0);
+       const old = byId.get(e.message.id);
+       if (!old || n > old.n) byId.set(e.message.id, { n, t: old?.t || t });
+diff --git a/.harness/lead/heat.mjs b/.harness/lead/heat.mjs
+index 4817bc5..251bdcf 100644
+--- a/.harness/lead/heat.mjs
++++ b/.harness/lead/heat.mjs
+@@ -3,16 +3,18 @@
+ import path from 'node:path';
+ import { agentFile, follow } from '../core/transcript.mjs';
+ import { plural, readJson, short, STATE } from '../core/util.mjs';
++import { isSeat } from '../core/seats.mjs';
+ import { value } from '../core/values.mjs';
+ import { named, stateOf } from './bank.mjs';
+ 
+-const HOUR = 36e5, FIVE = 3e5;
++// DeepSeek keeps what it has read for some hours up to some days; the shortest of that counts.
++const HOUR = 36e5, FIVE = 3e5, THERE = 2 * HOUR;
+ // Two sources for the last step: the record of the conversation, and the mod that sees each step as it happens.
+ export function warmth(m, at = Date.now()) {
+   const f = m.transcript ? follow(agentFile(m.transcript, m.id)) : { last: null }, live = readJson(path.join(STATE, 'heat', `${m.id}.json`), null);
+   const last = f.last && (!live || f.last.at >= live.at) ? f.last : live;
+   if (!last) return { left: 0, size: m.size || 0, last: null };
+-  const stays = last.hour ? HOUR : FIVE;
++  const stays = isSeat(m.id) ? THERE : last.hour ? HOUR : FIVE;
+   return { left: Math.max(0, last.at + stays - at), size: last.input + last.read + last.write + last.output, last };
+ }
+ export function heat(who) {
+diff --git a/.harness/lead/meter.mjs b/.harness/lead/meter.mjs
+index 981561b..f8242f5 100644
+--- a/.harness/lead/meter.mjs
++++ b/.harness/lead/meter.mjs
+@@ -6,6 +6,7 @@ import { caller } from '../core/call.mjs';
+ import { addUse, agentFile, events, follow, isAgentFile, placeOf, textOf } from '../core/transcript.mjs';
+ import { appendLine, HOME, now, plural, Problem, readLines, ROOT, short, STATE } from '../core/util.mjs';
+ import { value } from '../core/values.mjs';
++import { costs } from './deepseek.mjs';
+ 
+ const EVENTS = path.join(STATE, 'events.jsonl');
+ const PRICES = path.join(HOME, 'prices.jsonl');
+@@ -56,6 +57,8 @@ export function costOf(model, u, list = prices()) {
+   return (u.input * q.in + u.read * q.read + u.write * q.write + u.output * q.out) / 1e6;
+ }
+ 
++// Steps that DeepSeek answered. They take nothing from the plan, so they are counted apart.
++export const isForeign = (model) => /^deepseek/i.test(model || '');
+ // Names as they are spoken here: the seat and its number, without the maker's prefix.
+ export const named = (model) => String(model || '?').replace(/^claude-/, '').replace(/-\d{8}$/, '');
+ const mid = (a, q = 0.5) => (a.length ? a.slice().sort((x, y) => x - y)[Math.min(a.length - 1, Math.floor(a.length * q))] : 0);
+@@ -64,7 +67,7 @@ const WRONG_PATH = /does not exist|no such file|cannot find (?:the )?(?:path|fil
+ 
+ export function measure({ since = 0, session } = {}) {
+   const groups = new Map(), reads = new Map(), seen = new Set(), unpriced = new Set(), tools = new Map(), list = prices();
+-  const m = { transcripts: 0, agents: 0, compactions: 0, calls: 0, failed: 0, wrongPath: 0, dollars: 0 };
++  const m = { transcripts: 0, agents: 0, compactions: 0, calls: 0, failed: 0, wrongPath: 0, dollars: 0, apart: 0 };
+   for (const dir of transcriptDirs()) for (const file of transcripts(dir)) {
+     if (fs.statSync(file).mtimeMs < since || (session && !file.includes(session))) continue;
+     const agent = isAgentFile(file), names = new Map(), mine = new Map();
+@@ -87,14 +90,14 @@ export function measure({ since = 0, session } = {}) {
+       seen.add(id);
+       const key = `${agent ? 'others' : 'tier 1'} ${named(u.model)}`;
+       const g = groups.get(key) || { steps: 0, input: 0, read: 0, write: 0, output: 0, dollars: 0, context: [] };
+-      const d = costOf(u.model, u, list);
+-      if (d === null) unpriced.add(u.model); else { g.dollars += d; m.dollars += d; }
++      const d = costOf(u.model, u, list) ?? (isForeign(u.model) ? costs(u.model, u, Date.parse(u.at) || undefined) : null);
++      if (d === null) unpriced.add(u.model); else { g.dollars += d; if (isForeign(u.model)) m.apart += d; else m.dollars += d; }
+       g.steps += 1; g.input += u.input; g.read += u.read; g.write += u.write; g.output += u.output; g.context.push(u.input + u.read + u.write);
+       groups.set(key, g);
+     }
+   }
+   const size = [...reads.values()].reduce((s, r) => s + r.size, 0), again = [...reads.values()].reduce((s, r) => s + r.size * (1 - 1 / r.by.size), 0);
+-  const sum = (x) => [...groups.values()].reduce((s, g) => s + g[x], 0);
++  const sum = (x) => [...groups].filter(([k]) => !isForeign(k.split(' ').at(-1))).map(([, g]) => g).reduce((s, g) => s + g[x], 0);
+   return {
+     ...m, groups, tools, unpriced: [...unpriced], newTokens: sum('input') + sum('write') + sum('output'),
+     cached: pct(sum('read'), sum('read') + sum('input') + sum('write')), failedShare: pct(m.failed, m.calls), wrongPathShare: pct(m.wrongPath, m.failed), rereadShare: pct(again, size),
+@@ -112,7 +115,7 @@ export function stats({ days, session } = {}) {
+   const since = days ? Date.now() - days * 864e5 : 0;
+   const m = measure({ since, session }), h = happened(since), n = (x) => h[x]?.n || 0, saved = (x) => short(h[x]?.saved || 0);
+   const out = [
+-    `${plural(m.transcripts, 'transcript')} (${plural(m.agents, 'mind')} besides tier 1), condensed ${plural(m.compactions, 'time')}, ${short(m.newTokens)} new tokens, ${m.cached}% of all input was still warm${m.dollars ? `, about $${m.dollars.toFixed(2)}` : ''}`,
++    `${plural(m.transcripts, 'transcript')} (${plural(m.agents, 'mind')} besides tier 1), condensed ${plural(m.compactions, 'time')}, ${short(m.newTokens)} new tokens, ${m.cached}% of all input was still warm${m.dollars ? `, about $${m.dollars.toFixed(2)}` : ''}${m.apart ? `; apart from that $${m.apart.toFixed(2)} at DeepSeek` : ''}`,
+     `${plural(m.calls, 'tool call')}, ${m.failedShare}% failed, ${m.wrongPathShare}% of the failures were wrong paths`,
+   ];
+   for (const [key, g] of [...m.groups].sort((a, b) => b[1].read + b[1].write - a[1].read - a[1].write)) out.push(`${key}: ${plural(g.steps, 'step')}, held per step: median ${short(mid(g.context))}, p90 ${short(mid(g.context, 0.9))}, ${pct(g.context.filter((c) => c > 1e5).length, g.steps)}% of the steps above 100k; new input ${short(g.input + g.write)}, warm input ${short(g.read)}, output ${short(g.output)}${g.dollars ? `, $${g.dollars.toFixed(2)}` : ''}`);
+diff --git a/.harness/lead/minds.mjs b/.harness/lead/minds.mjs
+index 3885d2c..1d860cf 100644
+--- a/.harness/lead/minds.mjs
++++ b/.harness/lead/minds.mjs
+@@ -4,9 +4,10 @@ import fs from 'node:fs';
+ import path from 'node:path';
+ import { budgetFor, spent } from './meter.mjs';
+ import { agentFile, agentMeta, parseLines, tail, textOf } from '../core/transcript.mjs';
+-import { appendLine, plural, Problem, readJson, readLines, rel, sleep, STATE } from '../core/util.mjs';
++import { appendLine, plural, Problem, readLines, rel, sleep, STATE } from '../core/util.mjs';
+ import { estimate, line, plan, showTime } from './usage.mjs';
+ import { need, value } from '../core/values.mjs';
++import { isSeat } from '../core/seats.mjs';
+ import { byId } from './bank.mjs';
+ import { ALIVE, everyone } from './places.mjs';
+ 
+@@ -54,15 +55,15 @@ export function look({ session, all = false } = {}) {
+   const latest = session || readLines(path.join(STATE, 'transcripts.jsonl')).at(-1)?.session;
+   const silent = value('watch.silent'), rows = inOrder(known(latest)).filter((a) => all || !a.stopped);
+   return rows.map((a) => {
+-    const meta = readJson(agentFile(a.transcript, a.id).replace(/\.jsonl$/, '.meta.json'), null) || {}, s = spent(a.transcript, a.id), most = budgetFor(a.role), step = lastStep(a);
++    const meta = agentMeta(a.transcript, a.id) || {}, s = spent(a.transcript, a.id), most = budgetFor(a.role), step = lastStep(a);
+     const quiet = !a.stopped && silent !== null && Date.now() - step.at > silent * 6e4 ? `silent for ${ago(Date.now() - step.at)}` : '';
+-    return { ...a, name: nameOf(a.id) || meta.name || '', task: meta.description || '', used: s.used, context: s.context, most, step, quiet };
++    return { ...a, name: nameOf(a.id) || meta.name || '', task: meta.description || '', seat: isSeat(a.id) ? 'deepseek' : '', used: s.used, context: s.context, most, step, quiet };
+   });
+ }
+ export function agents(options = {}) {
+   const rows = look(options), width = need('answer.line');
+   if (!rows.length) return options.all ? 'Nobody has worked in this conversation yet.' : 'Nobody is at work.';
+-  return rows.map((a) => short(`${a.role} ${a.name || a.id}${a.task ? ` "${a.task}"` : ''}: ${a.stopped ? `${a.status || 'stopped'} ${ago(Date.now() - a.stopped)} ago` : `${ago(Date.now() - a.step.at)} ago ${a.step.text}`}, ${k(a.used)}${a.most ? ` of ${k(a.most)}` : ''}${[a.quiet, ...a.trouble.slice(-1).map((t) => t.text)].filter(Boolean).map((t) => ` ! ${t}`).join('')}`, width)).join('\n');
++  return rows.map((a) => short(`${a.role} ${a.name || a.id}${a.seat ? ' on DeepSeek' : ''}${a.task ? ` "${a.task}"` : ''}: ${a.stopped ? `${a.status || 'stopped'} ${ago(Date.now() - a.stopped)} ago` : `${ago(Date.now() - a.step.at)} ago ${a.step.text}`}, ${k(a.used)}${a.most ? ` of ${k(a.most)}` : ''}${[a.quiet, ...a.trouble.slice(-1).map((t) => t.text)].filter(Boolean).map((t) => ` ! ${t}`).join('')}`, width)).join('\n');
+ }
+ 
+ // Prints one line whenever an agent gets stuck or the pace leaves the plan. Made for the Monitor tool: tier 1 sleeps
+diff --git a/.harness/lead/panel.mjs b/.harness/lead/panel.mjs
+index 52bb79c..77e59d6 100644
+--- a/.harness/lead/panel.mjs
++++ b/.harness/lead/panel.mjs
+@@ -2,11 +2,13 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { config } from '../core/config.mjs';
++import { isSeat } from '../core/seats.mjs';
+ import { now, Problem, read, readJson, STATE, writeJson } from '../core/util.mjs';
+ import { decide, value } from '../core/values.mjs';
+ import { pending } from '../human/record.mjs';
+ import { lastReview, score } from '../human/score.mjs';
+ import { keep, mind, named, rest, resting, slots, stateOf, working } from './bank.mjs';
++import { glance, switchTo } from './deepseek.mjs';
+ import { warmth } from './heat.mjs';
+ import { look } from './minds.mjs';
+ import { limit, line, showTime } from './usage.mjs';
+@@ -17,11 +19,12 @@ export const off = () => (read(OFF) === null ? null : safe(() => JSON.parse(read
+ const safe = (fn, or = null) => { try { return fn() ?? or; } catch { return or; } };
+ export function panel() {
+   const s = slots(), busy = working(), l = safe(() => limit()), w = safe(() => limit('seven_day')), rows = safe(() => look(), []), last = lastReview();
+-  const minds = rows.map((r) => ({ name: r.name || r.id, role: r.role, field: '', state: 'working', task: r.task || null, last: r.step.text, minutesAgo: Math.round((Date.now() - r.step.at) / 6e4), power: r.used, budget: r.most || null, warmMinutes: null, workers: r.role === 'manager' ? [...busy.values()].filter((b) => b.parent === r.id).length : null, uses: named().get(String(r.name).toLowerCase())?.uses ?? 1, trouble: r.trouble.at(-1)?.text || r.quiet || null }));
+-  for (const m of named().values()) if (['awake', 'banked'].includes(m.state) && !busy.has(m.id)) minds.push({ name: m.name, role: m.tier, field: m.field, state: m.state === 'banked' ? 'banked' : 'primed', task: m.reports.at(-1)?.text || null, last: m.reports.at(-1)?.status || null, minutesAgo: m.last ? Math.round((Date.now() - m.last) / 6e4) : null, power: m.size || null, budget: null, uses: m.uses, workers: 0, warmMinutes: m.state === 'awake' ? Math.round(warmth(m).left / 6e4) : 0, trouble: null });
++  const minds = rows.map((r) => ({ name: r.name || r.id, role: r.role, seat: r.seat || null, field: '', state: 'working', task: r.task || null, last: r.step.text, minutesAgo: Math.round((Date.now() - r.step.at) / 6e4), power: r.used, budget: r.most || null, warmMinutes: null, workers: r.role === 'manager' ? [...busy.values()].filter((b) => b.parent === r.id).length : null, uses: named().get(String(r.name).toLowerCase())?.uses ?? 1, trouble: r.trouble.at(-1)?.text || r.quiet || null }));
++  for (const m of named().values()) if (['awake', 'banked'].includes(m.state) && !busy.has(m.id)) minds.push({ name: m.name, role: m.tier, seat: isSeat(m.id) ? 'deepseek' : null, field: m.field, state: m.state === 'banked' ? 'banked' : 'primed', task: m.reports.at(-1)?.text || null, last: m.reports.at(-1)?.status || null, minutesAgo: m.last ? Math.round((Date.now() - m.last) / 6e4) : null, power: m.size || null, budget: null, uses: m.uses, workers: 0, warmMinutes: m.state === 'awake' ? Math.round(warmth(m).left / 6e4) : 0, trouble: null });
+   const tier = (t) => ({ slots: t.most, working: t.working.length, coming: t.coming.length, primed: t.primed.length });
+   return { at: Date.now(), name: config().name, harness: config().harness, on: !off(), pausedSince: safe(() => Object.values(readJson(PAUSED, {})).map((p) => p.t).sort()[0]), score: score(), scoreProposed: last && last.score > score() ? last.score : null,
+     usage: { percent: l?.used ?? null, resets: l?.resets ?? null, resetsShown: l?.resets ? showTime(l.resets) : null, week: w?.used ?? null, target: value('usage.target'), projectShare: l?.here ?? null, pace: safe(() => line()) },
++    deepseek: safe(() => glance()),
+     tiers: { manager: tier(s.manager), worker: tier(s.worker) }, bank: { count: [...named().values()].filter((m) => m.state === 'banked').length, places: value('bank.manager') }, minds, waiting: pending().length, note: off() ? 'Switched off by the human' : null };
+ }
+ let wrote = 0;
+@@ -37,5 +40,6 @@ export function hand(what, a, b) {
+   if (what === 'rest') { const r = rest(a, b || 'The human wants this one to rest.'); refresh(true); return r; }
+   if (what === 'wake') { const r = resting(), id = safe(() => mind(a).id, a); delete r[id]; delete r.all; writeJson(RESTING, r); refresh(true); return `${a} may go on.`; }
+   if (what === 'slots') { const r = decide(`slots.${a}`, b, 'set by the human\'s own hand', 'the human'); refresh(true); return r; }
+-  throw new Problem('switch off | on | rest <name> | wake <name> | slots manager|worker <n>');
++  if (what === 'deepseek') { if (!['on', 'off', 'auto'].includes(a)) throw new Problem('switch deepseek on | off | auto'); const r = switchTo(a); refresh(true); return r; }
++  throw new Problem('switch off | on | deepseek on, off or auto | rest <name> | wake <name> | slots manager|worker <n>');
+ }
+diff --git a/.harness/lead/seats.mjs b/.harness/lead/seats.mjs
+new file mode 100644
+index 0000000..56418e6
+--- /dev/null
++++ b/.harness/lead/seats.mjs
+@@ -0,0 +1,109 @@
++// Starting, waking, holding and hearing the minds that DeepSeek answers. What runs them is run/seat.mjs, a process beside the
++// conversation; here is what the harness decides about them, and what everybody else sees of them.
++import crypto from 'node:crypto';
++import fs from 'node:fs';
++import path from 'node:path';
++import { alive } from '../core/store.mjs';
++import { AT_WORK, change, forget, forgetSteps, idOf, letters, mark, seat, seats, send, waiting } from '../core/seats.mjs';
++import { appendLine, ROOT, short, STATE } from '../core/util.mjs';
++import * as bank from './bank.mjs';
++import { each, fold, ready, seatFor, standing } from './deepseek.mjs';
++import { spent } from './meter.mjs';
++import { noteAgent } from './minds.mjs';
++import * as places from './places.mjs';
++
++const nameOf = (s) => bank.byId(s.id)?.name || s.name || s.id, noted = (s) => ({ agent_id: s.id, agent_type: s.role, session_id: s.session, transcript_path: s.record });
++export const said = (s) => `${nameOf(s)}${nameOf(s) === s.id ? '' : ` (${s.id})`}`;
++// How the report arrives: tier 1 is woken by it, whoever leads below tier 1 asks for it.
++const arrives = (s) => (s.parent ? 'Their report comes with: h wait' : 'Their report wakes you');
++// The first step of somebody: they are on record and hold their place from here on, before their process is there.
++export function start(e, { role, name = '', task }) {
++  const a = e.args, uuid = crypto.randomUUID(), id = idOf(uuid), s = standing();
++  const copy = a.isolation === 'worktree' ? path.join(ROOT, '.claude', 'worktrees', id) : '';
++  const it = change(id, () => ({ id, uuid, role, name, called: a.name || '', about: a.description || '', parent: e.agent_id || '', session: e.session_id, use: e.tool_use_id, record: path.join(path.dirname(e.transcript_path || path.join(STATE, 'x')), `${uuid}.jsonl`), mode: e.permission_mode || '', copy, seat: seatFor(role), state: 'starts', at: Date.now(), begun: false, next: [task] }));
++  noteAgent('start', noted(it), { use: e.tool_use_id, task: it.about });
++  places.is(e.tool_use_id, id, { parent: it.parent, task: it.about, called: it.called });
++  if (name) bank.born(name, { id, session: e.session_id, transcript: it.record });
++  mark(e.tool_use_id, id);
++  return `This is no error: ${said(it)} is at work on it now, on DeepSeek, because ${s.why}. ${arrives(it)}; a message to "${name || id}" reaches them like anybody else. Don't start this again.`;
++}
++// Nobody can start there right now. The brief is kept, and the plan is not used for it unasked.
++export function keep(e, { role, name = '', task }, r) {
++  const uuid = crypto.randomUUID(), id = idOf(uuid);
++  change(id, () => ({ id, uuid, role, name, called: '', about: e.args.description || '', parent: e.agent_id || '', session: e.session_id, use: '', record: path.join(path.dirname(e.transcript_path || path.join(STATE, 'x')), `${uuid}.jsonl`), mode: e.permission_mode || '', copy: e.args.isolation === 'worktree' ? path.join(ROOT, '.claude', 'worktrees', id) : '', seat: seatFor(role), state: 'waits', why: r.why, at: Date.now(), begun: false, next: [task] }));
++  return `Nobody started: ${r.why}. ${r.mend}. The brief is kept as ${id}; a message to it ("go on") starts it once that is mended. New minds go to DeepSeek because ${standing().why}, so don't look for a way to start this on the plan: only the human decides that, by writing "deepseek off". Say so to them in one line, and go on with what you can do yourself.`;
++}
++// A message to one of them. Whoever is at work gets it at their next step, everybody else goes on with it.
++export async function tell(e, id, text) {
++  mend(e.session_id);
++  const was = seat(id), busy = AT_WORK.includes(was.state);
++  if (!busy) { const r = await ready(); if (!r.ok) return `${said(was)} can't go on right now: ${r.why}. ${r.mend}. Nothing they know is lost, and your message was not kept.`; }
++  const s = change(id, (x) => (AT_WORK.includes(x.state) ? { ...x, next: [...x.next, text] } : { ...x, state: 'starts', at: Date.now(), hold: '', why: '', session: e.session_id, use: e.tool_use_id, mode: e.permission_mode || x.mode, next: [...x.next, text] }));
++  if (busy && s.use !== e.tool_use_id) return `This is no error: ${said(s)} has your message and reads it at the next step. ${arrives(s)}.`;
++  noteAgent('start', noted(s), { use: e.tool_use_id, task: s.about });
++  const m = bank.byId(id); if (m) bank.woken(m.name); else if (s.name && !was.begun) bank.born(s.name, { id, session: s.session, transcript: s.record });
++  mark(e.tool_use_id, id);
++  return `This is no error: ${said(s)} goes on now, on DeepSeek, with everything they know. ${arrives(s)}.`;
++}
++// Ended without a report: the place is free, and what they knew is kept.
++export function over(s, status) {
++  const all = places.everyone();
++  for (const [id, a] of all) if (a.on && id !== s.id && a.transcript === s.record) appendLine(places.ALIVE, { t: Date.now(), what: 'cut', id, session: a.session });
++  if (all.get(s.id)?.on) noteAgent('stop', noted(s), { status });
++  const m = bank.byId(s.id); if (m) bank.keep(m.name, s.record, s.id);
++  bank.clearRest(s.id);
++}
++// Whoever's process is gone without a word is no longer at work.
++const GRACE = 9e4;
++export function mend(session = '') {
++  for (const s of seats()) {
++    if (!AT_WORK.includes(s.state) || (session && s.session !== session) || (s.pid ? alive(s.pid) : Date.now() - s.at < GRACE)) continue;
++    const next = change(s.id, (x) => (x.pid === s.pid && AT_WORK.includes(x.state) ? { ...x, state: 'cut', pid: 0, why: s.pid ? 'their process ended in the middle of the work' : 'no process took them up. This chat may still run with its settings of before: it has to be opened anew once', told: false } : null));
++    if (next.state === 'cut') over(next, 'CUT OFF');
++  }
++}
++export const busy = (session, lead = null) => { mend(session); return seats().filter((s) => AT_WORK.includes(s.state) && s.session === session && (lead === null || s.parent === lead)); };
++// The human's stop, or their switch: everybody ends the step they are in, and keeps everything.
++export function hold(session, why) {
++  const all = seats().filter((s) => AT_WORK.includes(s.state) && (!session || s.session === session));
++  // Whoever has no process yet is held right here, and none takes them up any more.
++  for (const s of all) { const next = change(s.id, (x) => (!AT_WORK.includes(x.state) ? null : x.pid ? { ...x, hold: why } : { ...x, state: 'held', why, hold: '', told: false })); if (next.state === 'held' && !next.pid && s.state === 'starts') over(next, 'HELD'); }
++  return all;
++}
++export function halt() { const all = hold('', 'held by the human'); return all.length ? `${all.map(said).join(', ')}: held within a second, with everything they know. They go on when you say so. New ones still start as before; deepseek off changes that.` : 'Nobody is at work on DeepSeek.'; }
++// What tier 1 has to know about those who were held or cut off, once.
++export function news(session) {
++  mend(session); const all = seats().filter((s) => s.session === session && ['held', 'cut'].includes(s.state) && !s.told); if (!all.length) return '';
++  for (const s of all) change(s.id, (x) => ({ ...x, told: true }));
++  return `On DeepSeek, not at work any more and with everything they know: ${all.map((s) => `${said(s)}${s.about ? ` "${s.about}"` : ''}, ${s.why}`).join('; ')}. A message goes on where they were${all.some((s) => s.state === 'held') ? ', if the human wants the work to go on; if they don\'t say, ask in one line' : ''}.`;
++}
++// The next report for somebody who leads below tier 1. Waiting costs nothing.
++export async function wait(who, most = 25 * 6e4) {
++  if (!who.id) return waiting('', who.session) ? letters('', who.session).join('\n\n') : 'Nothing yet. Their reports wake you by themselves.';
++  for (const until = Date.now() + most; ;) {
++    const got = letters(who.id, who.session); if (got.length) return got.join('\n\n');
++    const left = busy(who.session, who.id); if (!left.length) return waiting(who.id, who.session) ? letters(who.id, who.session).join('\n\n') : 'Nobody works for you on DeepSeek.';
++    if (Date.now() > until) return `Nothing yet from ${left.map(said).join(', ')}. Ask again: h wait`;
++    await new Promise((done) => { setTimeout(done, 250); });
++  }
++}
++// What such a mind says to somebody outside its own process: tier 1 and their lead get a letter, others like them the message.
++// Nothing if it is one of their own people, whom the app reaches by itself.
++export function outside(e, to) {
++  const me = seat(e.seat), text = typeof e.args.message === 'string' ? e.args.message : JSON.stringify(e.args.message ?? ''), key = String(e.args.to || '').trim().toLowerCase(), from = bank.byId(e.agent_id)?.name || e.agent_id;
++  const own = places.everyone().get(to.to); if (own?.transcript === me.record && to.to !== me.id && !['main', 'tier 1'].includes(key)) return null;
++  if (to.to === me.id && e.agent_id !== me.id) return null;
++  if (seat(to.to) && to.to !== me.id) return () => tell(e, to.to, `From ${from}: ${text}`);
++  const lead = ['main', 'tier 1'].includes(key) ? '' : own && to.to !== me.id ? to.to : null;
++  if (lead === null) return () => `Nobody you can reach is called "${e.args.to}". Your lead hears you as "${me.parent || 'main'}".`;
++  return () => { send(lead, me.session, `${from} (${e.role} on DeepSeek) says: ${text}\nAn answer reaches them as "${me.id}".`); return 'This is no error: it is on its way to them. Go on with whatever doesn\'t depend on the answer; if nothing is left, end your turn with a report that repeats the question.'; };
++}
++export const tellLead = (s, text) => send(s.parent, s.session, text);
++// One line for each of them.
++export const lines = () => { mend(); const cost = each(); return seats().sort((a, b) => b.at - a.at).slice(0, 20).map((s) => `${s.role} ${said(s)}${s.about ? ` "${s.about}"` : ''}: ${{ starts: 'begins', works: 'at work', rests: 'rests with all they know', held: `held (${s.why})`, cut: `cut off (${s.why})`, waits: `waits (${s.why})` }[s.state]}, ${short(spent(s.record, s.id).used)}, $${(cost.get(s.id) || 0).toFixed(3)}`); };
++// Whoever has no record any more and is in nobody's bank is of no use to anyone. A brief that waits is kept for a month.
++const DAY = 864e5;
++export function tidy(at = Date.now()) {
++  for (const s of seats()) if (!AT_WORK.includes(s.state) && at - s.at > (s.begun ? DAY : 30 * DAY) && !bank.byId(s.id) && !fs.existsSync(s.record)) forget(s.id);
++  forgetSteps(at - DAY); fold(at);
++}
+diff --git a/.harness/lead/usage.mjs b/.harness/lead/usage.mjs
+index 55172b8..baf1908 100644
+--- a/.harness/lead/usage.mjs
++++ b/.harness/lead/usage.mjs
+@@ -4,7 +4,7 @@
+ import fs from 'node:fs';
+ import path from 'node:path';
+ import { config } from '../core/config.mjs';
+-import { costOf, prices, transcriptDirs, transcripts } from './meter.mjs';
++import { costOf, isForeign, prices, transcriptDirs, transcripts } from './meter.mjs';
+ import { events, isAgentFile, placeOf } from '../core/transcript.mjs';
+ import { appendLine, keptJson, Problem, readJson, readLines, short, STATE, writeJson } from '../core/util.mjs';
+ import { value } from '../core/values.mjs';
+@@ -138,7 +138,7 @@ export function counted(ms) {
+     const place = { from: x.next || placeOf(f, m.from - offset) };
+     for (const e of events(f, place)) {
+       const u = e.type === 'assistant' && e.message?.usage, at = Date.parse(e.timestamp) + offset;
+-      if (!u || !(at >= m.from)) continue;
++      if (!u || !(at >= m.from) || isForeign(e.message.model)) continue;
+       const v = { input: u.input_tokens || 0, read: u.cache_read_input_tokens || 0, write: u.cache_creation_input_tokens || 0, output: u.output_tokens || 0 };
+       const now = { size: v.input + v.write + v.output, cost: costOf(e.message.model, v, list) };
+       // One answer is written as several lines that repeat its use; only what is new counts.
+diff --git a/.harness/off.mjs b/.harness/off.mjs
+index 4a49dd2..2cd186e 100644
+--- a/.harness/off.mjs
++++ b/.harness/off.mjs
+@@ -64,6 +64,8 @@ export function lead(session) {
+ const DO = { off, on, working, lead };
+ if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
+   const what = process.argv[2] || 'off';
++  // What tier 1 writes to a mind in a process of its own is not the human's word.
++  if (what === 'said' && process.env.HARNESS_SEAT) process.exit(0);
+   if (what === 'said') {
+     let word = '', who = ''; try { const i = JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '') || '{}'); if (!i.agent_id) { word = asked(i.prompt); who = i.session_id; } } catch { /* not for us */ }
+     let answer = ''; if (word) try { answer = DO[word](who); } catch (e) { answer = e.message; }
+diff --git a/.harness/run/commands.mjs b/.harness/run/commands.mjs
+index 2b44d0f..3b813d0 100644
+--- a/.harness/run/commands.mjs
++++ b/.harness/run/commands.mjs
+@@ -68,6 +68,13 @@ export const commands = {
+   delete: { use: 'delete <Name> "<why>"  takes the least valuable out of a full bank', run: async (a) => { tier1(); return (await part('bank')).remove(a._[0], said(a, 1)); } },
+   recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them', run: async (a) => (await part('bank')).recall(a._[0], said(a, 1), a) },
+   rest: { use: 'rest <Name or id> "<why>"  they finish the step they are in, report and stay primed. Nobody is ever ended', run: async (a) => (await part('bank')).rest(a._[0], said(a, 1), readJson(path.join(STATE, 'done.json'), {}).ok) },
++  deepseek: { use: 'deepseek  who answers new tier 2 and tier 3 minds right now, why, until when, and what it has cost | deepseek on, off, auto, stop: the human\'s own hand', run: async (a) => {
++    const d = await part('deepseek'), to = a._[0]; if (!to) return d.report((await part('seats')).lines());
++    if (!['on', 'off', 'auto', 'stop'].includes(to)) throw new Problem(commands.deepseek.use);
++    if (caller().resident || caller().unsure || caller().id) throw new Problem(`That switch belongs to the human: they write "deepseek ${to}" in the chat. Yours are the values deepseek.five and deepseek.week: from which share on the plan counts as low.`);
++    return to === 'stop' ? (await part('seats')).halt() : d.switchTo(to);
++  } },
++  wait: { use: 'wait  for whoever leads below tier 1: the next report of those who work for you on DeepSeek, as soon as it is there', run: async () => (await part('seats')).wait(caller()) },
+   heat: { use: 'heat  who is still warm, how full they are, and what cold starts have cost', run: async () => (await part('heat')).heat(caller()) },
+   watch: { use: 'watch  speaks only when somebody is stuck or the pace leaves the plan; run it with the Monitor tool: node .harness/h.mjs watch', shell: true, run: async () => { await (await part('usage')).checkClock(); return (await part('minds')).watch((t) => fs.writeSync(1, `${t}\n`)); } },
+   // Steering
+@@ -88,7 +95,7 @@ export const commands = {
+   test: { use: 'test [file]  the harness\'s own tests', heavy: true, run: async (a) => { const { node, TESTS } = await part('gate'); const r = node(ROOT, ['--test', '--test-reporter=tap', ...(a._.length ? a._ : [TESTS])]), out = `${r.stdout}`; const n = +/^# pass (\d+)/m.exec(out)?.[1]; if (r.status || !n) throw new Problem(out.split('\n').filter((l) => /^\s*(?:not ok|error:|code:|location:)/.test(l)).join('\n') || `${out}${r.stderr}`); return `${plural(n, 'test')} passed.`; } },
+   // The human's own switch and window
+   panel: { hidden: true, use: 'panel  everything at a glance, as data', run: async () => JSON.stringify((await import('../lead/panel.mjs')).panel()) },
+-  switch: { hidden: true, use: 'switch off | on | rest <name> | wake <name> | slots manager|worker <n>  the human\'s own hand', run: async (a) => { if (caller().resident) throw new Problem('That switch belongs to the human. Yours are h rest and h values.'); return (await import('../lead/panel.mjs')).hand(...a._); } },
++  switch: { hidden: true, use: 'switch off | on | deepseek on, off or auto | rest <name> | wake <name> | slots manager|worker <n>  the human\'s own hand', run: async (a) => { if (caller().resident) throw new Problem('That switch belongs to the human. Yours are h rest and h values.'); return (await import('../lead/panel.mjs')).hand(...a._); } },
+   help: { use: 'help [command]', run: (a) => help(a._[0]) },
+   background: { hidden: true, use: 'background', run: background },
+ };
+@@ -159,6 +166,7 @@ async function background() {
+   await step('project', async () => { for (const a of await adapters()) if (a.background) await step(`adapter ${a.name}`, () => a.background()); });
+   await step('panel', async () => (await import('../lead/panel.mjs')).refresh(true));
+   await step('ground', async () => (await part('ground')).tidy());
++  await step('seats', async () => (await part('seats')).tidy());
+   // What was remembered about conversations whose record is gone is of no use to anyone.
+   await step('cleaning', async () => { const { transcriptDirs, transcripts } = await part('meter'), times = transcriptDirs().flatMap((d) => [...transcripts(d)]).map((f) => fs.statSync(f).mtimeMs), oldest = times.reduce((m, t) => Math.min(m, t), Infinity); for (const dir of ['seen', 'followed'].map((d) => path.join(STATE, d))) if (times.length && fs.existsSync(dir)) for (const d of fs.readdirSync(dir)) if (fs.statSync(path.join(dir, d)).mtimeMs < oldest) fs.rmSync(path.join(dir, d), { recursive: true, force: true }); });
+   return '';
+diff --git a/.harness/run/events.mjs b/.harness/run/events.mjs
+index 9722722..765fe2d 100644
+--- a/.harness/run/events.mjs
++++ b/.harness/run/events.mjs
+@@ -12,17 +12,20 @@ import { logError, once } from './memo.mjs';
+ import { met } from './open.mjs';
+ 
+ const ORDER = {
+-  SessionStart: ['human.start', 'minds.start', 'work.start'],
+-  UserPromptSubmit: ['pause.said', 'takeover.said', 'human.said', 'minds.said', 'pace.said'],
++  SessionStart: ['human.start', 'minds.start', 'work.start', 'seats.news'],
++  UserPromptSubmit: ['seats.said', 'pause.said', 'takeover.said', 'human.said', 'minds.said', 'pace.said', 'seats.news'],
+   PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
+-  PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after'],
++  PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after', 'seats.news'],
+   PostToolUseFailure: ['minds.failed', 'work.failed'],
+   SubagentStart: ['minds.born'],
+-  SubagentStop: ['minds.genuine', 'human.judged', 'minds.report'],
++  SubagentStop: ['minds.genuine', 'human.judged', 'seats.below', 'minds.report'],
+   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
+-  Interrupt: ['human.interrupt', 'pause.interrupt'],
++  Interrupt: ['human.interrupt', 'pause.interrupt', 'seats.interrupt'],
+   StopFailure: ['pace.limit', 'minds.cutOff'],
+   PreCompact: ['minds.condense', 'work.condense'],
++  // The same moments in the process of a mind that DeepSeek answers (core/seats.mjs).
++  SeatStart: ['minds.seated'],
++  SeatFailed: ['minds.stumbled'],
+ };
+ const loaded = new Map();
+ // The project's own part in an event comes after the harness's, by the same rules.
+@@ -31,7 +34,7 @@ const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await i
+ 
+ // The steps that keep damage away. When one of them fails, whatever could change something waits; looking around goes on, and
+ // so do the harness's own commands, which say what is wrong and mend it.
+-const PACING = /^(?:human|pace|pause|minds|reads)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
++const PACING = /^(?:human|pace|pause|minds|reads|seats)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
+ // What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
+ const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
+ const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });
+@@ -66,8 +69,10 @@ export async function handle(input) {
+         if (/^(?:ENOSPC|EDQUOT)$/.test(error?.code)) { if (once(e.session_id || 'none', `disk full ${now().slice(0, 13)}`, true)) system_ = 'This disk is full, so the harness can write nothing down: no message, no review, no attempt. It reads your messages from the chat\'s own record once there is room again.'; } else if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`, true)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
+       }
+     }
++    // Nobody had anything against it: the mind starts, or hears the message, in its own process, and the app's step ends here.
++    if (e.elsewhere && !result?.deny) try { result = result?.ask ? { deny: `The human has to allow this first: ${result.ask}` } : { deny: await e.elsewhere(), done: true }; } catch (error) { logError(error, `${e.name} elsewhere`); result = { deny: `Nobody could be started on DeepSeek: ${error?.message || error}` }; }
+     // What was given out for a step that does not run after all comes back.
+-    if (result?.deny) for (const undo of e.undo) try { undo(); } catch (error) { logError(error, `${e.name} undo`); }
++    if (result?.deny && !result.done) for (const undo of e.undo) try { undo(); } catch (error) { logError(error, `${e.name} undo`); }
+     return answer(e, system_ ? { ...result, system: [system_, result?.system].filter((x, i, a) => x && a.indexOf(x) === i).join('\n') } : result);
+   });
+ }
+diff --git a/.harness/run/host.mjs b/.harness/run/host.mjs
+index 5372b49..ec50938 100644
+--- a/.harness/run/host.mjs
++++ b/.harness/run/host.mjs
+@@ -1,5 +1,6 @@
+ // The only place that knows how the app writes down an event and how it wants to be answered.
+ import path from 'node:path';
++import { seated } from '../core/seats.mjs';
+ import { rel, sha, STATE, write } from '../core/util.mjs';
+ import { isHarnessCommand } from '../prove/guard.mjs';
+ 
+@@ -12,15 +13,16 @@ const parsed = (v) => { if (typeof v !== 'string' || !/^\s*[[{"]/.test(v)) retur
+ // The command a tool would run. Other servers bring shells of their own, and what those run counts just as much.
+ const commandIn = (a) => { const v = ['command', 'cmd', 'script', 'shell_command', 'commandLine'].map((k) => a?.[k]).find((x) => typeof x === 'string' || Array.isArray(x)); return Array.isArray(v) ? v.map((x) => (/^[\w./:\\=-]+$/.test(x) ? x : `'${String(x).replaceAll("'", "'\\''")}'`)).join(' ') : v || ''; };
+ // An event in the harness's own words, whether it came through a pipe or through the running process.
+-export function understand(i) {
++export function understand(input) {
++  const i = seated(input);
+   const args = parsed(i.tool_input) || {}, tool = i.tool_name || '';
+   const shell = /^(?:Bash|PowerShell|Monitor)$/.test(tool), command = tool === 'mcp__h__h' ? '' : commandIn(args), own = tool === 'mcp__h__h' || (shell && isHarnessCommand(command, { stdin: !i.agent_id }));
+-  return { ...i, name: i.hook_event_name, tool, args: typeof args === 'object' ? args : {}, result: parsed(i.tool_response), shell, command, own, who: i.agent_id || i.session_id, main: !i.agent_id, role: i.agent_type || '', interrupted: i.is_interrupt === true || i.is_interrupt === 'true', notes: [], undo: [],
++  return { ...i, name: i.hook_event_name, event: i.app_event || i.hook_event_name, tool, args: typeof args === 'object' ? args : {}, result: parsed(i.tool_response), shell, command, own, who: i.agent_id || i.session_id, main: !i.agent_id, role: i.agent_type || '', interrupted: i.is_interrupt === true || i.is_interrupt === 'true', notes: [], undo: [],
+     caller: { id: i.agent_id || '', role: i.agent_type || '', session: i.session_id || '', transcript: i.transcript_path || '', cwd: i.cwd || '' } };
+ }
+ // What the systems decided, in the app's words.
+ export function answer(e, r) {
+-  const text = fit(e.notes.filter(Boolean).join('\n')), out = {}, about = { hookEventName: e.name };
++  const text = fit(e.notes.filter(Boolean).join('\n')), out = {}, about = { hookEventName: e.event };
+   if (r?.system) out.systemMessage = fit(r.system);
+   if (r?.block) return { ...out, decision: 'block', reason: fit(r.block) };
+   if (e.name === 'PreCompact') return text || null;
+diff --git a/.harness/run/main.mjs b/.harness/run/main.mjs
+index 7fd0a02..68c7bfe 100644
+--- a/.harness/run/main.mjs
++++ b/.harness/run/main.mjs
+@@ -1,6 +1,7 @@
+ // The way in from a shell, and from the app where a fresh process has to answer.
+ import fs from 'node:fs';
+ import { within } from '../core/call.mjs';
++import { seated } from '../core/seats.mjs';
+ import { run } from './commands.mjs';
+ import { asker, leave } from './passes.mjs';
+ 
+@@ -9,12 +10,14 @@ export async function main(argv, input) {
+   if (argv[0] === 'hook') {
+     const { handle } = await import('./events.mjs'), { logError } = await import('./memo.mjs');
+     try {
+-      const event = JSON.parse((input ?? fs.readFileSync(0, 'utf8')).replace(/^\uFEFF/, '') || '{}'), out = await handle(event);
++      const event = seated(JSON.parse((input ?? fs.readFileSync(0, 'utf8')).replace(/^\uFEFF/, '') || '{}')), out = await handle(event);
+       if (out?.hookSpecificOutput?.permissionDecision !== 'deny') try { leave(event); } catch (e) { logError(e, 'passes'); }
+       if (typeof out === 'string') process.stdout.write(out); else if (out) process.stdout.write(JSON.stringify(out));
+       return 0;
+     } catch (e) { logError(e, 'hook'); throw e; }
+   }
++  // Beside the conversation: whoever is answered by DeepSeek, and whoever waits for their letters.
++  if (argv[0] === 'seat' || argv[0] === 'letters') return (await import('./seat.mjs'))[argv[0]](JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '') || '{}'));
+   // A long command that the running process passed on brings along who asked. Everybody else is known by their pass.
+   let who = null; try { who = JSON.parse(process.env.HARNESS_CALLER || 'null'); } catch { /* nobody known */ }
+   who ||= asker(argv);
+diff --git a/.harness/run/parts.mjs b/.harness/run/parts.mjs
+index c8448ad..a2fe3d8 100644
+--- a/.harness/run/parts.mjs
++++ b/.harness/run/parts.mjs
+@@ -4,7 +4,7 @@ const AT = {
+   index: 'know/index', search: 'know/search', trim: 'know/trim', notes: 'know/notes', library: 'know/library',
+   check: 'prove/check', guard: 'prove/guard', away: 'prove/away', ledger: 'prove/ledger', lessons: 'prove/lessons', dream: 'prove/dream', gold: 'prove/gold',
+   record: 'human/record', review: 'human/review', score: 'human/score', knowing: 'human/knowing', voice: 'human/voice', takeover: 'human/takeover',
+-  meter: 'lead/meter', focus: 'lead/focus', usage: 'lead/usage', minds: 'lead/minds', ground: 'lead/ground', bank: 'lead/bank', heat: 'lead/heat', journal: 'lead/journal',
++  meter: 'lead/meter', focus: 'lead/focus', usage: 'lead/usage', minds: 'lead/minds', ground: 'lead/ground', bank: 'lead/bank', heat: 'lead/heat', deepseek: 'lead/deepseek', seats: 'lead/seats', journal: 'lead/journal',
+   improve: 'grow/improve', gate: 'grow/gate', sync: 'grow/sync', setup: 'grow/setup', lint: 'grow/lint', host: 'grow/host',
+ };
+ export const part = (name) => import(`../${AT[name]}.mjs`);
+diff --git a/.harness/run/passes.mjs b/.harness/run/passes.mjs
+index e8174d7..0e7786b 100644
+--- a/.harness/run/passes.mjs
++++ b/.harness/run/passes.mjs
+@@ -4,6 +4,7 @@
+ // it may look and note, but it decides nothing for tier 1.
+ import fs from 'node:fs';
+ import path from 'node:path';
++import { seat } from '../core/seats.mjs';
+ import { readJson, sha, STATE, writeJson } from '../core/util.mjs';
+ import { isOff } from '../off.mjs';
+ import { calls } from '../prove/shell.mjs';
+@@ -32,8 +33,8 @@ function redeem(files) {
+ const within = (dir, fits) => { try { return fs.readdirSync(dir).filter(fits).map((f) => path.join(dir, f)); } catch { return []; } };
+ // Who runs this command. Nobody known: it came from outside, such as the human's own terminal.
+ export function asker(argv, env = process.env) {
+-  const session = env.CLAUDECODE ? env.CLAUDE_CODE_SESSION_ID || '' : '';
+-  if (!session || isOff() || !known(session)) return {};
++  const session = env.HARNESS_SEAT ? seat(env.HARNESS_SEAT)?.session || 'nobody' : env.CLAUDECODE ? env.CLAUDE_CODE_SESSION_ID || '' : '';
++  if (!env.HARNESS_SEAT && (!session || isOff() || !known(session))) return {};
+   return redeem(within(folder(session), (f) => f.startsWith(`${words(argv)}.`))) || { session, unsure: true };
+ }
+ // The same for a call through the tool, where the event before it went to another process than the call itself.
+diff --git a/.harness/run/relay.mjs b/.harness/run/relay.mjs
+new file mode 100644
+index 0000000..d5320c0
+--- /dev/null
++++ b/.harness/run/relay.mjs
+@@ -0,0 +1,82 @@
++// The small door between a mind's own process and DeepSeek. It listens on this computer only, for this one process, and lives
++// as long as the process that opened it: once that is gone, nobody can spend anything any more. The key stays on this side of
++// it, so neither the mind nor anything it runs ever holds it. What each step took is counted here, from DeepSeek's own answers.
++import crypto from 'node:crypto';
++import http from 'node:http';
++import https from 'node:https';
++
++// What DeepSeek's page about this format doesn't name, or what only says who sits at this computer.
++const LEFT_OUT = ['context_management', 'metadata'];
++const FATAL = { 401: 'DeepSeek refuses the key', 403: 'DeepSeek refuses the key', 402: 'the balance at DeepSeek is used up' };
++const TYPES = { 400: 'invalid_request_error', 401: 'authentication_error', 402: 'billing_error', 403: 'permission_error', 404: 'not_found_error', 413: 'request_too_large', 422: 'invalid_request_error', 429: 'rate_limit_error', 503: 'overloaded_error', 529: 'overloaded_error' };
++const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
++// The four numbers of one answer, however often and in however many parts they are said.
++const add = (sum, u) => { if (u) for (const [k, from] of [['input', 'input_tokens'], ['read', 'cache_read_input_tokens'], ['write', 'cache_creation_input_tokens'], ['output', 'output_tokens']]) sum[k] = Math.max(sum[k], Number(u[from]) || 0); };
++
++// key, address: where to. seats: { own, below }, who answers the mind itself and whoever it starts. used({ who, seat, ... }) is
++// told what each answer took, trouble({ status, fatal, why }) what went wrong, and allowed() may refuse a step with a reason.
++export async function open({ key, address, seats, used = () => {}, trouble = () => {}, allowed = () => '' }) {
++  const token = crypto.randomBytes(24).toString('hex'), way = new URL(address), over = way.protocol === 'https:' ? https : http, line = new over.Agent({ keepAlive: true }), going = new Set(); let shut = '';
++  const say = (res, status, message, fatal, after) => { if (res.headersSent) { res.destroy(); return; } res.writeHead(status, { 'content-type': 'application/json', 'x-should-retry': fatal ? 'false' : 'true', ...(after ? { 'retry-after': after } : {}) }); res.end(JSON.stringify({ type: 'error', error: { type: TYPES[status] || 'api_error', message } })); };
++  const fail = (res, status, why, fatal = false, after = '') => { trouble({ status, why, fatal }); say(res, status, why, fatal, after); };
++  function pass(req, res, raw) {
++    const b = parse(raw.toString('utf8')); if (!b) { say(res, 400, 'That was not JSON.', true); return; }
++    const who = req.headers['x-claude-code-agent-id'] || '', name = who ? seats.below : seats.own, no = shut || allowed();
++    if (no) { fail(res, 402, no, true); return; }
++    b.model = name; for (const k of LEFT_OUT) delete b[k];
++    const body = Buffer.from(JSON.stringify(b)), sum = { input: 0, read: 0, write: 0, output: 0 }; let told = false, whole = false;
++    const count = () => { if (!told && (sum.input || sum.read || sum.output)) { told = true; used({ who, seat: name, ...sum }); } };
++    const out = over.request({ agent: line, method: 'POST', protocol: way.protocol, hostname: way.hostname, port: way.port || undefined, path: '/anthropic/v1/messages', headers: { 'content-type': 'application/json', 'content-length': body.length, 'x-api-key': key, 'anthropic-version': req.headers['anthropic-version'] || '2023-06-01', accept: req.headers.accept || '*/*' } });
++    going.add(out); out.on('close', () => going.delete(out)); out.setNoDelay(true);
++    res.on('close', () => { if (!whole) { out.destroy(); count(); } });
++    out.on('error', (e) => { if (res.destroyed || whole) return; count(); if (shut) { say(res, 402, shut, true); return; } fail(res, 502, `DeepSeek can't be reached (${e.code || e.message})`); });
++    out.on('response', (r) => {
++      const { statusCode: status } = r;
++      if (status !== 200) {
++        const parts = []; let size = 0;
++        r.on('data', (d) => { size += d.length; if (size < 65536) parts.push(d); });
++        // What DeepSeek says about a refused key repeats a part of it, so its own words stay here.
++        r.on('end', () => { whole = true; const m = parse(Buffer.concat(parts).toString('utf8'))?.error?.message; fail(res, status, FATAL[status] || `DeepSeek answered ${status}${m ? `: ${String(m).replaceAll(key, '***').slice(0, 500)}` : ''}`, !!FATAL[status], r.headers['retry-after']); });
++        return;
++      }
++      if (!/event-stream/.test(r.headers['content-type'] || '')) {
++        const parts = []; r.on('data', (d) => parts.push(d));
++        r.on('end', () => { whole = true; const m = parse(Buffer.concat(parts).toString('utf8').trim()); if (!m) { fail(res, 502, 'DeepSeek sent an answer that nobody can read'); return; } add(sum, m.usage); count(); res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ...m, model: name })); });
++        return;
++      }
++      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }); res.flushHeaders();
++      // Whole lines go through as they come. Two kinds are looked at: what tells the use, and an error that comes in the middle,
++      // which DeepSeek may send without its name.
++      let rest = Buffer.alloc(0), ended = false;
++      const each = (l) => {
++        if (!l.startsWith('data:')) return l;
++        const m = parse(l.slice(5)); if (!m) return l;
++        if (m.type === 'message_start') { add(sum, m.message?.usage); return `data: ${JSON.stringify({ ...m, message: { ...m.message, model: name } })}`; }
++        if (m.type === 'message_delta') add(sum, m.usage);
++        if (m.type === 'message_stop') ended = true;
++        if (m.error) { ended = true; trouble({ status: 500, fatal: false, why: `DeepSeek broke off: ${String(m.error.message || m.error.type || '').slice(0, 300)}` }); if (!m.type) return `event: error\ndata: ${JSON.stringify({ type: 'error', error: { type: 'api_error', message: 'DeepSeek broke off', ...m.error } })}`; }
++        return l;
++      };
++      r.on('data', (d) => { const all = Buffer.concat([rest, d]), end = all.lastIndexOf(10) + 1; rest = all.subarray(end); if (end) res.write(all.subarray(0, end).toString('utf8').split('\n').map(each).join('\n')); });
++      r.on('end', () => { whole = true; if (rest.length) res.write(each(rest.toString('utf8'))); count(); if (ended) res.end(); else { trouble({ status: 502, fatal: false, why: 'DeepSeek broke off in the middle of an answer' }); res.destroy(); } });
++      r.on('error', () => { if (!whole) { count(); trouble({ status: 502, fatal: false, why: 'the line to DeepSeek broke' }); res.destroy(); } });
++    });
++    out.end(body);
++  }
++  const server = http.createServer((req, res) => {
++    const parts = []; req.on('data', (d) => parts.push(d)); req.on('error', () => {});
++    req.on('end', () => {
++      const raw = Buffer.concat(parts), given = req.headers.authorization?.replace(/^Bearer /, '') || req.headers['x-api-key'] || '';
++      if (given.length !== token.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(token))) { say(res, 401, 'This door is for one process alone.', true); return; }
++      // DeepSeek counts nothing in advance, so that is guessed here.
++      if (/\/count_tokens/.test(req.url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ input_tokens: Math.ceil(raw.length / 4) })); return; }
++      if (req.method === 'POST' && /\/messages(?:\?|$)/.test(req.url)) pass(req, res, raw); else { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }
++    });
++  });
++  server.requestTimeout = 0; server.headersTimeout = 0; server.keepAliveTimeout = 0;
++  await new Promise((ok, no) => { server.once('error', no); server.listen(0, '127.0.0.1', ok); });
++  return { url: `http://127.0.0.1:${server.address().port}`, token,
++    // From here on nothing goes through, and what is under way ends.
++    shut: (why) => { shut ||= why; for (const o of going) o.destroy(); },
++    close: () => { shut ||= 'it is over'; for (const o of going) o.destroy(); line.destroy(); server.close(); server.closeAllConnections(); } };
++}
+diff --git a/.harness/run/seat.mjs b/.harness/run/seat.mjs
+new file mode 100644
+index 0000000..1b23b41
+--- /dev/null
++++ b/.harness/run/seat.mjs
+@@ -0,0 +1,166 @@
++// Runs one mind that DeepSeek answers: the app itself, in a process beside the conversation, with the role, the tools, the
++// guards and the record of a mind like any other. The app starts this next to the step that asked for the mind, and ends it
++// with the conversation. The harness decided before, in lead/seats.mjs; here is only what has to run.
++import { spawn, spawnSync } from 'node:child_process';
++import fs from 'node:fs';
++import path from 'node:path';
++import { config } from '../core/config.mjs';
++import { AT_WORK, change, HERE, letters as take, marked, seat as known, seats, waiting } from '../core/seats.mjs';
++import { alive } from '../core/store.mjs';
++import { isInside, read, readJson, ROOT, STATE, writeJson } from '../core/util.mjs';
++import { value } from '../core/values.mjs';
++import { halted } from '../lead/bank.mjs';
++import { address, costs, doubt, key, paid, ready, seatFor, spentSince, standing } from '../lead/deepseek.mjs';
++import { noteAgent } from '../lead/minds.mjs';
++import { hold, over, said, tellLead } from '../lead/seats.mjs';
++import { isOff } from '../off.mjs';
++import { isHarnessCommand } from '../prove/guard.mjs';
++import { calls } from '../prove/shell.mjs';
++import { logError } from './memo.mjs';
++import { open } from './relay.mjs';
++
++const wait = (ms) => new Promise((done) => { setTimeout(done, ms); }), WINDOWS = process.platform === 'win32', LOOK = 200;
++// Whether the app is still there. On Windows a shell can stand between the two and outlive the app; what is printed then reaches
++// nobody any more, so an empty line now and then finds out.
++const parent = process.ppid, BEAT = 5000; let beat = Date.now(), deaf = false;
++const listen = () => { for (const out of [process.stdout, process.stderr]) out.on('error', () => { deaf = true; }); };
++const orphan = () => { if (Date.now() - beat > BEAT) { beat = Date.now(); process.stdout.write('\n'); } return deaf || process.ppid !== parent || !alive(parent); };
++const json = (t) => { try { return JSON.parse(t); } catch { return null; } };
++
++// The mind that this very step started or woke. The step is still being looked at by others, so it can take a moment.
++const DECIDED = 65000;
++async function mine(i) {
++  if (HERE() || isOff() || !i.tool_use_id) return null;
++  const input = typeof i.tool_input === 'string' ? json(i.tool_input) || {} : i.tool_input || {};
++  if (i.tool_name === 'Agent' ? !standing().on : !seats().length) return null;
++  for (const until = Date.now() + (i.tool_name === 'Agent' || seats().some((s) => [s.id, s.name?.toLowerCase(), s.called?.toLowerCase()].includes(String(input.to || '').toLowerCase())) ? DECIDED : 0); ; await wait(50)) { const id = marked(i.tool_use_id); if (id) return known(id); if (Date.now() >= until || orphan()) return null; }
++}
++export async function seat(input) {
++  listen(); const s = await mine(input); if (!s) return leave(0);
++  // One process for each: whoever is first runs them.
++  const me = change(s.id, (x) => (x.state === 'starts' && !(x.pid && alive(x.pid)) ? { ...x, state: 'works', pid: process.pid } : null));
++  if (me.pid !== process.pid) return leave(0);
++  try { await run(me); } catch (e) { logError(e, `seat ${s.id}`); end(s.id, 'cut', `the harness itself failed: ${e?.message || e}`, true); }
++  return leave(0);
++}
++// Whatever still hangs open must not keep this process here.
++const leave = (code) => new Promise(() => { process.exitCode = code; process.stdout.write('', () => process.exit(code)); });
++
++// Everybody else's settings of the app for this conversation would send the answers elsewhere, or tell the mind that it sits in
++// somebody else's. The key goes to nobody.
++const KEPT = ['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_GIT_BASH_PATH', 'CLAUDE_CODE_TMPDIR'], NOT_THEIRS = /^(?:CLAUDE|ANTHROPIC|AI_AGENT|DEEPSEEK|HARNESS_CALLER|HARNESS_DEEPSEEK|MCP_)/i;
++export function around(env, more) {
++  const out = Object.fromEntries(Object.entries(env).filter(([k]) => KEPT.includes(k.toUpperCase()) || !NOT_THEIRS.test(k)));
++  for (const k of ['NO_PROXY', 'no_proxy']) out[k] = [out[k], '127.0.0.1'].filter(Boolean).join(',');
++  return { ...out, ...more };
++}
++// What the human let the conversation do holds here too. Where the app itself would ask them or weigh a step, nobody here can:
++// edits inside the project go through, and so do the project's own checks.
++const MODES = { bypassPermissions: 'bypassPermissions', dontAsk: 'dontAsk', plan: 'plan', acceptEdits: 'acceptEdits', auto: 'acceptEdits' };
++export function may(tool, input, s) {
++  const command = input?.command || ''; if (tool === 'mcp__h__h' || (command && isHarnessCommand(command))) return '';
++  if (s.mode === 'auto' && /^(?:Bash|PowerShell)$/.test(tool) && command) { const all = calls(command).filter((c) => c.name), checks = config().verify.map((r) => new RegExp(r, 'i')); if (all.length && all.every((c) => c.name === 'cd' || checks.some((r) => r.test([c.name, ...c.args].join(' ')))) && !/[>`]|\$\(/.test(command)) return ''; }
++  if (/^(?:Edit|Write|NotebookEdit)$/.test(tool) && ['auto', 'acceptEdits'].includes(s.mode) && s.copy && isInside(path.resolve(input.file_path || input.notebook_path || '/'), s.copy)) return '';
++  return `The human would have to allow this, and nobody can ask them from here. Go on with whatever doesn't need it, and write into your report exactly what has to run and why: your lead runs it.`;
++}
++// The program of the app that runs the conversation. Its own word for it comes first.
++export function program(args, own = process.env.HARNESS_APP || process.env.CLAUDE_CODE_EXECPATH || 'claude', windows = WINDOWS) {
++  if (/\.[cm]?js$/i.test(own)) return { file: process.execPath, args: [own, ...args], shell: false };
++  if (!windows || /\.exe$/i.test(own)) return { file: own, args, shell: false };
++  // A script of Windows runs only in a shell, and that takes every space for an end.
++  const whole = (a) => (/^[\w.:\\/=-]+$/.test(a) ? a : `"${a}"`);
++  return { file: whole(own), args: args.map(whole), shell: true };
++}
++const role = (s) => read(path.join(ROOT, '.claude', 'agents', `${s.role}.md`)) || '';
++
++async function run(first) {
++  const { id } = first, patience = (value('deepseek.patience') ?? 0) * 6e4, dir = path.join(STATE, 'seats', id), k = key(), most = value('deepseek.dollars'); let last = null;
++  const relay = await open({ key: k, address: address(), seats: { own: first.seat, below: seatFor('worker') },
++    used: (u) => { const at = Date.now(); paid({ t: at, seat: id, who: u.who || id, by: u.seat, input: u.input + u.write, read: u.read, output: u.output, dollars: costs(u.seat, { input: u.input + u.write, read: u.read, output: u.output }, at) }); last = null; },
++    trouble: (t) => { last = t; if (t.fatal) doubt(); },
++    allowed: () => (most && spentSince(Date.now() - 864e5) >= most ? `DeepSeek has cost $${most} in the last 24 hours, the most it may (deepseek.dollars)` : '') });
++  if (first.copy && !fs.existsSync(first.copy)) { const g = spawnSync('git', ['worktree', 'add', '-q', '-b', `worktree-${id}`, first.copy], { cwd: ROOT, encoding: 'utf8', windowsHide: true }); if (g.status) { relay.close(); end(id, 'cut', `their copy of the project could not be made: ${(g.stderr || g.error?.message || '').trim().split('\n')[0]}`, true); return; } }
++  const compact = value(`compact.${first.role}`), effort = value(`effort.${first.role}`), settings = path.join(dir, 'settings.json');
++  const env = { ANTHROPIC_BASE_URL: relay.url, ANTHROPIC_AUTH_TOKEN: relay.token, ANTHROPIC_API_KEY: '' };
++  writeJson(settings, { outputStyle: 'default', env, ...(compact ? { autoCompactWindow: compact } : {}), ...(/^omitClaudeMd:\s*true/m.test(role(first)) ? { claudeMdExcludes: ['**/CLAUDE.md', '**/CLAUDE.local.md', '**/.claude/rules/**'] } : {}) });
++  const there = fs.existsSync(first.record), p = program(['-p', '--agent', first.role, '--model', `${first.seat}[1m]`, ...(effort ? ['--effort', effort] : []), '--permission-mode', MODES[first.mode] || 'default', '--permission-prompt-tool', 'stdio', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--settings', settings, ...(first.copy ? ['--add-dir', first.copy] : []), there ? '--resume' : '--session-id', first.uuid]);
++  const child = spawn(p.file, p.args, { cwd: ROOT, windowsHide: true, shell: p.shell, stdio: ['pipe', 'pipe', 'pipe'], env: around(process.env, { ...env, HARNESS_SEAT: id, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_ATTRIBUTION_HEADER: '0', CLAUDE_CODE_MAX_RETRIES: '4', CLAUDE_CODE_FORK_SUBAGENT: '1' }) });
++  let gone = false, err = '', rest = '', below = [], done = null, pause = 0; const results = [], write = (m) => { if (!gone) child.stdin.write(`${JSON.stringify(m)}\n`); };
++  const ended = new Promise((r) => { child.on('error', (e) => { err += e.message; gone = true; r(); }); child.on('close', () => { gone = true; r(); }); });
++  child.stdin.on('error', () => {}); child.stderr.on('data', (d) => { err = (err + d).slice(-4000); });
++  child.stdout.setEncoding('utf8');
++  child.stdout.on('data', (d) => {
++    rest += d; const all = rest.split('\n'); rest = all.pop();
++    for (const m of all.map(json).filter(Boolean)) {
++      if (m.type === 'system' && m.subtype === 'background_tasks_changed') below = m.tasks || [];
++      else if (m.type === 'result') results.push(m);
++      else if (m.type === 'control_request' && m.request?.subtype === 'can_use_tool') { const no = may(m.request.tool_name, m.request.input, first); if (no) noteAgent('trouble', { agent_id: id, agent_type: first.role, session_id: first.session, transcript_path: first.record }, { text: `needs the human for ${m.request.tool_name} ${String(m.request.input?.command || m.request.input?.file_path || '').split('\n')[0].slice(0, 120)}` }); write({ type: 'control_response', response: { subtype: 'success', request_id: m.request_id, response: no ? { behavior: 'deny', message: no } : { behavior: 'allow', updatedInput: m.request.input } } }); }
++    }
++  });
++  const say = (text) => write({ type: 'user', message: { role: 'user', content: text } });
++  // Takes what is waiting for them. Whoever reported already and hears more is at work again.
++  const hand = () => { let got = []; if (known(id).next.length) change(id, (x) => { got = x.next; return { ...x, next: [], begun: true }; }); got.forEach(say); return got.length; };
++  const quit = async () => { relay.shut('they were told to end here'); write({ type: 'control_request', request_id: `end-${id}`, request: { subtype: 'interrupt' } }); child.stdin.end(); if (await Promise.race([ended.then(() => true), wait(4000)])) return; if (WINDOWS) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }); else child.kill('SIGKILL'); await Promise.race([ended, wait(2000)]); };
++  for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => { end(id, 'cut', 'the conversation was closed in the middle of the work'); relay.shut('it is over'); child.stdin.end(); setTimeout(() => { child.kill(); process.exit(0); }, 1000); });
++  hand();
++  // Pressed while tier 1 only waited, the stop sends no event. The minds of the conversation that it ended show it.
++  let looked = Date.now(); const pressed = () => { if (Date.now() - looked < 2000) return false; looked = Date.now(); const { session } = known(id); return halted({ session, transcript: path.join(path.dirname(first.record), `${session}.jsonl`) }); };
++  while (!done) {
++    await Promise.race([wait(LOOK), ended]);
++    if (pressed()) hold(known(id).session, 'held by the human\'s stop');
++    const s = known(id);
++    if (s.hold || isOff() || orphan()) { await quit(); done = s.hold || isOff() ? ['held', s.hold || 'the human switched the harness off'] : ['cut', 'the conversation was closed in the middle of the work']; break; }
++    if (results.length) {
++      const r = results.pop(); results.length = 0;
++      if (r.is_error || r.subtype !== 'success') {
++        const why = last?.why || String(r.result || r.errors?.join('; ') || r.subtype || 'no answer').split('\n')[0].slice(0, 300);
++        // Too busy, or away for a moment: patience first. Everything they know is still there.
++        if (!last?.fatal && last && patience && pause < patience) { const now = Math.max(patience / 60, pause); for (const until = Date.now() + now; Date.now() < until && !known(id).hold && !orphan() && !isOff();) await wait(Math.min(LOOK, now)); pause = now * 2; say('The line was gone for a while. Go on exactly where you were.'); continue; }
++        await quit(); done = ['waits', why]; break;
++      }
++      pause = 0;
++      // Somebody they started is still at work, and will wake them.
++      if (below.length) continue;
++      let more = false; change(id, (x) => { more = x.next.length > 0; return more ? null : { ...x, state: 'rests', pid: 0, why: '' }; });
++      if (more) { noteAgent('start', { agent_id: id, agent_type: s.role, session_id: s.session, transcript_path: s.record }, { use: s.use, task: s.about }); hand(); continue; }
++      child.stdin.end(); await Promise.race([ended, wait(10000)]); if (!gone) await quit();
++      report(s, r); relay.close(); return;
++    }
++    if (gone) { done = ['cut', `their process ended${err.trim() ? `: ${err.trim().split('\n').at(-1).slice(0, 300)}` : ' without a word'}`]; break; }
++    hand();
++  }
++  relay.close(); end(id, done[0], done[1], done[0] !== 'held' && !orphan());
++}
++// Not at work any more, and no report: whoever leads them hears why, unless it was the human who ended it.
++function end(id, state, why, tell = false) {
++  const s = change(id, (x) => (x.pid === process.pid || AT_WORK.includes(x.state) ? { ...x, state, why, pid: 0, hold: '', told: tell } : null)); over(s, state === 'held' ? 'HELD' : 'CUT OFF');
++  if (tell) tellLead(s, `${said(s)}, ${s.role} on DeepSeek, could not go on: ${why}. Nothing is lost: they keep everything they know and did, and the plan was not used instead. Once that is mended, a message to them goes on where they were.`);
++}
++function report(s, r) {
++  let copy = '';
++  if (s.copy && fs.existsSync(s.copy)) {
++    const git = (...a) => spawnSync('git', a, { cwd: s.copy, encoding: 'utf8', windowsHide: true }).stdout?.trim() || '';
++    if (!git('status', '--porcelain') && git('rev-parse', 'HEAD') === spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8', windowsHide: true }).stdout?.trim()) { spawnSync('git', ['worktree', 'remove', s.copy], { cwd: ROOT, windowsHide: true }); spawnSync('git', ['branch', '-D', `worktree-${s.id}`], { cwd: ROOT, windowsHide: true }); } else copy = `\nTheir copy: ${s.copy} (branch worktree-${s.id})`;
++  }
++  over(s, /\b(DONE|PARTIAL|BLOCKED|UNKNOWN)\b/.exec(r.result || '')?.[1]);
++  tellLead(s, `The report of ${said(s)}, ${s.role} on DeepSeek${s.about ? `, "${s.about}"` : ''} ($${spentSince(0, s.id).toFixed(3)} so far):\n${String(r.result || '').trim() || '(no words)'}${copy}`);
++}
++
++// Runs from the moment tier 1 rests. When somebody on DeepSeek has something to say, it says so and ends, and that wakes tier 1.
++// While the human has stopped everything, letters wait.
++export async function letters(i) {
++  listen();
++  if (HERE() || i.agent_id || !i.session_id || isOff()) return leave(0);
++  const { session_id: session } = i, file = path.join(STATE, 'seats', `waits-${session.replace(/[^\w-]/g, '_')}`), paused = () => !!readJson(path.join(STATE, 'paused.json'), {})[session];
++  const there = () => seats().some((s) => s.session === session && AT_WORK.includes(s.state));
++  if (!there() && !waiting('', session)) return leave(0);
++  writeJson(file, { pid: process.pid });
++  for (;; await wait(LOOK)) {
++    if (orphan() || isOff() || readJson(file, null)?.pid !== process.pid) return leave(0);
++    if (!waiting('', session)) { if (there()) continue; return leave(0); }
++    if (paused()) continue;
++    // Several who are done at almost the same time are told at once.
++    await wait(LOOK); const all = take('', session); if (!all.length) continue;
++    await new Promise((done) => { process.stderr.write(`${all.join('\n\n')}\n`, done); }); return leave(2);
++  }
++}
+diff --git a/.harness/run/serve.mjs b/.harness/run/serve.mjs
+index 918238b..4f3b130 100644
+--- a/.harness/run/serve.mjs
++++ b/.harness/run/serve.mjs
+@@ -4,6 +4,7 @@ import fs from 'node:fs';
+ import path from 'node:path';
+ import { Worker } from 'node:worker_threads';
+ import { CODE, HOME, now, read, release, STATE, writeJson } from '../core/util.mjs';
++import { seated } from '../core/seats.mjs';
+ import { value } from '../core/values.mjs';
+ import { isOff } from '../off.mjs';
+ import { blind } from './blind.mjs';
+@@ -103,7 +104,7 @@ async function answer(m) {
+   if (method === 'tools/list') return { tools: [TOOL] };
+   if (method === 'ping') return {};
+   if (method === 'tools/call') {
+-    const a = params.arguments || {};
++    const a = params.name === 'event' ? seated(params.arguments || {}) : params.arguments || {};
+     if (params.name === 'event') {
+       if (a.tool_name === 'mcp__h__h' && a.tool_use_id) { callers.set(a.tool_use_id, { id: a.agent_id || '', role: a.agent_type || '', session: a.session_id || '', transcript: a.transcript_path || '', cwd: a.cwd || '' }); if (callers.size > 500) callers.delete(callers.keys().next().value); }
+       const r = await ask('event', a); return { content: [{ type: 'text', text: r.text }] };
+diff --git a/.harness/run/systems/minds.mjs b/.harness/run/systems/minds.mjs
+index 310fc10..8a6eea4 100644
+--- a/.harness/run/systems/minds.mjs
++++ b/.harness/run/systems/minds.mjs
+@@ -2,9 +2,12 @@
+ import { config } from '../../core/config.mjs';
+ import { agentFile, agentMeta, events, follow, textOf } from '../../core/transcript.mjs';
+ import { appendLine, isInside, readLines, short, STATE, plural } from '../../core/util.mjs';
++import { AT_WORK, HERE, isSeat, seat } from '../../core/seats.mjs';
+ import { value } from '../../core/values.mjs';
+ import * as bank from '../../lead/bank.mjs';
++import { goes, ready } from '../../lead/deepseek.mjs';
+ import * as places from '../../lead/places.mjs';
++import * as seats from '../../lead/seats.mjs';
+ import { budgetFor, count } from '../../lead/meter.mjs';
+ import { claimed, met, places as grounds, STARTS, told as overlap } from '../../lead/ground.mjs';
+ import { noteAgent, stopped } from '../../lead/minds.mjs';
+@@ -40,15 +43,18 @@ async function place(e, role, more = {}) {
+ }
+ export async function before(e) {
+   if (e.tool === 'SendMessage') {
+-    const to = bank.address(e.args.to);
++    const to = bank.address(e.args.to), s = seat(to.to);
++    // Inside the process of a mind that DeepSeek answers, only its own people are within the app's reach.
++    if (HERE()) { const out = seats.outside(e, to); if (out) { e.elsewhere = out; return null; } }
+     if (to.deny) return { kind: 'address', deny: to.deny };
+     if (places.everyone().get(to.to)?.role === 'judge') return { kind: 'judge-alone', deny: 'Nobody talks to the judge: it reads the messages of the human and nothing else. If a reading is due, start a new one with the brief "Read and score."' };
+     // New work for somebody who is there already takes ground too, once it says which.
+     const land = claimed(e.args.message) ? await quiet('ground', () => ground(e, e.args.message, to.to, `to ${to.to}`), {}) : null; if (land?.deny) return { kind: 'ground', deny: land.deny };
+     if (to.mind && !bank.working().has(to.to)) { bank.clearRest(to.to); }
+     // Whoever has no name gave the place back with the report. A message wakes them, so they need one again.
+-    if (!to.mind && to.rests) { const no = await place(e, to.rests.role, { id: to.to, parent: to.rests.parent || '' }); if (no) return { ...no, deny: `${to.to} rests, and this message would wake them. ${no.deny}` }; }
++    if (s && !AT_WORK.includes(s.state) && !to.mind) { const no = await place(e, s.role, { id: s.id, parent: s.parent }); if (no) return no; } else if (!to.mind && to.rests) { const no = await place(e, to.rests.role, { id: to.to, parent: to.rests.parent || '' }); if (no) return { ...no, deny: `${to.to} rests, and this message would wake them. ${no.deny}` }; }
+     if (land) appendLine(EXPECTED, { t: Date.now(), id: to.to, name: to.mind?.name || '', parent: e.agent_id || '', task: e.args.message, use: e.tool_use_id, session: e.session_id, ground: land.mine });
++    if (s) { e.elsewhere = () => seats.tell(e, s.id, typeof e.args.message === 'string' ? e.args.message : JSON.stringify(e.args.message ?? '')); return null; }
+     return to.to !== e.args.to ? { input: { ...e.args, to: to.to } } : null;
+   }
+   if (e.tool !== 'Agent') return null;
+@@ -59,11 +65,11 @@ export async function before(e) {
+   if (APPS.test(role) && served(e.session_id)) return { kind: 'role', deny: `${role ? `"${role}" is one of the app's own roles` : 'Without a role the app takes one of its own'}: nobody would measure it, check its report or remember what it learned. Start a worker for one task, or a manager for anything larger.` };
+   const m = nameIn(a.description);
+   if (m?.state === 'banked' && !m.light) return { kind: 'address', deny: `${m.name} is in the bank with all they know. Wake them: h arm ${m.name}` };
+-  const full = await quiet('slots', () => bank.room(role, me, e.session_id));
++  const there = await quiet('deepseek', () => goes(role), false), full = await quiet('slots', () => bank.room(role, me, e.session_id));
+   if (full && !(await quiet('settle', () => places.settle(e.session_id), 0))) return { kind: 'slots', deny: full };
+   if (OURS.includes(role)) {
+     // Somebody who knows this field already should not lie there while a stranger learns it from nothing.
+-    if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
++    if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role).filter((x) => !there || isSeat(x.id)), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
+   }
+   const own = role === 'judge' ? { ...a, prompt: JUDGE } : a;
+   const bad = role === 'judge' ? [] : await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
+@@ -71,6 +77,7 @@ export async function before(e) {
+   const land = ['manager', 'worker', 'fork'].includes(role) ? await quiet('ground', () => ground(e, a.prompt, '', a.description), {}) : {};
+   if (land.deny) return { kind: 'ground', deny: land.deny };
+   const no = await place(e, role, { name: m?.name || '' }); if (no) return no;
++  if (there) e.elsewhere = async () => { const who = { role, name: m?.name || '', task: a.prompt || '' }, r = await ready(); if (r.ok) return seats.start(e, who); places.back(e.tool_use_id, e.session_id); return seats.keep(e, who, r); };
+   appendLine(EXPECTED, { t: Date.now(), session: e.session_id, role, name: m?.name || '', parent: me, task: own.prompt || '', use: e.tool_use_id, ground: land.mine, near: land.near, about: a.description || '' });
+   return own.prompt === a.prompt ? null : { input: own };
+ }
+@@ -121,6 +128,16 @@ export async function born(e) {
+   e.notes.push(voice(role, e.agent_id));
+   return null;
+ }
++// The same for somebody who begins, or goes on, in a process of their own.
++export async function seated(e) {
++  if (/^(?:compact|clear)$/.test(e.source || '')) return null;
++  const s = seat(e.agent_id); if (!s) return null;
++  const again = e.source === 'resume', x = again ? null : readLines(EXPECTED).findLast((l) => l.use === s.use) || { name: s.name, parent: s.parent, task: s.next[0] || '' };
++  once(e.agent_id, 'who'); e.notes.push(...await told(e, x, again), voice(e.role, e.agent_id));
++  if (!again) e.notes.push(`Nobody can ask the human from where you are. What only they could allow goes into your report, word for word, with the reason.${s.copy ? ` You work in a copy of the project: ${s.copy}. Read and change files there and nowhere else, and go there first in every shell.` : ''}`);
++  return null;
++}
++export function stumbled(e) { noteAgent('trouble', e, { text: `no answer from DeepSeek: ${String(e.last_assistant_message || e.error || '').split('\n')[0].slice(0, 200)}` }); return null; }
+ // Whoever could not be told at the birth who they are. Somebody who answers without taking a step is somebody all the same.
+ const late = async (e) => (places.everyone().has(e.agent_id) && once(e.agent_id, 'who') ? told(e, await quiet('origin', () => origin(e), null)) : []);
+ // At the first step the task is on record: what was proven here before and is close to it comes along.
+diff --git a/.harness/run/systems/pace.mjs b/.harness/run/systems/pace.mjs
+index 2bb88b3..0bd7457 100644
+--- a/.harness/run/systems/pace.mjs
++++ b/.harness/run/systems/pace.mjs
+@@ -1,6 +1,7 @@
+ // The pace: the five-hour limit, everybody's budget, and who still works when little is left.
+ import { spent, budgetFor } from '../../lead/meter.mjs';
+ import { fromLimitMessage, line, readAnswer, report, tier1Only } from '../../lead/usage.mjs';
++import { goes, standing } from '../../lead/deepseek.mjs';
+ import { behind } from '../../lead/focus.mjs';
+ import { value } from '../../core/values.mjs';
+ import { short } from '../../core/util.mjs';
+@@ -8,10 +9,11 @@ import { once, quiet } from '../memo.mjs';
+ 
+ export async function said(e) { e.notes.unshift(await quiet('usage', () => line())); return null; }
+ export async function before(e) {
+-  const alone = await quiet('usage', () => tier1Only(), null);
++  // Whoever DeepSeek answers takes nothing from the plan, so its limits don't hold them up.
++  const alone = e.seat ? null : await quiet('usage', () => tier1Only(), null);
+   if (e.main) {
+     if (e.tool !== 'Agent') return null;
+-    if (alone) return { kind: 'usage-stop', deny: `${report()} Nobody new starts until then. Everybody else rests primed and keeps what they know.` };
++    if (alone && !(await quiet('deepseek', () => goes(e.args.subagent_type), false))) return { kind: 'usage-stop', deny: `${report()} Nobody new starts until then. Everybody else rests primed and keeps what they know.${standing().asleep ? ' With a key for DeepSeek on this computer new ones could start there meanwhile: h deepseek' : ''}` };
+     if (e.args.subagent_type !== 'judge') { const why = await quiet('focus', () => behind()); if (why) return { kind: 'share-kept', deny: why }; }
+     return null;
+   }
+diff --git a/.harness/run/systems/seats.mjs b/.harness/run/systems/seats.mjs
+new file mode 100644
+index 0000000..ac7bfdc
+--- /dev/null
++++ b/.harness/run/systems/seats.mjs
+@@ -0,0 +1,24 @@
++// The minds that DeepSeek answers, seen from the conversation: the human's switch for them, what they have to say, and their end.
++import { letters, seats } from '../../core/seats.mjs';
++import { said as asked, report, switchTo } from '../../lead/deepseek.mjs';
++import { busy, halt, hold, lines, news as gone, said as named } from '../../lead/seats.mjs';
++import { times } from '../memo.mjs';
++
++// "deepseek on", "off", "auto" or "stop" in the chat. The message ends here: the answer costs nothing, and nobody has to act on it.
++export function said(e) {
++  const m = asked(e.prompt), to = m?.[1]?.toLowerCase(); if (!m) return null;
++  return { kind: 'switch', block: to === 'stop' ? halt() : to ? switchTo(to) : report(lines()) };
++}
++export function news(e) {
++  if (!seats().length) return null;
++  if (e.main && e.name !== 'PostToolUse') e.notes.push(gone(e.session_id));
++  e.notes.push(...letters(e.main ? '' : e.agent_id, e.session_id)); return null;
++}
++// Whoever leads below tier 1 is not woken from outside the app, so they don't leave while somebody still works for them there.
++export function below(e) {
++  if (e.seat || e.main) return null;
++  const left = busy(e.session_id, e.agent_id), got = letters(e.agent_id, e.session_id);
++  if (got.length) return { kind: 'seat-report', block: `${got.join('\n\n')}\n\nCheck this, go on, and report again.` };
++  return left.length && times(e.agent_id, `below ${left.map((s) => s.id)}`) <= 3 ? { kind: 'seat-waits', block: `${left.map(named).join(', ')} still work for you on DeepSeek. Their next report, without spending anything until it is there: h wait` } : null;
++}
++export function interrupt(e) { if (e.main && e.source === 'user') hold(e.session_id, 'held by the human\'s stop'); return null; }
+diff --git a/.harness/tests/app.test.mjs b/.harness/tests/app.test.mjs
+index b99418f..78fbceb 100644
+--- a/.harness/tests/app.test.mjs
++++ b/.harness/tests/app.test.mjs
+@@ -20,7 +20,7 @@ test('a project that has its own settings, roles, skills and servers keeps all o
+   assert.equal(s.model, 'opus'); assert.equal(s.env.A, '1'); assert.equal(s.env.CLAUDE_CODE_FORK_SUBAGENT, '1');
+   assert.deepEqual(s.permissions, { allow: ['Bash(npm test)', 'mcp__h__h'], deny: ['WebFetch'] });
+   assert.equal(s.outputStyle, 'harness', 'the orders of tier 1 lead');
+-  assert.deepEqual(s.hooks.Stop.map((g) => g.hooks[0].command || g.hooks[0].server), ['own.sh', 'h']);
++  assert.deepEqual(s.hooks.Stop.map((g) => g.hooks[0].command || g.hooks[0].server), ['own.sh', 'h', 'node']);
+   assert.equal(s.hooks.PreToolUse[0].matcher, 'Bash');
+   for (const f of ['.claude/settings.local.json', '.claude/agents/painter.md', '.claude/skills/own/SKILL.md', '.claude/agents/worker.md']) assert.equal(p.read(f), OWN[f], f);
+   assert.match(`${r}`, /Left alone, because the project has its own: agents\/worker\.md/);
+@@ -44,7 +44,7 @@ test('writing again changes nothing, and what the harness no longer wants disapp
+   assert.equal(p.ask('values set', 'compact.main = 150000 | measured').code, 0);
+   assert.equal(p.exists('.claude/agents/extra.md'), false); assert.equal(p.exists('.claude/skills/extra'), false, 'not even an empty folder stays');
+   assert.deepEqual(json(p, '.claude/settings.json').permissions, { allow: ['Bash(npm test)', 'mcp__h__h'], deny: ['WebFetch'] });
+-  assert.equal(json(p, '.claude/settings.json').autoCompactWindow, 150000); assert.equal(json(p, '.claude/settings.json').hooks.Stop.length, 2);
++  assert.equal(json(p, '.claude/settings.json').autoCompactWindow, 150000); assert.equal(json(p, '.claude/settings.json').hooks.Stop.length, 3);
+   for (const f of ['.claude/agents/painter.md', '.claude/skills/own/SKILL.md', '.claude/settings.local.json']) assert.equal(p.read(f), OWN[f], f);
+ });
+ test('files the harness writes are not edited by hand, and if it happens, nothing is lost', (t) => {
+diff --git a/.harness/tests/closed.test.mjs b/.harness/tests/closed.test.mjs
+index 0af0b9c..ae4b1b2 100644
+--- a/.harness/tests/closed.test.mjs
++++ b/.harness/tests/closed.test.mjs
+@@ -21,7 +21,7 @@ test('a step of the guard that fails, an adapter that does not load, a broken co
+   assert.equal(ask(p, 'Bash', { command: 'echo x > a.txt' }), 'yes');
+ });
+ test('in a reopened chat the tools that change files are looked at by a process of their own', (t) => {
+-  const p = project(t); p.h(['repair']); const g = JSON.parse(p.read('.claude/settings.json')).hooks.PreToolUse.filter((x) => /harness|"h"/.test(JSON.stringify(x)));
++  const p = project(t); p.h(['repair']); const g = JSON.parse(p.read('.claude/settings.json')).hooks.PreToolUse.filter((x) => /harness|"h"/.test(JSON.stringify(x)) && !x.hooks[0].async);
+   const who = (tool) => g.filter((x) => !x.matcher || new RegExp(/^[\w|]+$/.test(x.matcher) ? `^(?:${x.matcher})$` : x.matcher).test(tool)).flatMap((x) => x.hooks.map((h) => h.type));
+   for (const tool of ['Bash', 'PowerShell', 'Monitor', 'Edit', 'Write', 'NotebookEdit', 'Agent', 'SendMessage', 'TaskStop', 'mcp__x__Edit', 'a tool nobody knows yet']) assert.deepEqual(who(tool), ['command'], tool);
+   for (const x of g) assert.equal(x.hooks[0].onFailure, x.hooks[0].type === 'command' ? 'block' : undefined);
+diff --git a/.harness/tests/deepseek.test.mjs b/.harness/tests/deepseek.test.mjs
+new file mode 100644
+index 0000000..2f4f8d5
+--- /dev/null
++++ b/.harness/tests/deepseek.test.mjs
+@@ -0,0 +1,91 @@
++// Who answers a new tier 2 or tier 3 mind: when it changes, when it changes back, who decides it, and what it costs.
++import assert from 'node:assert/strict';
++import path from 'node:path';
++import { test } from 'node:test';
++import { costs, inRegistry, key, peak, said, weigh } from '../lead/deepseek.mjs';
++import { deepseek } from './elsewhere.mjs';
++import { project, refusal, step } from './helper.mjs';
++
++const MIN = 6e4, HOUR = 36e5, MARKS = { five_hour: 90, seven_day: 95 }, l = (used, resets) => ({ used, resets });
++const answer = (used, resets, week = 30) => ({ tool_name: 'mcp__app__get_usage', tool_input: {}, tool_response: JSON.stringify({ plan: { windows: [{ label: '5-hour limit', percentUsed: used, resetsAt: new Date(resets).toISOString() }, { label: 'Weekly', percentUsed: week, resetsAt: new Date(resets + 864e5).toISOString() }] } }) });
++const decide = (p, ...all) => { for (const x of all) assert.equal(p.ask('values set', `${x} | test`).code, 0); };
++const stands = (p) => String(p.ask('deepseek')).split('\n')[0], start = (p, role = 'worker', use = `u${Math.random()}`) => refusal(p.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: use, tool_input: { subagent_type: role, description: 'x', prompt: 'Do it.\nChanges: nothing' } }));
++
++test('low stays low until the reset, however the readings waver around the mark', () => {
++  const resets = 5 * HOUR; let low = {};
++  const see = (used, at, r = resets) => { low = weigh(low, { five_hour: used === null ? null : l(used, r) }, MARKS, at); return !!low.five_hour; };
++  assert.equal(see(89.9, 0), false); assert.equal(see(90, MIN), true);
++  for (const used of [89, 60, 90, 88, null]) assert.equal(see(used, 2 * MIN), true, `${used} changes nothing`);
++  assert.equal(see(88, resets - 1), true); assert.equal(see(null, resets), false, 'the reset ends it, even before anybody has read it again');
++  assert.equal(see(95, resets + 1, 2 * resets), true, 'and the next window counts anew');
++  assert.equal(see(3, resets + 2, 3 * resets), false, 'a later reset with little used is a new window');
++  low = weigh({}, { five_hour: l(97, null) }, MARKS, 0); assert.ok(low.five_hour); low = weigh(low, { five_hour: l(70, null) }, MARKS, 1); assert.ok(low.five_hour); assert.deepEqual(weigh(low, { five_hour: l(4, null) }, MARKS, 2), {}, 'without a time, a share that fell to less than half was reset');
++});
++test('each limit counts for itself, a mark of zero never counts, and a higher mark is heard at once', () => {
++  const both = weigh({}, { five_hour: l(91, HOUR), seven_day: l(96, 50 * HOUR) }, MARKS, 0); assert.deepEqual(Object.keys(both), ['five_hour', 'seven_day']);
++  assert.deepEqual(Object.keys(weigh(both, {}, MARKS, HOUR)), ['seven_day'], 'the week goes on being low');
++  assert.deepEqual(weigh(both, {}, { five_hour: 0, seven_day: 0 }, 1), {}); assert.deepEqual(weigh({}, { five_hour: l(100, HOUR) }, { five_hour: null, seven_day: 0 }, 1), {});
++  assert.deepEqual(Object.keys(weigh(both, {}, { five_hour: 95, seven_day: 95 }, 1)), ['seven_day']);
++  assert.deepEqual(weigh({}, { five_hour: { ...l(99, HOUR), over: true } }, MARKS, 1), {}, 'a reading of the window before says nothing');
++});
++test('the harness changes over by itself when the plan runs low, and back after the reset', async (t) => {
++  const p = project(t), resets = Math.ceil((Date.now() + 2 * HOUR) / 1000) * 1000; await deepseek(t, p); decide(p, 'deepseek.five = 80', 'deepseek.week = 85');
++  p.hook('PostToolUse', answer(79, resets)); assert.match(stands(p), /start on the plan: the plan has room: 79% of the 5-hour limit, low from 80% on; 30% of the weekly limit, low from 85% on/); assert.equal(start(p), '');
++  p.hook('PostToolUse', answer(81, resets)); assert.match(stands(p), /start on DeepSeek: 81% of the 5-hour limit was used, and from 80% on that counts as low\. New ones start on the plan again after its reset, /);
++  assert.match(start(p), /This is no error: ds\w{12} is at work on it now, on DeepSeek, because 81% of the 5-hour limit was used/); assert.match(start(p, 'manager'), /at work on it now, on DeepSeek/);
++  p.hook('PostToolUse', answer(78, resets)); assert.match(stands(p), /start on DeepSeek/, 'no going back and forth');
++  p.put('.harness/state/clock.json', JSON.stringify({ at: 'x', host: 'x', offMs: 2 * HOUR + MIN })); assert.match(stands(p), /start on the plan: the plan has room/); assert.equal(start(p), '');
++  p.put('.harness/state/clock.json', JSON.stringify({ at: 'x', host: 'x', offMs: 0 })); p.hook('PostToolUse', answer(10, resets + 5 * HOUR, 86)); assert.match(stands(p), /start on DeepSeek: 86% of the weekly limit/); assert.equal(p.errors(), '');
++});
++test('undecided, it follows the goal of the plan, also where only tier 1 would go on; the judge stays on the plan', async (t) => {
++  const p = project(t, {}, { values: { 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 7, 'slots.worker': 28, 'slots.own': 3, 'deepseek.patience': 0 } }), resets = Date.now() + 2 * HOUR; await deepseek(t, p);
++  p.hook('PostToolUse', answer(94, resets)); assert.match(stands(p), /start on the plan/); p.hook('PostToolUse', answer(96, resets));
++  assert.match(start(p), /at work on it now, on DeepSeek/); assert.match(start(p, 'judge'), /Nobody new starts until then/);
++  assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test' }, agent_id: 'w1', agent_type: 'worker' })), /tier 1 carries on alone/, 'whoever is on the plan rests as before'); assert.equal(p.errors(), '');
++});
++test('without a key and without a decision everything stays as it was, and it says what could be', (t) => {
++  const p = project(t, {}, { values: { 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 7, 'slots.worker': 28, 'slots.own': 3 } }); p.hook('PostToolUse', answer(96, Date.now() + 2 * HOUR));
++  assert.match(start(p), /Nobody new starts until then.*With a key for DeepSeek on this computer new ones could start there meanwhile: h deepseek/s); assert.match(String(p.ask('deepseek')), /DeepSeek could take them, but no key is set on this computer \(DEEPSEEK_API_KEY\)/); assert.equal(p.errors(), '');
++});
++test('the human switches it with one word in the chat or in their terminal, and nobody else can', async (t) => {
++  const p = project(t); await deepseek(t, p); const say = (prompt) => p.hook('UserPromptSubmit', { prompt });
++  const on = say('deepseek on'); assert.equal(on.decision, 'block'); assert.match(on.reason, /From now on every new tier 2 and tier 3 mind starts on DeepSeek\. Whoever is at work stays where they are\. Back to deciding by itself: deepseek auto/);
++  assert.match(stands(p), /start on DeepSeek: the human switched it on \(20\d\d-/); assert.match(start(p), /because the human switched it on/);
++  assert.match(say('DeepSeek off.').reason, /starts on your plan/); assert.equal(start(p), ''); assert.match(say(' deepseek ').reason, /start on the plan: the human switched it off/); assert.match(say('deepseek auto').reason, /decides again by itself\. Now new minds start on your plan: the plan has room/);
++  for (const text of ['deepseek on please look at this', 'is deepseek on', 'deepseek once', 'turn deepseek on']) { assert.equal(said(text), null); assert.notEqual(say(text)?.decision, 'block'); }
++  for (const [who, role] of [['', ''], ['w1', 'worker']]) for (const to of ['on', 'off', 'auto', 'stop']) { const r = p.ask(`deepseek ${to}`, '', who, role); assert.equal(r.code, 1, `${who || 'tier 1'} ${to}`); assert.match(String(r), /belongs to the human|Only tier 1/); }
++  assert.match(String(p.h(['deepseek', 'on'])), /starts on DeepSeek/); assert.match(stands(p), /the human switched it on/); assert.match(String(p.h(['deepseek', 'stop'])), /^ds\w{12}: held within a second/); assert.match(String(p.h(['deepseek', 'stop'])), /Nobody is at work on DeepSeek/); assert.equal(p.h(['deepseek', 'maybe']).code, 1); assert.equal(p.errors(), '');
++});
++test('the panel shows it and switches it', async (t) => {
++  const p = project(t); await deepseek(t, p); assert.match(String(p.h(['switch', 'deepseek', 'on'])), /starts on DeepSeek/); assert.equal(p.h(['switch', 'deepseek', 'x']).code, 1);
++  start(p); const d = JSON.parse(String(p.h(['panel']))); assert.equal(d.deepseek.on, true); assert.equal(d.deepseek.key, true); assert.match(d.deepseek.why, /the human switched it on/); assert.deepEqual(d.minds.map((m) => [m.role, m.seat, m.state]), [['worker', 'deepseek', 'working']]); assert.doesNotMatch(JSON.stringify(d), /only-for-the-tests/);
++});
++test('the key comes from the environment, on Windows as it stands there now, and never as anything else', () => {
++  const reg = '\r\nHKEY_CURRENT_USER\\Environment\r\n    DEEPSEEK_API_KEY    REG_SZ    sk-new\r\n\r\n';
++  assert.equal(inRegistry(reg), 'sk-new'); assert.equal(inRegistry(reg.replace('REG_SZ', 'REG_EXPAND_SZ')), 'sk-new'); assert.equal(inRegistry('ERROR: The system was unable to find the specified registry key or value.'), ''); assert.equal(inRegistry(''), '');
++  assert.equal(key({ DEEPSEEK_API_KEY: ' sk-old\r\n' }, 'sk-new'), 'sk-new', 'the app was started before the key was changed'); assert.equal(key({ DEEPSEEK_API_KEY: ' sk-old\r\n' }, ''), 'sk-old'); assert.equal(key({}, ''), '');
++});
++test('nobody prints, reads or sets the key through a command', (t) => {
++  const p = project(t), run = (command, tool_name = 'Bash') => refusal(p.hook('PreToolUse', { tool_name, tool_input: { command } }));
++  for (const c of ['echo $DEEPSEEK_API_KEY', 'printenv DEEPSEEK_API_KEY', 'export DEEPSEEK_API_KEY=x', 'node -e "console.log(process.env.DEEPSEEK_API_KEY)"', 'echo "$ANTHROPIC_AUTH_TOKEN"', 'reg query HKCU\\Environment /v DEEPSEEK_API_KEY']) assert.match(run(c), /That key belongs to the human alone/, c);
++  for (const c of ['$env:DEEPSEEK_API_KEY', '[Environment]::GetEnvironmentVariable("DEEPSEEK_API_KEY", "User")']) assert.match(run(c, 'PowerShell'), /belongs to the human alone/, c);
++  for (const c of ['grep -rn DEEPSEEK_API_KEY src', 'rg DEEPSEEK_API_KEY', 'git log -S DEEPSEEK_API_KEY']) assert.equal(run(c), '', c);
++  assert.match(run('grep x a; echo $DEEPSEEK_API_KEY'), /belongs to the human/);
++});
++test('what a step costs, with the hours in which everything costs twice as much', () => {
++  const u = { input: 1e6, read: 1e6, output: 1e6 }, at = (s) => Date.parse(s);
++  assert.equal(peak(at('2026-12-28T01:00:00Z')), true); assert.equal(peak(at('2026-12-28T03:59:59Z')), true); assert.equal(peak(at('2026-12-28T04:00:00Z')), false); assert.equal(peak(at('2026-12-28T06:00:00Z')), true); assert.equal(peak(at('2026-12-28T10:00:00Z')), false); assert.equal(peak(at('2026-12-27T02:00:00Z')), false, 'Sunday');
++  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is not ${b}`); near(costs('deepseek-flash', u, at('2026-12-28T12:00:00Z')), 0.753); near(costs('deepseek-flash[1m]', u, at('2026-12-28T02:00:00Z')), 1.506); near(costs('deepseek-v4-pro', u, at('2026-12-28T12:00:00Z')), 2.662); assert.equal(costs('somebody-else', u), null);
++});
++test('what DeepSeek answered counts for no limit of the plan, and its cost stands apart', (t) => {
++  const p = project(t), now = Date.now(), resets = now + 2 * HOUR, at = (m) => new Date(now + m * MIN).toISOString();
++  p.lines(p.at('.harness/state/usage.jsonl'), [{ at: now - 60 * MIN, source: 'x', limits: { five_hour: { used: 10, resets } } }, { at: now - 30 * MIN, source: 'x', limits: { five_hour: { used: 20, resets } } }]);
++  p.lines(p.transcript, [step('a', { output_tokens: 100000 }, [], at(-50))]); p.lines(p.at('.harness/state/transcripts.jsonl'), [{ dir: path.dirname(p.transcript) }]); const before = String(p.h(['usage']));
++  p.lines(path.join(path.dirname(p.transcript), '11111111-2222-4333-8444-555555555555.jsonl'), [step('d', { input_tokens: 1e6, output_tokens: 1e6 }, [], at(-10), 'deepseek-flash')]);
++  assert.equal(String(p.h(['usage'])), before, 'not one token more'); assert.match(String(p.h(['stats'])), /apart from that \$(?:0\.75|1\.50) at DeepSeek/);
++});
++test('old costs are folded into days, and add up to the same', (t) => {
++  const p = project(t), now = Date.now(), f = p.at('.harness/state/deepseek-costs.jsonl'), row = (i) => ({ t: now - (i % 10) * 864e5 - 1000, seat: `ds00000000000${i % 2}`, who: `x${i}`, by: 'deepseek-flash', input: 10, read: 20, output: 30, dollars: 0.001 });
++  p.lines(f, Array.from({ length: 2100 }, (_, i) => row(i))); const cost = () => /Cost, apart from the plan.*/.exec(String(p.h(['deepseek'])))[0], before = cost(); assert.match(before, /\$2\.10 for 2,100 steps \(21k new, 42k known already, 63k written\) in all/);
++  const b = p.h(['background']); assert.equal(`${b}${p.errors()}`, ''); assert.equal(cost(), before); assert.ok(p.read('.harness/state/deepseek-costs.jsonl').split('\n').length < 450); assert.equal(p.errors(), '');
++});
+diff --git a/.harness/tests/elsewhere.mjs b/.harness/tests/elsewhere.mjs
+new file mode 100644
+index 0000000..3e2df08
+--- /dev/null
++++ b/.harness/tests/elsewhere.mjs
+@@ -0,0 +1,81 @@
++// Two stand-ins, so that no test needs an account, a key or a cent. As a program this file is the app: it reads the task from
++// its input, tells the harness its events, asks whoever answers it, and says how it went. As a thread it is DeepSeek.
++import { spawn, spawnSync } from 'node:child_process';
++import fs from 'node:fs';
++import http from 'node:http';
++import path from 'node:path';
++import { parentPort, Worker, workerData } from 'node:worker_threads';
++
++const FILE = import.meta.filename, KEY = `sk-${process.pid}-only-for-the-tests`;
++const flat = (c) => (typeof c === 'string' ? c : (c || []).map((x) => x.text || '').join('\n'));
++
++// tasks: what to answer to whom, by a word in their first message: [step, ...], and the last one counts on. A step is a text,
++// { tool, input }, { status, message } or { hold: true }. balance: { status, body }. heard() is every request, in order.
++export async function deepseek(t, p, tasks = {}, balance = { status: 200, body: { is_available: true, balance_infos: [{ currency: 'USD', total_balance: '7.50' }] } }) {
++  const log = path.join(p.app, `deepseek-${Math.random().toString(36).slice(2)}.jsonl`), w = new Worker(FILE, { workerData: { server: true, log, tasks, balance } });
++  const port = await new Promise((ok, no) => { w.once('message', ok); w.once('error', no); }); p.ends.push(() => w.terminate());
++  Object.assign(p.env, { HARNESS_APP: FILE, HARNESS_DEEPSEEK_URL: `http://127.0.0.1:${port}`, DEEPSEEK_API_KEY: KEY });
++  const heard = (word = '') => { try { return fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => (word ? r.first?.includes(word) : true)); } catch { return []; } };
++  return { key: KEY, heard, tell: (m) => w.postMessage(m) };
++}
++export const until = async (fn, what = String(fn), ms = 20000) => { for (const end = Date.now() + ms; Date.now() < end; await new Promise((r) => { setTimeout(r, 40); })) { const r = await fn(); if (r) return r; } throw new Error(`That never came: ${what}`); };
++// The app starts these beside the conversation. over is their end: { code, out }.
++export function beside(p, what, event) {
++  const c = spawn(process.execPath, ['.harness/h.mjs', what], { cwd: p.dir, env: { ...process.env, ...p.env } }); let out = '', ended = false;
++  c.stdout.on('data', (d) => { out += d; }); c.stderr.on('data', (d) => { out += d; });
++  const over = new Promise((done) => { c.on('close', (code) => { ended = true; done({ code, out: out.trim() }); }); });
++  c.stdin.end(JSON.stringify({ session_id: p.session, transcript_path: p.transcript, cwd: p.dir, permission_mode: 'default', ...event }));
++  p.ends.push(async () => { if (!ended) c.kill('SIGKILL'); await over; }); return { over, kill: () => c.kill('SIGKILL'), pid: c.pid };
++}
++
++function server({ log, tasks, balance: first }) {
++  let balance = first; const counts = {}, held = new Set();
++  const s = http.createServer((req, res) => {
++    const parts = []; req.on('data', (d) => parts.push(d)); req.on('end', () => {
++      const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); }, auth = req.headers.authorization || req.headers['x-api-key'];
++      if (req.url === '/user/balance') { fs.appendFileSync(log, `${JSON.stringify({ url: req.url, auth })}\n`); if (balance.hang) return; send(balance.status, balance.body || {}); return; }
++      const b = JSON.parse(Buffer.concat(parts).toString()), all = b.messages.map((m) => flat(m.content)), word = Object.keys(tasks).find((k) => all[0].includes(k)), n = counts[word] || 0, step = word ? tasks[word][Math.min(n, tasks[word].length - 1)] : 'DONE. Looked at `a.js:1`.'; counts[word] = n + 1;
++      fs.appendFileSync(log, `${JSON.stringify({ url: req.url, auth, first: all[0], last: all.at(-1), n: all.length, model: b.model, keys: Object.keys(b) })}\n`);
++      if (step.hold) { held.add(res); res.on('close', () => held.delete(res)); return; }
++      if (step.status) { send(step.status, { error: { message: step.message || 'no' } }); return; }
++      send(200, { type: 'message', id: `m${n}`, role: 'assistant', model: b.model, content: step.tool ? [{ type: 'tool_use', id: `t${n}`, name: step.tool, input: step.input }] : [{ type: 'text', text: step }], usage: { input_tokens: 1000, cache_read_input_tokens: 2000, output_tokens: 100 } });
++    });
++  });
++  parentPort.on('message', (m) => { if (m.balance) balance = m.balance; if (m.tasks) Object.assign(tasks, m.tasks); if (m.anew) counts[m.anew] = 0; });
++  s.listen(0, '127.0.0.1', () => parentPort.postMessage(s.address().port));
++}
++
++async function app() {
++  const arg = (n) => { const i = process.argv.indexOf(n); return i < 0 ? '' : process.argv[i + 1]; }, uuid = arg('--session-id') || arg('--resume'), dir = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', 'p'), record = path.join(dir, `${uuid}.jsonl`);
++  const env = JSON.parse(fs.readFileSync(arg('--settings'), 'utf8')).env, say = (m) => process.stdout.write(`${JSON.stringify(m)}\n`), messages = [], line = (l) => fs.appendFileSync(record, `${JSON.stringify({ timestamp: new Date().toISOString(), ...l })}\n`);
++  fs.mkdirSync(dir, { recursive: true }); fs.appendFileSync(path.join(process.env.CLAUDE_CONFIG_DIR, 'starts.jsonl'), `${JSON.stringify({ args: process.argv.slice(2), env: Object.keys(process.env), cwd: process.cwd() })}\n`);
++  if (arg('--resume')) for (const l of fs.readFileSync(record, 'utf8').trim().split('\n').map((x) => JSON.parse(x))) messages.push({ role: l.message.role, content: l.message.content });
++  const event = (name, more = {}) => { const r = spawnSync(process.execPath, ['.harness/h.mjs', 'hook'], { input: JSON.stringify({ session_id: uuid, transcript_path: record, cwd: process.cwd(), hook_event_name: name, ...more }), encoding: 'utf8', env: process.env }); try { return JSON.parse(r.stdout); } catch { return null; } };
++  const told = (r) => r?.hookSpecificOutput?.additionalContext || '', put = (role, content) => { messages.push({ role, content }); line({ type: role, message: { role, content } }); };
++  const answers = new Map(); let stopped = null, n = 0, begun = told(event('SessionStart', { source: arg('--resume') ? 'resume' : 'startup' }));
++  async function turn(text) {
++    stopped = new AbortController(); const heard = told(event('UserPromptSubmit', { prompt: text }));
++    put('user', [begun, heard, text].filter(Boolean).join('\n')); begun = '';
++    for (let again = false; ;) {
++      let r; try { r = await fetch(`${env.ANTHROPIC_BASE_URL}/v1/messages`, { method: 'POST', signal: stopped.signal, headers: { authorization: `Bearer ${env.ANTHROPIC_AUTH_TOKEN}` }, body: JSON.stringify({ model: arg('--model'), metadata: { user_id: 'x' }, messages }) }); } catch (e) { say({ type: 'result', subtype: 'error_during_execution', is_error: true, result: e.message }); return; }
++      const b = await r.json(); if (r.status !== 200) { event('StopFailure', { error: 'x', last_assistant_message: b.error.message }); say({ type: 'result', subtype: 'success', is_error: true, result: b.error.message }); return; }
++      n += 1; messages.push({ role: 'assistant', content: b.content }); line({ type: 'assistant', message: { ...b, id: `${uuid}-${n}` } });
++      const c = b.content[0];
++      if (c.type === 'tool_use') {
++        const no = event('PreToolUse', { tool_name: c.name, tool_input: c.input, tool_use_id: c.id })?.hookSpecificOutput?.permissionDecisionReason;
++        const ask = no ? null : await new Promise((ok) => { answers.set(c.id, ok); say({ type: 'control_request', request_id: c.id, request: { subtype: 'can_use_tool', tool_name: c.name, input: c.input } }); });
++        put('user', no || (ask.behavior === 'allow' ? 'It ran.' : ask.message)); continue;
++      }
++      const back = event('Stop', { last_assistant_message: c.text, stop_hook_active: again }); again = true;
++      if (back?.decision === 'block') { put('user', back.reason); continue; }
++      say({ type: 'result', subtype: 'success', is_error: false, result: c.text }); return;
++    }
++  }
++  let rest = '', queue = Promise.resolve();
++  process.stdin.setEncoding('utf8'); process.stdin.on('data', (d) => {
++    rest += d; const all = rest.split('\n'); rest = all.pop();
++    for (const m of all.map((l) => JSON.parse(l))) if (m.type === 'user') queue = queue.then(() => turn(m.message.content)); else if (m.type === 'control_response') answers.get(m.response.request_id)?.(m.response.response); else if (m.request?.subtype === 'interrupt') stopped?.abort();
++  });
++  process.stdin.on('end', () => { queue.then(() => process.exit(0)); });
++}
++if (workerData?.server) server(workerData); else if (process.argv[1] && path.resolve(process.argv[1]) === FILE) app();
+diff --git a/.harness/tests/helper.mjs b/.harness/tests/helper.mjs
+index a4893e5..6fac3e8 100644
+--- a/.harness/tests/helper.mjs
++++ b/.harness/tests/helper.mjs
+@@ -9,7 +9,7 @@ import { copyHarness, node } from '../grow/gate.mjs';
+ 
+ const SOURCE = path.resolve(import.meta.dirname, '..');
+ // Whoever runs the tests may sit in a conversation of the app. What is tested must not take that one for its own.
+-for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_CALLER']) delete process.env[k];
++for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_CALLER', 'HARNESS_SEAT', 'DEEPSEEK_API_KEY']) delete process.env[k];
+ // Only for the tests. In real use tier 1 decides these.
+ const DECIDED = {
+   'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000,
+@@ -23,7 +23,7 @@ const DECIDED = {
+   'human.sheet': 600, 'human.audit': 1, 'score.drift': 5, 'voice.steps': 100, 'usage.target': 95, 'usage.lead': 15, 'usage.window': 30, 'usage.fresh': 20,
+   'watch.seconds': 1, 'watch.silent': 10, 'watch.drift': 10, 'watch.round': 0, 'repeat.times': 3, 'dream.seeds': 3, 'dream.odds': 30,
+   'gold.proofs': 2, 'trial.pairs': 3, 'serve.patience': 1000, 'slots.manager': 7, 'slots.worker': 28, 'slots.own': 3,
+-  'bank.manager': 100, 'bank.worker': 100, 'bank.review': 1000, 'done.times': 3, 'persona.size': 40,
++  'bank.manager': 100, 'bank.worker': 100, 'bank.review': 1000, 'done.times': 3, 'persona.size': 40, 'deepseek.five': 0, 'deepseek.week': 0, 'deepseek.patience': 0,
+ };
+ // A value that was defined later still gets one, so that no part of the harness is switched off without anyone noticing.
+ const defined = JSON.parse(fs.readFileSync(path.join(SOURCE, 'core', 'values.def.json'), 'utf8'));
+diff --git a/.harness/tests/share.test.mjs b/.harness/tests/share.test.mjs
+index fffd025..f436c97 100644
+--- a/.harness/tests/share.test.mjs
++++ b/.harness/tests/share.test.mjs
+@@ -8,7 +8,7 @@ const clock = (t, home) => guest(t, home, 'Clock', { setup: true, files: { 'pack
+ test('the harness goes into a project and leaves what the project already had', (t) => {
+   const p = clock(t, agnostic(t));
+   const s = JSON.parse(p.read('.claude/settings.json'));
+-  assert.equal(s.model, 'opus'); assert.equal(s.hooks.Stop.length, 2); assert.ok(s.hooks.PreToolUse);
++  assert.equal(s.model, 'opus'); assert.equal(s.hooks.Stop.length, 3); assert.ok(s.hooks.PreToolUse);
+   const own = JSON.parse(p.read('.harness/project.json'));
+   assert.equal(own.harness, 'Clock Harness'); assert.match(own.verify.join(' '), /npm run test/);
+   assert.match(`${p.h(['sync', '--dry'])}`, /Would send: nothing\nWould fetch: nothing/);
+-- 
+2.43.0
+
