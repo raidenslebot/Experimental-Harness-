@@ -8,7 +8,7 @@ const clock = (t, home) => guest(t, home, 'Clock', { setup: true, files: { 'pack
 test('the harness goes into a project and leaves what the project already had', (t) => {
   const p = clock(t, agnostic(t));
   const s = JSON.parse(p.read('.claude/settings.json'));
-  assert.equal(s.model, 'opus'); assert.equal(s.hooks.Stop.length, 2); assert.ok(s.hooks.PreToolUse);
+  assert.equal(s.model, 'opus'); assert.equal(s.hooks.Stop.length, 3); assert.ok(s.hooks.PreToolUse);
   const own = JSON.parse(p.read('.harness/project.json'));
   assert.equal(own.harness, 'Clock Harness'); assert.match(own.verify.join(' '), /npm run test/);
   assert.match(`${p.h(['sync', '--dry'])}`, /Would send: nothing\nWould fetch: nothing/);

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { read, write } from './store.mjs';
 import { STATE } from './places.mjs';
 import { beat } from './pulse.mjs';
+import { noteOn, seat, seatOfRecord } from './seats.mjs';
 import { sha } from './text.mjs';
 
 export const textOf = (c) => (typeof c === 'string' ? c : (c || []).map((b) => b.text ?? (typeof b.content === 'string' ? b.content : textOf(b.content))).filter(Boolean).join('\n'));
@@ -73,8 +74,9 @@ export function addUse(byId, e) {
 }
 export function usageOf(source) { const byId = new Map(); for (const e of typeof source === 'string' ? events(source) : source) addUse(byId, e); return byId; }
 
-export const agentFile = (transcript, id) => path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${id}.jsonl`);
-export const isAgentFile = (f) => /[\\/](?:subagents|workflows)[\\/]|[\\/]agent-/.test(f);
+// Whoever works in a process of their own has a record of their own, and it doesn't lie below the one of the conversation.
+export const agentFile = (transcript, id) => seat(id)?.record || path.join(transcript.replace(/\.jsonl$/, ''), 'subagents', `agent-${id}.jsonl`);
+export const isAgentFile = (f) => /[\\/](?:subagents|workflows)[\\/]|[\\/]agent-/.test(f) || !!seatOfRecord(f);
 
 // What is known about one conversation, kept in memory and brought up to date by reading only what was added. Of tier 1's own
 // conversation, which can go on for weeks, only what somebody asks for later is kept: which files, which commands, what it cost.
@@ -148,5 +150,6 @@ export const forgetTranscripts = () => followed.clear();
 
 // The app's note on a mind: { agentType, toolUseId, parentAgentId, spawnDepth, model, isFork, description }.
 export function agentMeta(transcript, id) {
+  if (seat(id)) return noteOn(id);
   try { return JSON.parse(fs.readFileSync(agentFile(transcript, id).replace(/\.jsonl$/, '.meta.json'), 'utf8')); } catch { return null; }
 }

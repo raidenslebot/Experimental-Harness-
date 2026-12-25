@@ -75,7 +75,7 @@ export function listing(evidence = {}, only = '') {
   for (const [name, d] of Object.entries(definitions())) {
     if (only && !name.startsWith(only)) continue;
     const c = current().get(name), pick = d.options ? ` One of: ${d.options.join(', ')}.` : d.kind === 'list' ? ' A list with commas, or none.' : '';
-    const base = d.baseline !== undefined ? `${name} = ${d.baseline}  (baseline, from the human's order). ${d.what} ${d.judge}` : d.begin ? `${name} = ${shown(d.begin.value)}  (where it begins: ${d.begin.why}). ${d.what} ${d.judge}${d.limits ? ` ${d.limits}` : ''}` : '';
+    const base = d.baseline !== undefined ? `${name} = ${d.baseline}  (baseline, from ${d.from || 'the human\'s order'}). ${d.what} ${d.judge}` : d.begin ? `${name} = ${shown(d.begin.value)}  (where it begins: ${d.begin.why}). ${d.what} ${d.judge}${d.limits ? ` ${d.limits}` : ''}` : '';
     rows.push(c ? `${name} = ${shown(c.value)}  (${c.at.slice(0, 10)}, ${c.by}: ${c.why}${c.before.length ? `; before that ${c.before.map((b) => shown(b.value)).join(' | ')}` : ''})` : base || `${name} UNDECIDED. ${d.what} ${d.judge}${pick}${d.limits ? ` ${d.limits}` : ''}`);
     if (evidence[name]) rows.push(`  evidence: ${evidence[name]}`);
   }

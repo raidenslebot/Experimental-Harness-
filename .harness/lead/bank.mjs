@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
+import { change, isSeat, seat, seatOfRecord } from '../core/seats.mjs';
 import { agentFile, agentMeta, follow } from '../core/transcript.mjs';
 import { appendLine, cost, HOME, now, plural, Problem, read, readJson, readLines, short, sleep, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
@@ -154,7 +155,9 @@ function held(m) {
 }
 // Puts a record into the current conversation's folder, so that a message to the id goes on where it left off. The app's
 // own note comes along unchanged: a stop by the human's own hand stays marked as one.
-function plant({ file, meta }, transcript, id) {
+function plant({ file, meta }, transcript, id, session = '') {
+  // Whoever DeepSeek answers goes on in their own process: only the conversation they belong to changes.
+  const own = seat(id); if (own) { if (!fs.existsSync(own.record)) write(own.record, fs.readFileSync(file)); change(id, (s) => ({ ...s, session: session || s.session, parent: '' })); return id; }
   const to = agentFile(transcript, id), { id: old, ...rest } = meta;
   writeJson(to.replace(/\.jsonl$/, '.meta.json'), rest);
   write(to, old && old !== id ? fs.readFileSync(file, 'utf8').replaceAll(`"agentId":"${old}"`, `"agentId":"${id}"`) : fs.readFileSync(file));
@@ -199,8 +202,8 @@ export const arm = (name, { light } = {}, who = {}) => alone(() => {
   if (what.meta.stoppedByUser) note(m.name, 'light');
   if (what.meta.stoppedByUser) return `The human stopped ${m.name} by their own hand, so nobody just wakes them. If the human has asked to go on since: start a ${m.tier} with the description "${m.name}: <task>"; the character comes along, and h recall ${m.name} "<words>" finds everything they knew.`;
   if (!who.transcript) throw new Problem('Arming puts the record into the conversation that asks, and this call came from outside of one.');
-  const id = plant(what, who.transcript, fs.existsSync(agentFile(who.transcript, what.meta.id)) ? freshId() : what.meta.id);
-  note(m.name, 'arm', { id, session: who.session, transcript: who.transcript });
+  const own = seat(what.meta.id), id = plant(what, who.transcript, !own && fs.existsSync(agentFile(who.transcript, what.meta.id)) ? freshId() : what.meta.id, who.session);
+  note(m.name, 'arm', { id, session: who.session, transcript: own?.record || who.transcript });
   return `${m.name} is awake with everything they knew (${short(m.size || 0)} tokens to take in once, because it went cold). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;
 });
 export const bank = (name, why = '') => alone(() => {
@@ -296,7 +299,7 @@ export function rearm(who, fresh = false) {
       const what = held(m); if (!what) continue;
       if (a?.on) end(a);
       if (what.meta.stoppedByUser) { note(m.name, 'bank', { why: 'stopped by the human' }); continue; }
-      note(m.name, 'arm', { id: plant(what, who.transcript, what.meta.id), session: who.session, transcript: who.transcript });
+      note(m.name, 'arm', { id: plant(what, who.transcript, what.meta.id, who.session), session: who.session, transcript: seat(what.meta.id)?.record || who.transcript });
       (was ? cut : back).push(m);
     }
   });
@@ -304,13 +307,15 @@ export function rearm(who, fresh = false) {
   return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : '', details.length ? 'Cut off in the middle of their work when the app ended. SendMessage to the name or id to go on, or run h handover <name or id> for the task and work so far.\n' + details.join('\n') : ''].filter(Boolean).join('\n');
 }
 // Whom the human's stop ended. The app marks those whom tier 1 started itself, and whoever works below them ended with them.
+// Whoever DeepSeek answers is not within the app's reach, so its stop is no word about them: they are held in lead/seats.mjs.
+const inside = (session) => new Map([...working(session)].filter(([id, a]) => !isSeat(id) && !(a.transcript && seatOfRecord(a.transcript))));
 function stopped(who) {
-  const on = working(who.session), note = (a) => agentMeta(a.transcript || who.transcript, a.id);
+  const on = inside(who.session), note = (a) => agentMeta(a.transcript || who.transcript, a.id);
   const hit = (id, n = on.size) => { const a = n >= 0 && on.get(id), m = a && note(a); return !!m?.stoppedByUser || (!!a && hit(a.parent || m?.parentAgentId || '', n - 1)); };
   return [...on].filter(([id]) => hit(id));
 }
 // Whether somebody was at work, and the stop ended all of them. One mind that was ended by itself is no stop for the others.
-export const halted = (who) => { const n = working(who.session).size; return n > 0 && stopped(who).length === n; };
+export const halted = (who) => { const n = inside(who.session).size; return n > 0 && stopped(who).length === n; };
 // The human's stop ends everybody who works in this conversation. Who that was is noted, and tier 1 learns it with the next
 // message: only what the human says there decides whether they go on. The app never wakes them again with a message, so
 // whoever goes on starts anew, with the same character and everything the earlier one left behind.

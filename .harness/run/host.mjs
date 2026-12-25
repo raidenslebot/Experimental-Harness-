@@ -1,6 +1,7 @@
 // The only place that knows how the app writes down an event and how it wants to be answered.
 import fs from 'node:fs';
 import path from 'node:path';
+import { seated } from '../core/seats.mjs';
 import { read, rel, sha, STATE, write } from '../core/util.mjs';
 import { isHarnessCommand } from '../prove/guard.mjs';
 
@@ -29,15 +30,16 @@ const parsed = (v) => { if (typeof v !== 'string' || !/^\s*[[{"]/.test(v)) retur
 // The command a tool would run. Other servers bring shells of their own, and what those run counts just as much.
 const commandIn = (a) => { const v = ['command', 'cmd', 'script', 'shell_command', 'commandLine'].map((k) => a?.[k]).find((x) => typeof x === 'string' || Array.isArray(x)); return Array.isArray(v) ? v.map((x) => (/^[\w./:\\=-]+$/.test(x) ? x : `'${String(x).replaceAll("'", "'\\''")}'`)).join(' ') : v || ''; };
 // An event in the harness's own words, whether it came through a pipe or through the running process.
-export function understand(i) {
+export function understand(input) {
+  const i = seated(input);
   const args = parsed(i.tool_input) || {}, tool = i.tool_name || '';
   const shell = /^(?:Bash|PowerShell|Monitor)$/.test(tool), command = tool === 'mcp__h__h' ? '' : commandIn(args), own = tool === 'mcp__h__h' || (shell && isHarnessCommand(command, { stdin: !i.agent_id }));
-  return { ...i, name: i.hook_event_name, tool, args: typeof args === 'object' ? args : {}, result: parsed(i.tool_response), shell, command, own, who: i.agent_id || i.session_id, main: !i.agent_id, role: i.agent_type || '', interrupted: i.is_interrupt === true || i.is_interrupt === 'true', notes: [], undo: [],
+  return { ...i, name: i.hook_event_name, event: i.app_event || i.hook_event_name, tool, args: typeof args === 'object' ? args : {}, result: parsed(i.tool_response), shell, command, own, who: i.agent_id || i.session_id, main: !i.agent_id, role: i.agent_type || '', interrupted: i.is_interrupt === true || i.is_interrupt === 'true', notes: [], undo: [],
     caller: { id: i.agent_id || '', role: i.agent_type || '', session: i.session_id || '', transcript: i.transcript_path || '', cwd: i.cwd || '' } };
 }
 // What the systems decided, in the app's words.
 export function answer(e, r) {
-  const notes = e.notes.filter(Boolean).join('\n'), out = {}, about = { hookEventName: e.name };
+  const notes = e.notes.filter(Boolean).join('\n'), out = {}, about = { hookEventName: e.event };
   if (r?.system) out.systemMessage = fit(r.system);
   if (r?.block) return { ...out, decision: 'block', reason: fit(r.block) };
   if (e.name === 'PreCompact') return fit(notes) || null;

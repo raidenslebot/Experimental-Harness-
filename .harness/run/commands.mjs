@@ -82,6 +82,13 @@ export const commands = {
   recall: { use: 'recall <Name> "<words>"  word for word out of everything they ever read, did and said, without waking them | recall me "<words>"  the same out of your own past, also what was condensed away', run: async (a) => (a._[0] === 'me' ? mine(said(a, 1), a) : (await part('bank')).recall(a._[0], said(a, 1), a)) },
   handover: { use: 'handover <Name or id>  the task word for word and everything done so far, for whoever goes on with it', run: async (a) => (await part('handover')).handover(said(a), caller()) },
   rest: { use: 'rest <Name or id> "<why>"  they finish the step they are in, report and stay primed. Nobody is ever ended', run: async (a) => (await part('bank')).rest(a._[0], said(a, 1), readJson(path.join(STATE, 'done.json'), {}).ok) },
+  deepseek: { use: 'deepseek  who answers new tier 2 and tier 3 minds right now, why, until when, and what it has cost | deepseek on, off, auto, stop: the human\'s own hand', run: async (a) => {
+    const d = await part('deepseek'), to = a._[0]; if (!to) return d.report((await part('seats')).lines());
+    if (!['on', 'off', 'auto', 'stop'].includes(to)) throw new Problem(commands.deepseek.use);
+    if (caller().resident || caller().unsure || caller().id) throw new Problem(`That switch belongs to the human: they write "deepseek ${to}" in the chat. Yours are the values deepseek.five and deepseek.week: from which share on the plan counts as low.`);
+    return to === 'stop' ? (await part('seats')).halt() : d.switchTo(to);
+  } },
+  wait: { use: 'wait  for whoever leads below tier 1: the next report of those who work for you on DeepSeek, as soon as it is there', run: async () => (await part('seats')).wait(caller()) },
   heat: { use: 'heat  who is still warm, how full they are, and what cold starts have cost', run: async () => (await part('heat')).heat(caller()) },
   watch: { use: 'watch  speaks only when somebody is stuck or the pace leaves the plan; run it with the Monitor tool: node .harness/h.mjs watch', shell: true, run: async () => { await (await part('usage')).checkClock(); return (await part('minds')).watch((t) => fs.writeSync(1, `${t}\n`)); } },
   // Steering
@@ -104,7 +111,7 @@ export const commands = {
   test: { use: 'test [file]  the harness\'s own tests', heavy: true, run: async (a) => { const { node, TESTS } = await part('gate'); const r = node(ROOT, ['--test', '--test-reporter=tap', ...(a._.length ? a._ : [TESTS])]), out = `${r.stdout}`; const n = +/^# pass (\d+)/m.exec(out)?.[1]; if (r.status || !n) throw new Problem(out.split('\n').filter((l) => /^\s*(?:not ok|error:|code:|location:)/.test(l)).join('\n') || `${out}${r.stderr}`); return `${plural(n, 'test')} passed.`; } },
   // The human's own switch and window
   panel: { hidden: true, use: 'panel  everything at a glance, as data', run: async () => JSON.stringify((await import('../lead/panel.mjs')).panel()) },
-  switch: { hidden: true, use: 'switch off | on | rest <name> | wake <name> | slots manager|worker <n>  the human\'s own hand', run: async (a) => { if (caller().resident) throw new Problem('That switch belongs to the human. Yours are h rest and h values.'); return (await import('../lead/panel.mjs')).hand(...a._); } },
+  switch: { hidden: true, use: 'switch off | on | deepseek on, off or auto | rest <name> | wake <name> | slots manager|worker <n>  the human\'s own hand', run: async (a) => { if (caller().resident) throw new Problem('That switch belongs to the human. Yours are h rest and h values.'); return (await import('../lead/panel.mjs')).hand(...a._); } },
   help: { use: 'help [command]', run: (a) => help(a._[0]) },
   background: { hidden: true, use: 'background', run: background },
 };
@@ -181,6 +188,7 @@ async function background() {
   await step('project', async () => { for (const a of await adapters()) if (a.background) await step(`adapter ${a.name}`, () => a.background()); });
   await step('panel', async () => (await import('../lead/panel.mjs')).refresh(true));
   await step('ground', async () => (await part('ground')).tidy());
+  await step('seats', async () => (await part('seats')).tidy());
   // What was remembered about conversations whose record is gone is of no use to anyone.
   await step('cleaning', async () => { const { transcriptDirs, transcripts } = await part('meter'), times = transcriptDirs().flatMap((d) => [...transcripts(d)]).map((f) => fs.statSync(f).mtimeMs), oldest = times.reduce((m, t) => Math.min(m, t), Infinity); for (const dir of ['seen', 'followed'].map((d) => path.join(STATE, d))) if (times.length && fs.existsSync(dir)) for (const d of fs.readdirSync(dir)) if (fs.statSync(path.join(dir, d)).mtimeMs < oldest) fs.rmSync(path.join(dir, d), { recursive: true, force: true }); });
   return '';

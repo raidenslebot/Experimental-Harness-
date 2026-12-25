@@ -488,5 +488,41 @@
  "persona.size": {
   "what": "Fewest tokens the character of a named mind takes.",
   "judge": "Eight parts that each say something only this one would say. Too short and it is a label, too long and every start pays for it."
+ },
+ "deepseek.five": {
+  "what": "Share of the 5-hour limit, in percent, from which on new tier 2 and tier 3 minds start on DeepSeek until the reset. Undecided it is usage.target; 0 means never by itself.",
+  "judge": "Early enough that tier 1 keeps what it needs to lead them, late enough that the plan is used first. Whoever is at work stays where they are."
+ },
+ "deepseek.week": {
+  "what": "The same share of the weekly limit. Undecided it is usage.target; 0 means never by itself.",
+  "judge": "What is left has to carry tier 1 to the weekly reset, which can be days away."
+ },
+ "deepseek.manager": {
+  "what": "Who answers a tier 2 mind on DeepSeek.",
+  "judge": "deepseek-flash is what DeepSeek itself recommends for this work, and it sees pictures. deepseek-v4-pro costs about four times as much and sees none. Compare what their reports are worth here.",
+  "kind": "word",
+  "options": ["deepseek-flash", "deepseek-v4-pro"],
+  "baseline": "deepseek-flash",
+  "from": "DeepSeek's own guide"
+ },
+ "deepseek.worker": {
+  "what": "Who answers a tier 3 mind on DeepSeek, and everybody whom a mind there starts itself.",
+  "judge": "As for deepseek.manager. An artist needs one that sees pictures.",
+  "kind": "word",
+  "options": ["deepseek-flash", "deepseek-v4-pro"],
+  "baseline": "deepseek-flash",
+  "from": "DeepSeek's own guide"
+ },
+ "deepseek.patience": {
+  "what": "Minutes a mind there goes on trying while DeepSeek is overloaded or can't be reached. Then it rests with everything it knows, and its lead hears why.",
+  "judge": "Waiting costs nothing but time and the place it holds.",
+  "baseline": 30,
+  "from": "a guess: nobody has seen a real overload here yet"
+ },
+ "deepseek.dollars": {
+  "what": "Most dollars DeepSeek may cost in 24 hours. Then nobody new starts there, and whoever works there rests.",
+  "judge": "It is the human's money: their word if they gave one. 0 means no limit; h deepseek shows what a day costs.",
+  "baseline": 0,
+  "from": "nobody has set a limit"
  }
 }

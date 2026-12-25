@@ -20,6 +20,8 @@ description: How tier 1 runs many minds at once - names, slots, bank, splitting,
 
 **Slots** are how much runs at once: `h values set` with `slots.manager = <n> | <why>`. The baseline is seven leads with three workers each and a shared rest. More when the pace has room, fewer when it runs hot. Fewer slots never end anybody: whoever works finishes and rests primed.
 
+**DeepSeek.** While the plan runs low, new tier 2 and tier 3 minds start on DeepSeek by themselves, in a process of their own; after the reset they start on the plan again. You start, brief and call them like all others: the step comes back as refused, says who is at work, and the report wakes you. Whoever is there stays there, also after the reset. `h deepseek` says why it stands as it stands and what it costs; from which share on the plan counts as low is yours: `deepseek.five` and `deepseek.week`. If DeepSeek takes nobody, tell the human why in one line, and start nobody on the plan in its place.
+
 **Circle.** Managers first, then their workers: `h minds`. Silence, repeated errors and drift get a message now. Run `node .harness/h.mjs watch` with the Monitor tool, and it calls you when something is wrong instead of you asking.
 
 **The bank.** When the harness says a review is due: who knows something that is needed soon, who knows the same as another (`h merge`), who is worth the least? Deleting comes last.

@@ -110,6 +110,26 @@ test('with the week ahead the output names the outside providers and larger step
     assert.equal(p.errors(), '');
   }
 });
+test('when the week has no room left for this pace, advice never tells the work to go down to 0%', (t) => {
+  // Room left is so small that the even share of the current pace rounds to 0. That must not read as an order to stop.
+  const now = Date.now(), rA = now - H, rB = now + 4 * H, w = now + 3 * DAY, p = project(t);
+  readings(p, [[now - 6 * H, 0, rA, 20, w], [now - H - 5 * MIN, 50, rA, 30, w], [now - 3 * MIN, 90, rB, 30, w], [now - MIN, 94, rB, 31, w]]);
+  assert.equal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'npm test' } }), null, 'tier 1 goes on');
+  const text = `${p.h(['usage'])}`, said = say(p);
+  assert.doesNotMatch(text, /(?:go down|Slow down) to 0%/, text);
+  assert.doesNotMatch(said, /(?:go down|Slow down) to 0%/, said);
+  assert.match(`${text}\n${said}`, /work goes on|larger steps|ahead of its even pace/, `${text}\n${said}`);
+  assert.equal(work(p), '', 'pace advice never stops the work');
+  assert.equal(p.errors(), '');
+  // The week itself is nearly used up, while this window still has room: weekRoom used to answer with 0%.
+  const q = project(t);
+  readings(q, [[now - 6 * H, 0, rA, 80, w], [now - H - 5 * MIN, 60, rA, 92, w], [now - 20 * MIN, 0, rB, 92, w], [now - MIN, 2, rB, 94, w]]);
+  const weekText = `${q.h(['usage'])}`, weekSaid = say(q);
+  assert.doesNotMatch(weekText, /(?:go down|Slow down) to 0%/, weekText);
+  assert.doesNotMatch(weekSaid, /(?:go down|Slow down) to 0%/, weekSaid);
+  assert.equal(work(q), '', 'pace advice never stops the work');
+  assert.equal(q.errors(), '');
+});
 test('a 5-hour window with room does not start anybody new while the week runs ahead of its even pace', (t) => {
   // The times are fixed from one moment, as the tests above do; a clock file would be refused at this offset.
   // Old code: the 5-hour room alone said "start more" here (2% used, pace under its goal), so this case fails on it.

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { CODE, HOME, now, read, release, STATE, writeJson } from '../core/util.mjs';
+import { seated } from '../core/seats.mjs';
 import { value } from '../core/values.mjs';
 import { isOff } from '../off.mjs';
 import { blind } from './blind.mjs';
@@ -103,7 +104,7 @@ async function answer(m) {
   if (method === 'tools/list') return { tools: [TOOL] };
   if (method === 'ping') return {};
   if (method === 'tools/call') {
-    const a = params.arguments || {};
+    const a = params.name === 'event' ? seated(params.arguments || {}) : params.arguments || {};
     if (params.name === 'event') {
       if (a.tool_name === 'mcp__h__h' && a.tool_use_id) { callers.set(a.tool_use_id, { id: a.agent_id || '', role: a.agent_type || '', session: a.session_id || '', transcript: a.transcript_path || '', cwd: a.cwd || '' }); if (callers.size > 500) callers.delete(callers.keys().next().value); }
       const r = await ask('event', a); return { content: [{ type: 'text', text: r.text }] };

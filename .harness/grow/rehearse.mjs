@@ -9,9 +9,9 @@ import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
 // A gate and its rehearsal run outside the current conversation and test runner.
-export const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|NODE_TEST_CONTEXT$|CLAUDE_CODE_SESSION_ID$)/.test(k)));
+export const clean = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(?:HARNESS_|DEEPSEEK_|NODE_TEST_CONTEXT$|CLAUDE_CODE_SESSION_ID$)/.test(k)));
 
-const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60 };
+const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60, 'deepseek.five': 0, 'deepseek.week': 0 };
 const shell = (command, who = {}) => ['PreToolUse', { tool_name: 'Bash', tool_input: { command }, ...who }], edit = (file_path, who = {}) => ['PreToolUse', { tool_name: 'Edit', tool_input: { file_path, old_string: 'a', new_string: 'b' }, ...who }];
 const start = (subagent_type, prompt = 'Count the doors.', description = 'one task', who = {}) => ['PreToolUse', { tool_name: 'Agent', tool_use_id: `use ${description}`, tool_input: { subagent_type, description, prompt: `${prompt}\nChanges: nothing` }, ...who }];
 const born = (id, role) => ['SubagentStart', { agent_id: id, agent_type: role }], worker = { agent_id: 'w1', agent_type: 'worker' }, manager = { agent_id: 'm1', agent_type: 'manager' };

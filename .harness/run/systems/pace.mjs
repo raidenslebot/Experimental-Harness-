@@ -1,6 +1,7 @@
 // The pace: the five-hour and the weekly limit, everybody's budget, and who still works when little is left.
 import { spent, budgetFor } from '../../lead/meter.mjs';
 import { fromLimitMessage, held, line, readAnswer, report, showUntil, tier1Only, whyAlone } from '../../lead/usage.mjs';
+import { goes, standing } from '../../lead/deepseek.mjs';
 import { behind } from '../../lead/focus.mjs';
 import { value } from '../../core/values.mjs';
 import { short } from '../../core/util.mjs';
@@ -8,10 +9,11 @@ import { once, quiet } from '../memo.mjs';
 
 export async function said(e) { e.notes.unshift(await quiet('usage', () => line())); return null; }
 export async function before(e) {
-  const alone = await quiet('usage', () => tier1Only(), null);
+  // Whoever DeepSeek answers takes nothing from the plan, so its limits don't hold them up.
+  const alone = e.seat ? null : await quiet('usage', () => tier1Only(), null);
   if (e.main) {
     if (e.tool !== 'Agent') return null;
-    if (alone) return { kind: 'usage-stop', deny: `${report()} Nobody new starts until then. Everybody else rests primed and keeps what they know.` };
+    if (alone && !(await quiet('deepseek', () => goes(e.args.subagent_type), false))) return { kind: 'usage-stop', deny: `${report()} Nobody new starts until then. Everybody else rests primed and keeps what they know.${standing().asleep ? ' With a key for DeepSeek on this computer new ones could start there meanwhile: h deepseek' : ''}` };
     const wait = await quiet('usage', () => held(), null);
     if (wait && e.args.subagent_type !== 'judge') return { kind: 'usage-stop', deny: `${report()} Give the work to somebody who is awake, or decide week.ahead anew if the human wants it finished now.` };
     if (e.args.subagent_type !== 'judge') { const why = await quiet('focus', () => behind()); if (why) return { kind: 'share-kept', deny: why }; }

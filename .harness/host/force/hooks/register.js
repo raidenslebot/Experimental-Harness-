@@ -111,7 +111,8 @@ export function register(on) {
   on('session.measure', async ($, e, next) => { if (e.rateLimits && e.rateLimits.length) await put($, 'limits.json', { at: Date.now(), limits: e.rateLimits }); return next(e) })
   on('turn.step', async function* ($, e, next) {
     const r = yield* next(e), u = r && r.usage, id = e.agentId || 'main'
-    if (u) {
+    // Whoever DeepSeek answers is measured where it is asked, not here: this would pass for a step of tier 1.
+    if (u && !(id === 'main' && /^deepseek/.test(u.model || ''))) {
       const input = u.input_tokens || 0, write = u.cache_creation_input_tokens || 0, output = u.output_tokens || 0
       if (!(id in spent)) spent[id] = (await json($, 'heat/' + id + '.json', {})).spent || 0
       spent[id] += input + write + output

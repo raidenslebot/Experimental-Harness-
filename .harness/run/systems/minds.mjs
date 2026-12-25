@@ -2,9 +2,12 @@
 import { config, human } from '../../core/config.mjs';
 import { agentFile, agentMeta, events, follow, textOf } from '../../core/transcript.mjs';
 import { appendLine, isInside, readLines, short, STATE, plural } from '../../core/util.mjs';
+import { AT_WORK, HERE, isSeat, seat } from '../../core/seats.mjs';
 import { value } from '../../core/values.mjs';
 import * as bank from '../../lead/bank.mjs';
+import { goes, ready } from '../../lead/deepseek.mjs';
 import * as places from '../../lead/places.mjs';
+import * as seats from '../../lead/seats.mjs';
 import { budgetFor, count } from '../../lead/meter.mjs';
 import { claimed, met, places as grounds, STARTS, told as overlap } from '../../lead/ground.mjs';
 import { sheet } from '../../lead/handover.mjs';
@@ -47,15 +50,18 @@ async function place(e, role, more = {}) {
 }
 export async function before(e) {
   if (e.tool === 'SendMessage') {
-    const to = bank.address(e.args.to);
+    const to = bank.address(e.args.to), s = seat(to.to);
+    // Inside the process of a mind that DeepSeek answers, only its own people are within the app's reach.
+    if (HERE()) { const out = seats.outside(e, to); if (out) { e.elsewhere = out; return null; } }
     if (to.deny) return { kind: 'address', deny: to.deny };
     if (places.everyone().get(to.to)?.role === 'judge') return { kind: 'judge-alone', deny: 'Nobody talks to the judge: it reads the messages of the human and nothing else. If a reading is due, start a new one with the brief "Read and score."' };
     // New work for somebody who is there already takes ground too, once it says which.
     const land = claimed(e.args.message) ? await quiet('ground', () => ground(e, e.args.message, to.to, `to ${to.to}`), {}) : null; if (land?.deny) return { kind: 'ground', deny: land.deny };
     if (to.mind && !bank.working().has(to.to)) { bank.clearRest(to.to); }
     // Whoever has no name gave the place back with the report. A message wakes them, so they need one again.
-    if (!to.mind && to.rests) { const no = await place(e, to.rests.role, { id: to.to, parent: to.rests.parent || '' }); if (no) return { ...no, deny: `${to.to} rests, and this message would wake them. ${no.deny}` }; }
+    if (s && !AT_WORK.includes(s.state) && !to.mind) { const no = await place(e, s.role, { id: s.id, parent: s.parent }); if (no) return no; } else if (!to.mind && to.rests) { const no = await place(e, to.rests.role, { id: to.to, parent: to.rests.parent || '' }); if (no) return { ...no, deny: `${to.to} rests, and this message would wake them. ${no.deny}` }; }
     if (land) appendLine(EXPECTED, { t: Date.now(), id: to.to, name: to.mind?.name || '', parent: e.agent_id || '', task: e.args.message, use: e.tool_use_id, session: e.session_id, ground: land.mine });
+    if (s) { e.elsewhere = () => seats.tell(e, s.id, typeof e.args.message === 'string' ? e.args.message : JSON.stringify(e.args.message ?? '')); return null; }
     return to.to !== e.args.to ? { input: { ...e.args, to: to.to } } : null;
   }
   if (e.tool !== 'Agent') return null;
@@ -66,11 +72,11 @@ export async function before(e) {
   if (APPS.test(role) && served(e.session_id)) return { kind: 'role', deny: `${role ? `"${role}" is one of the app's own roles` : 'Without a role the app takes one of its own'}: nobody would measure it, check its report or remember what it learned. Start a worker for one task, or a manager for anything larger.` };
   const m = nameIn(a.description);
   if (m?.state === 'banked' && !m.light) return { kind: 'address', deny: `${m.name} is in the bank with all they know. Wake them: h arm ${m.name}` };
-  const full = await quiet('slots', () => bank.room(role, me, e.session_id));
+  const there = await quiet('deepseek', () => goes(role), false), full = await quiet('slots', () => bank.room(role, me, e.session_id));
   if (full && !(await quiet('settle', () => places.settle(e.session_id), 0))) return { kind: 'slots', deny: full };
   if (OURS.includes(role)) {
     // Somebody who knows this field already should not lie there while a stranger learns it from nothing.
-    if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
+    if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role).filter((x) => !there || isSeat(x.id)), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
   }
   const own = role === 'judge' ? { ...a, prompt: JUDGE } : a;
   const bad = role === 'judge' ? [] : await quiet('brief', () => checkText(a.prompt || '', { cwd: e.cwd, names: false, hedges: false }), []);
@@ -78,6 +84,7 @@ export async function before(e) {
   const land = ['manager', 'worker', 'fork'].includes(role) ? await quiet('ground', () => ground(e, a.prompt, '', a.description), {}) : {};
   if (land.deny) return { kind: 'ground', deny: land.deny };
   const no = await place(e, role, { name: m?.name || '' }); if (no) return no;
+  if (there) e.elsewhere = async () => { const who = { role, name: m?.name || '', task: a.prompt || '' }, r = await ready(); if (r.ok) return seats.start(e, who); places.back(e.tool_use_id, e.session_id); return seats.keep(e, who, r); };
   appendLine(EXPECTED, { t: Date.now(), session: e.session_id, role, name: m?.name || '', parent: me, task: own.prompt || '', use: e.tool_use_id, ground: land.mine, near: land.near, about: a.description || '' });
   return own.prompt === a.prompt ? null : { input: own };
 }
@@ -130,6 +137,16 @@ export async function born(e) {
   e.notes.push(voice(role, e.agent_id));
   return null;
 }
+// The same for somebody who begins, or goes on, in a process of their own.
+export async function seated(e) {
+  if (/^(?:compact|clear)$/.test(e.source || '')) return null;
+  const s = seat(e.agent_id); if (!s) return null;
+  const again = e.source === 'resume', x = again ? null : readLines(EXPECTED).findLast((l) => l.use === s.use) || { name: s.name, parent: s.parent, task: s.next[0] || '' };
+  once(e.agent_id, 'who'); e.notes.push(...await told(e, x, again), voice(e.role, e.agent_id));
+  if (!again) e.notes.push(`Nobody can ask the human from where you are. What only they could allow goes into your report, word for word, with the reason.${s.copy ? ` You work in a copy of the project: ${s.copy}. Read and change files there and nowhere else, and go there first in every shell.` : ''}`);
+  return null;
+}
+export function stumbled(e) { noteAgent('trouble', e, { text: `no answer from DeepSeek: ${String(e.last_assistant_message || e.error || '').split('\n')[0].slice(0, 200)}` }); return null; }
 // Whoever could not be told at the birth who they are. Somebody who answers without taking a step is somebody all the same.
 const late = async (e) => (places.everyone().has(e.agent_id) && once(e.agent_id, 'who') ? told(e, await quiet('origin', () => origin(e), null)) : []);
 // At the first step the task is on record: what was proven here before and is close to it comes along.

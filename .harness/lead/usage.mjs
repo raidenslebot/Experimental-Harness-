@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { costOf, prices, transcriptDirs, transcripts } from './meter.mjs';
+import { costOf, isForeign, prices, transcriptDirs, transcripts } from './meter.mjs';
 import { events, isAgentFile, placeOf } from '../core/transcript.mjs';
 import { appendLine, keptJson, Problem, readJson, readLines, short, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
@@ -143,7 +143,7 @@ export function counted(ms) {
     const place = { from: x.next || placeOf(f, m.from - offset) };
     for (const e of events(f, place)) {
       const u = e.type === 'assistant' && e.message?.usage, at = Date.parse(e.timestamp) + offset;
-      if (!u || !(at >= m.from)) continue;
+      if (!u || !(at >= m.from) || isForeign(e.message.model)) continue;
       const v = { input: u.input_tokens || 0, read: u.cache_read_input_tokens || 0, write: u.cache_creation_input_tokens || 0, output: u.output_tokens || 0 };
       const now = { size: v.input + v.write + v.output, cost: costOf(e.message.model, v, list) };
       // One answer is written as several lines that repeat its use; only what is new counts.
@@ -239,12 +239,15 @@ function weekAhead(p) {
   const start = w.resets - WEEK, even = w.target * Math.min(1, Math.max(0, (realNow() - start) / (w.end - start)));
   return w.used > even ? `The week is ${round(w.used - even)} points ahead of its even pace, which is ${round(even)}% now. The work goes on: what is hands-on goes to the open outside providers first, and leaders take fewer, larger steps.` : '';
 }
+// Pace advice changes who works and how many leading steps are taken. A share of 0% would tell a mind to stop, so it is never said.
+const slower = (need, have) => { const n = have > 0 ? Math.round((need / have) * 100) : 0; return n > 0 ? `${n}%` : ''; };
 function weekRoom(p, ratio) {
   const ahead = weekAhead(p), w = p.week, hours = w && !w.open && !w.done && w.cost ? (w.end - realNow()) / 36e5 : 0;
   if (!(hours > 0)) return ahead || 'The weekly pace is unknown, so nothing here tells anybody to take on more work.';
-  const even = Math.max(0, w.room) / hours, measured = Math.max(0, p.p) * w.cost.best * 60;
-  if (ahead) return measured > even ? `${ahead} The week runs ahead of its even pace: go down to ${Math.round((even / measured) * 100)}% of this pace.` : ahead;
-  if (measured > even) return `The week runs ahead of its even pace: go down to ${Math.round((even / measured) * 100)}% of this pace.`;
+  const even = Math.max(0, w.room) / hours, measured = Math.max(0, p.p) * w.cost.best * 60, share = slower(even, measured);
+  const down = share ? `The week runs ahead of its even pace: go down to ${share} of this pace.` : 'The week runs ahead of its even pace. The work goes on: leaders take fewer, larger steps.';
+  if (ahead) return measured > even ? `${ahead} ${down}` : ahead;
+  if (measured > even) return down;
   if (ratio === Infinity) return 'Start managers and workers.';
   const by = measured > 0 ? Math.min(ratio, even / measured) : ratio;
   return `There is room for ${round(by)} times this pace: tell the managers to start more workers.`;
@@ -268,8 +271,8 @@ export function line() {
   const age = (realNow() - p.l.at) / 6e4, old = fresh !== null && age > fresh ? ` The last reading is ${span(age)} old. ${ask}` : '';
   if (p.alone) return `5-hour limit ${p.l.used}% used: tier 1 works alone until ${showTime(p.l.resets)}.${old}`;
   if (p.needed === null) return `5-hour limit ${p.l.used}% used.${old}`;
-  const how = p.p === null ? '' : p.p <= 0 ? ` Nothing is being used right now. ${weekRoom(p, Infinity)}` : p.needed === 0 ? (weekAhead(p) ? ' ' + weekAhead(p) : '') : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` ${weekRoom(p, p.needed / p.p)}`;
-  const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' The week is ahead: new work goes to the open outside providers first, and leaders take fewer, larger steps; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now.';
+  const how = p.p === null ? '' : p.p <= 0 ? ` Nothing is being used right now. ${weekRoom(p, Infinity)}` : p.needed === 0 ? ` The work goes on:${weekAhead(p) ? ' ' + weekAhead(p) : ''}` : p.p > p.needed ? (slower(p.needed, p.p) ? ` Too fast: go down to ${slower(p.needed, p.p)} of this pace.` : ' The work goes on: leaders take fewer, larger steps.') : ` ${weekRoom(p, p.needed / p.p)}`;
+  const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' The week is ahead: new work goes to the open outside providers first, and leaders take fewer, larger steps; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now. The work goes on:';
   return `5-hour limit ${p.l.used}% used, goal ${whole(p.target)}% in ${span(p.minutes)}.${how}${windowOver(p) ? ' ' + windowOver(p) : ''}${more ? ` ${more}${slow}` : ''}${old}`;
 }
 const aloneText = (p) => `${p.by === 'week' ? p.week.target : p.target}% ${p.by === 'week' ? 'of the week ' : ''}is reached. Everybody else finishes the step they are in, reports and rests primed with all they know. Tier 1 carries on alone until ${showUntil(p)}, in ${span((p.until - realNow()) / 6e4)}, with small steps and few of them, so that the rest lasts; then everybody goes on from where they were.`;
@@ -298,8 +301,8 @@ export function report({ detail = false } = {}) {
     if (p.minutes <= 0) out.push(p.room > 0 ? `Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.` : `Less than ${p.lead} minutes are left, and this window is past its goal by ${round(-p.room)}%. Its work carries on in the next window.`);
     else {
       out.push(`Goal: ${whole(p.target)}%${p.by === 'week' ? ` (not ${p.full}%, because of the week)` : ''} at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}.${p.needed > 0 ? ` That takes ${round(p.needed)}% per minute.` : ''}${windowOver(p) ? ' ' + windowOver(p) : ''}`);
-      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: new work goes to the open outside providers first, and leaders take fewer, larger steps; whoever is at work goes on.` : `That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.${weekAhead(p) ? ' ' + weekAhead(p) : ''}`);
-      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : weekRoom(p, p.needed / p.p)}` : `Nothing is being used right now. ${weekRoom(p, Infinity)}`);
+      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: new work goes to the open outside providers first, and leaders take fewer, larger steps; whoever is at work goes on.` : `That is passed. Later windows get less for it. The work goes on: Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.${weekAhead(p) ? ' ' + weekAhead(p) : ''}`);
+      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? (slower(p.needed, p.p) ? `Slow down to ${slower(p.needed, p.p)} of this pace: fewer workers at a time, or smaller tasks.` : 'The work goes on: leaders take fewer, larger steps.') : weekRoom(p, p.needed / p.p)}` : `Nothing is being used right now. ${weekRoom(p, Infinity)}`);
     }
     if (detail) {
       const e = estimated(p.l);

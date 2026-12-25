@@ -20,7 +20,7 @@ test('a project that has its own settings, roles, skills and servers keeps all o
   assert.equal(s.model, 'opus'); assert.equal(s.env.A, '1'); assert.equal(s.env.CLAUDE_CODE_FORK_SUBAGENT, '1');
   assert.deepEqual(s.permissions, { allow: ['Bash(npm test)', 'mcp__h__h'], deny: ['WebFetch'] });
   assert.equal(s.outputStyle, 'harness', 'the orders of tier 1 lead');
-  assert.deepEqual(s.hooks.Stop.map((g) => g.hooks[0].command || g.hooks[0].server), ['own.sh', 'h']);
+  assert.deepEqual(s.hooks.Stop.map((g) => g.hooks[0].command || g.hooks[0].server), ['own.sh', 'h', 'node']);
   assert.equal(s.hooks.PreToolUse[0].matcher, 'Bash');
   for (const f of ['.claude/settings.local.json', '.claude/agents/painter.md', '.claude/skills/own/SKILL.md', '.claude/agents/worker.md']) assert.equal(p.read(f), OWN[f], f);
   assert.match(`${r}`, /Left alone, because the project has its own: agents\/worker\.md/);
@@ -44,7 +44,7 @@ test('writing again changes nothing, and what the harness no longer wants disapp
   assert.equal(p.ask('values set', 'compact.main = 150000 | measured').code, 0);
   assert.equal(p.exists('.claude/agents/extra.md'), false); assert.equal(p.exists('.claude/skills/extra'), false, 'not even an empty folder stays');
   assert.deepEqual(json(p, '.claude/settings.json').permissions, { allow: ['Bash(npm test)', 'mcp__h__h'], deny: ['WebFetch'] });
-  assert.equal(json(p, '.claude/settings.json').autoCompactWindow, 150000); assert.equal(json(p, '.claude/settings.json').hooks.Stop.length, 2);
+  assert.equal(json(p, '.claude/settings.json').autoCompactWindow, 150000); assert.equal(json(p, '.claude/settings.json').hooks.Stop.length, 3);
   for (const f of ['.claude/agents/painter.md', '.claude/skills/own/SKILL.md', '.claude/settings.local.json']) assert.equal(p.read(f), OWN[f], f);
 });
 test('files the harness writes are not edited by hand, and if it happens, nothing is lost', (t) => {
