@@ -9,7 +9,7 @@ import { APP, cost, HOME, isInside, LEDGER, plural, Problem, read, readJson, rea
 import { current, inherit, inherited, undecided } from '../core/values.mjs';
 import { condensingWarnings } from '../lead/condensing.mjs';
 import { transcriptDirs, transcripts } from '../lead/meter.mjs';
-import { generate, isOurs, leftAlone, SETTINGS } from './host.mjs';
+import { generate, isOurs, LIGHT_OFF, leftAlone, SETTINGS } from './host.mjs';
 import { lint } from './lint.mjs';
 import { publish, renewed } from './live.mjs';
 import { common, hashAll, sharedFiles, takeOut, upstream } from './sync.mjs';
@@ -81,6 +81,12 @@ export function doctor() {
   const beat = readJson(path.join(STATE, 'serve.json'), null), force = readJson(path.join(STATE, 'force.json'), null);
   if (beat) ok.push(`the running process answered last at ${beat.at}`); else out.push('The running process has not been seen yet. It starts when this folder is opened in the app (an open conversation has to be opened again once).');
   if (force) ok.push(`the force is loaded inside the app (last ${new Date(force.at).toISOString().slice(0, 19)}Z)`); else out.push('The force has not been loaded inside the app yet. Until then the same rules hold through the events.');
+  // The light mode: installed or removed, and the sign the app left when it loaded it (unknown until there is one).
+  const light = readJson(path.join(STATE, 'light.json'), null), lightFiles = ['.claude-plugin/plugin.json', 'hooks/hooks.json', 'hooks/register.js'].filter((f) => !fs.existsSync(path.join(ROOT, '.claude', 'skills', 'harness-light', f)));
+  if (fs.existsSync(LIGHT_OFF)) ok.push('The light mode is removed. Run: h light on');
+  else if (lightFiles.length) out.push('The light mode is not installed in .claude/skills/harness-light. Run: h repair');
+  else if (light?.at) ok.push(`the light mode is loaded inside the app (last sign ${new Date(light.at).toISOString().slice(0, 19)}Z)`);
+  else out.push('The light mode is installed, but no sign from the app yet: when it ran last is unknown. It shows once a chat is opened in this folder.');
   const version = appVersion(), proof = readJson(path.join(STATE, 'app.json'), null), again = 'Under a minute, no cost: node .harness/bench/app.mjs';
   if (proof?.broken.length) out.push(`In version ${proof.version} of the app this did not hold: ${proof.broken.join('; ')}. Mend it (host/force, run/serve.mjs, grow/host.mjs), then prove it. ${again}`);
   else if (proof && [proof.version, ''].includes(version)) ok.push(`proven inside version ${proof.version} of the app`);
@@ -119,3 +125,10 @@ export function weight() {
   return out.length ? `${out.join('\n')}\nEvery step pays for this again. What this project does not use can go: tools under "off" in .harness/project.json, and under "settings" there: "disableClaudeAiConnectors": true, "enabledPlugins": { "<plugin>": false }, "deniedMcpServers", "skillOverrides", "disableBundledSkills": true, "claudeMdExcludes". Then: h repair` : 'No records of this project yet.';
 }
 export function repair() { renewed(HOME); return generate(); }
+// The light mode inside the app: on puts it in (or back), off takes it out. Repair and setup write it, or leave it out, from then on.
+export function light(mode) {
+  if (mode !== 'on' && mode !== 'off') throw new Problem('Write: h light on | off');
+  if (mode === 'off') writeJson(LIGHT_OFF, { at: Date.now() }); else fs.rmSync(LIGHT_OFF, { force: true });
+  const done = mode === 'off' ? 'The light mode is taken out of the app. Put it back: h light on' : 'The light mode is put back into the app.';
+  return [done, generate()].join('\n');
+}

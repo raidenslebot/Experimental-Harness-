@@ -1,0 +1,1 @@
+{ "description": "The light mode, inside the app itself", "modules": ["./register.js"] }
