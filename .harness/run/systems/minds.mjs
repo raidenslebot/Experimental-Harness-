@@ -86,14 +86,37 @@ export async function before(e) {
   return own.prompt === a.prompt ? null : { input: own };
 }
 // A result you can see (a picture, a layout, a colour on the screen, a movement) is made by the artist alone. Any other seat is refused
-// such a brief once, with the reason; the second time the same brief goes through. Code words such as a position or a size do not count,
-// and a brief that says it only reads ("Read only", "Nothing else") shows nothing to anybody.
-const SEEN = /\b(?:pictures?|screenshots?|pixels?|fonts?|on[- ]screen|visibly|animat(?:es?|ed|ion)|centred|centered|moves? (?:across|smoothly)|(?:colou?r|layout|placement|spacing|alignment) of the (?:screen|page|panel|button|menu|window|icon|sprite|texture|tooltip|ui)|(?:screen|page|panel|button|menu|window|icon|sprite|texture|tooltip|ui) (?:layout|colou?r|placement|spacing|alignment|look)|looks? (?:right|wrong|better|worse|good|bad)|(?:is|be|stays?|should be|must be) visible)\b/i;
+// such a brief once, with the reason. What counts is what the work changes: a brief that names more things a person looks at than code
+// it touches is stopped. A brief that changes nothing ("Changes: nothing", with no word that asks for a change) is not stopped; a loose
+// "read only" or "nothing else" in the words does not exempt it.
+const SEEN_PHRASE = /on[- ]screen|on the screen|(?:colou?r|layout|placement|spacing|alignment|size|position) of the (?:screen|page|panel|button|menu|window|icon|sprite|texture|tooltip|ui|header|tab|label|bar|list|card|minimap|banner)|(?:screen|page|panel|button|menu|window|icon|sprite|texture|tooltip|ui|header|tab|label|bar|card) (?:layout|colou?r|placement|spacing|alignment|look|appearance|size)|(?:is|be|stays?|stay|should be|must be|so (?:they|it) are) visible|line(?:s|d)? up|lined up|neat(?:ly)?\b|looks? (?:right|wrong|better|worse|good|bad|cramped|dull|odd|off|cut|blurry|fine|ugly|flat|busy)|moves? (?:across|smoothly)|sits? (?:at|in|on|near) the (?:bottom|top|left|right|edge|corner|middle|centre|center)|cut off|overlap(?:s|ping)? (?:each other|the)/i;
+const SEEN_WORD = /grids?|colou?rs?|pictures?|images?|screenshots?|pixels?|fonts?|icons?|sprites?|textures?|shades?|hues?|tints?|brightness|contrast|opacity|transparen(?:t|cy)|shadows?|glows?|gradients?|headers?|panels?|buttons?|menus?|windows?|tooltips?|labels?|minimaps?|banners?|badges?|portraits?|outlines?|borders?|spacing|layouts?|hud|bars?|glyphs?|legib(?:le|ility)|readab(?:le|ility)|cramped|overlaps?|overlapping|dull|blurry|blurred|flicker(?:s|ing)?|visib(?:le|ly)|invisible|centred|centered|aligned?|align|animat(?:e|es|ed|ion)|bigger|smaller|thicker|thinner|bolder|appearance|screens?|dialogs?|popups?|pop-ups?|checkbox(?:es)?|sliders?|dropdowns?|tabs?|corners?|rounded|zoom(?:s|ed|ing)?|highlight(?:s|ed)?|hover(?:s|ing|ed)?|scrollbars?|notifications?|captions?|headings?/i;
+const SEEN_ANY = new RegExp(`${SEEN_PHRASE.source}|\\b(?:${SEEN_WORD.source})\\b`, 'gi');
+// Words that say the work is about code, data or files: a file type, a path, a parser or a cache, a verb of reading or counting data.
+// Where they outnumber the things a person looks at, the brief is code.
+const CODE_ANY = /\.(?:cs|js|mjs|cjs|ts|py|c|h|cpp|json|xml|yaml|csv|dll|xaml)\b|src\/|\bjson\b|\bxml\b|\bparse[sd]?\b|\bparsing\b|parser|loader|\bcach(?:e|es|ed|ing)\b|\bstored?\b|\bstoring\b|\bvalidat\w*|\bcompute[sd]?\b|\bcalculat\w*|\bcount(?:s|ed)? the\b|\bprint(?:s|ed)?\b|\bconsole\b|\bsort(?:s|ed)?\b|\bmigrat\w*|\brefactor\w*|\brename[sd]?\b|\bsplit\b|\bextract\w*|\bretry\b|\bretries\b|\bexpose[sd]?\b|\bclass(?:es)?\b|\bmethods?\b|\bfunctions?\b|\bvariables?\b|\bfields?\b|\bconstants?\b|\bunit tests?\b|\bregex\b|\bapi\b|\bendpoints?\b|\bthreads?\b|\bdatabase\b|\bschema\b|\bmodules?\b|\benums?\b|\bstructs?\b|\bproperty\b|\bproperties\b|\bdictionary\b|\bintegers?\b|\bdefs?\b|\bdefName\b|\bcommits?\b|\bcompil\w*|\bexceptions?\b|\bnull\b|\bnetwork\b|\bdownload\w*|\btimeouts?\b|\bsettings? (?:file|json|class)|\bconfig(?:uration)?\b|\blinter\b|\bmath\b|\bmigration\b|\bdata model\b|\bmap math\b/gi;
+const CHANGE = /\b(?:make|makes|change|changes|changed|set|sets|move|moves|fix|fixes|align|adjust|stop|show|widen|render|add|remove|rename|shrink|enlarge|replace|update|put|place|use)\b/i;
+const ANSWER = /\b(?:answers?|answering|replies|reply|report back|tell me|one line|best first)\b/i;
+// The first thing that counts as seen, or '' when the brief is about code (or changes nothing).
+export function seenBrief(text) {
+  const body = String(text || '').replace(/^\s*Changes:.*$/gim, '');
+  const seen = body.match(SEEN_ANY) || [];
+  if (!seen.length) return '';
+  if (/^\s*Changes:\s*nothing\b/im.test(String(text || '')) && !CHANGE.test(body)) return '';
+  // A brief that asks for an answer back in words and changes nothing (a ranking, a verdict) leaves nothing for a person to look at.
+  if (ANSWER.test(body) && !CHANGE.test(body)) return '';
+  if ((body.match(CODE_ANY) || []).length >= seen.length) return '';
+  return SEEN_PHRASE.exec(body)?.[0] || seen[0];
+}
+// Sent again unchanged, a brief passes only when it says why it is not a visual one (or why nothing can be seen from its seat).
+const NOT_SEEN = /\bnot (?:a |an )?(?:visual|visible|on[- ]screen|seen|picture|image)\b|\bnobody (?:can )?(?:sees?|looks?|see)\b|\bnothing (?:is )?(?:seen|shown|visible)\b|\bcode only\b|\bno (?:picture|screen|image)\b|\bbecause\b/i;
 function elsewhere(e, seat, text) {
-  const word = SEEN.exec(text || '')?.[0];
-  if (!word || seat === 'artist' || /\bread only\b|\bnothing else\b/i.test(text)) return null;
-  if (!once(e.session_id, `seen ${seat} ${(text || '').slice(0, 80)}`)) return null;
-  return `This brief asks for a result you can see ("${word}") and goes to ${seat}, not to the artist, who alone makes what can be seen: send it to the artist, or cut that part out, and start again.`;
+  const word = seenBrief(text);
+  if (!word || seat === 'artist') return null;
+  // The key is the first sentence: a reason added after it is the same brief, sent again.
+  const first = once(e.session_id, `seen ${seat} ${(text || '').split(/(?<=[.!?])\s+|\n/)[0].slice(0, 80)}`);
+  if (!first && NOT_SEEN.test(text || '')) return null;
+  return `This brief asks for a result you can see ("${word}") and goes to ${seat}, not to the artist, who alone makes what can be seen: send it to the artist, or cut that part out, and start again. If it has to stay with ${seat}, send it again with one sentence saying why it is not a visual brief (for example "not visual: the count is read from the log, because ...").`;
 }
 // What a brief may change against what others hold. It speaks once about the same thing: whoever starts again has decided.
 async function ground(e, text, self, about) {
@@ -187,17 +210,33 @@ export async function genuine(e) {
   post(text); return { end: true, system: text };
 }
 // A fault named in a report needs an attempt to mend it (a fix, a try, a commit) or a task recorded in the ledger. Otherwise the report
-// comes back once, with the reason.
-const FAULT = /\b(?:bugs?|broken|breaks?|fails?|failing|failed|crash(?:es|ed)?|does not work|doesn'?t work|not working|errors?)\b/i;
-const MEND = /\b(?:fix(?:ed|es)?|mend(?:ed|s)?|tried|attempt(?:s|ed)?|patch(?:ed)?|repair(?:ed)?|rewr(?:ote|itten)|reverted|retried|worked around|workaround|changed|commit(?:ted)?)\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/i;
+// comes back once, with the reason. Sent again unchanged, it passes only with one sentence saying why no attempt is possible.
+const FAULT = /\b(?:bugs?|broken|breaks?|fails?|failing|failed|failures?|crash(?:es|ed)?|hangs?|hanging|throws?|throwing|threw|exceptions?|errors?|errored|wrong|regressions?|corrupt(?:s|ed)?)\b/i;
+const FAULT_PHRASE = /\b(?:does not|doesn'?t|do not|don'?t|not)\s+(?:work|load|start|open|save|run|build|pass|respond|show)\b|\bnot working\b/i;
 // A sentence that says a fault is there; "nothing is broken" says there is none.
-const NONE = /\b(?:no|nothing|none|never|without)\b|n't\b|\bnot\b/i;
-const named = (text) => text.split(/(?<=[.!?])\s+|\n+/).some((s) => FAULT.test(s) && (!NONE.test(s.replace(/\b(?:does not work|not working)\b/gi, 'faulty')) || /\b(?:does not work|not working)\b/i.test(s)));
+const MEND = /\b(?:fix(?:ed|es)?|mend(?:ed|s)?|tried|attempt(?:s|ed)?|patch(?:ed)?|repair(?:ed)?|rewr(?:ote|itten)|reverted|retried|worked around|workaround|commit(?:ted)?)\b|\b(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}\b/gi;
+// Words that make an attempt word in the same clause a negated one ("Not fixed", "have not tried a fix").
+const NEG = /\b(?:not|never|no|nor|without|haven'?t|hasn'?t|didn'?t|isn'?t)\b|n't\b/i;
+const WHY = /\b(?:because|no way|not possible|impossible|out of (?:scope|reach)|outside (?:this|the|my)|unable to (?:reproduce|test|run|reach|see)|(?:can ?not|can'?t|could not|couldn'?t) reproduce)\b/i;
+// A fault word counts unless a negation stands within two words before it ("nothing is broken", "no failures"); "not sure yet" after it is no negation of it.
+const NEG_BEFORE = /\b(?:no|nothing|none|never|without|nor|not|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|hasn'?t|haven'?t)\s+(?:\S+\s+){0,2}$/i;
+const named = (s) => FAULT_PHRASE.test(s) || [...s.matchAll(new RegExp(FAULT.source, 'gi'))].some((m) => !NEG_BEFORE.test(s.slice(0, m.index)));
+const attempted = (text) => text.split(/[.!?;,\n]+/).some((c) => [...c.matchAll(MEND)].some((m) => !NEG.test(c.slice(0, m.index))));
+// What is wrong with a report that names a fault: '' when nothing is.
+export function faultBrief(text) {
+  const t = String(text || '');
+  if (!t.split(/(?<=[.!?;])\s+|\n+|,?\s+\bbut\b\s+/i).some(named) || attempted(t)) return '';
+  if ([...ledger.load().problems.keys()].some((id) => t.includes(id))) return '';
+  return 'The report names a fault, but shows no attempt to mend it and no task recorded for it.';
+}
 function unmended(e, text) {
-  if (!named(text) || MEND.test(text)) return null;
-  if ([...ledger.load().problems.keys()].some((id) => text.includes(id))) return null;
-  if (!once(e.agent_id, 'fault unmended')) return null;
-  return 'The report names a fault, but shows no attempt to mend it and no task recorded for it: try the fix or open the task in the ledger, then send the whole report again.';
+  const why = faultBrief(text);
+  if (!why) return null;
+  // The key is the named sentences: a reason added after them is the same report, sent again.
+  const key = text.split(/(?<=[.!?;])\s+|\n+/).filter(named).join(' ').slice(0, 200);
+  const first = once(e.agent_id, `fault unmended ${key}`);
+  if (!first && WHY.test(text)) return null;
+  return `${why} Try the fix, or open the task in the ledger, then send the whole report again. If no attempt is possible, send the same report again with one sentence saying why (for example "could not reproduce it, because ...").`;
 }
 export async function report(e) {
   const text = e.last_assistant_message || '', role = e.role;

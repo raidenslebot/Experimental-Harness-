@@ -52,7 +52,8 @@ test('a brief whose result is seen goes to the artist, and any other seat is ref
   const seen = 'Make the menu button green on screen.\nChanges: nothing';
   const reason = p.birth('s1', 'worker', 'Paint: menu', { prompt: seen }).refused;
   assert.match(reason, /result you can see \("on screen"\) and goes to worker, not to the artist/, 'a worker gets the reason');
-  assert.equal(p.birth('s2', 'worker', 'Paint: menu', { prompt: seen }).refused, '', 'the same brief again goes through');
+  assert.match(p.birth('s2', 'worker', 'Paint: menu', { prompt: seen }).refused, /not visual/, 'the same brief again is refused');
+  assert.equal(p.birth('s2b', 'worker', 'Paint: menu', { prompt: `${seen} Not visual: the count is read from the log, because the tests check it.` }).refused, '', 'with a sentence saying why it is not visual it goes through');
   assert.equal(p.birth('s3', 'artist', 'Draw: menu', { prompt: seen }).refused, '', 'the artist is the seat for it');
   const code = 'Read the log: its size is 10 lines and the position field is set in the loader.\nChanges: nothing';
   assert.equal(p.birth('s4', 'worker', 'Check: loader', { prompt: code }).refused, '', 'a position or a size in code is not a seen result');
@@ -62,7 +63,8 @@ test('a seen-result message to a mind of another seat is refused once, and an ar
   p.birth('m1', 'worker', 'Paint: menu', { prompt: 'Look at the code.\nChanges: nothing' });
   const send = (message) => p.hook('PreToolUse', { tool_name: 'SendMessage', tool_use_id: `send-${message.length}`, tool_input: { to: 'm1', message } });
   assert.match(refusal(send('Move the colour of the menu on screen.')), /goes to worker, not to the artist/);
-  assert.equal(refusal(send('Move the colour of the menu on screen.')), '', 'the second time it goes through');
+  assert.match(refusal(send('Move the colour of the menu on screen.')), /not visual/, 'the same message again is refused');
+  assert.equal(refusal(send('Move the colour of the menu on screen. Not visual: the count is read from the log, because the tests check it.')), '', 'with a sentence saying why it is not visual it goes through');
 });
 // A fault named in a report needs an attempt to mend it or a task recorded in the ledger; otherwise the report comes back once.
 test('a report that names a fault with no attempt and no recorded task comes back once', (t) => {
@@ -70,7 +72,8 @@ test('a report that names a fault with no attempt and no recorded task comes bac
   const blocked = (r) => (r?.decision === 'block' ? r.reason : '');
   p.birth('r1', 'worker', 'Fix: start');
   assert.match(blocked(p.report('r1', 'worker', 'The menu crashes on start. BLOCKED by that.')), /names a fault, but shows no attempt/);
-  assert.equal(blocked(p.report('r1', 'worker', 'The menu crashes on start. BLOCKED by that.')), '', 'the second report is not held again');
+  assert.match(blocked(p.report('r1', 'worker', 'The menu crashes on start. BLOCKED by that.')), /names a fault/, 'the same report again is held');
+  assert.equal(blocked(p.report('r1', 'worker', 'The menu crashes on start. BLOCKED by that. It cannot be reproduced because the test build has no menu.')), '', 'with a reason why no attempt is possible it passes');
   p.birth('r2', 'worker', 'Fix: menu');
   assert.equal(blocked(p.report('r2', 'worker', 'The menu crashed on start; fixed by moving the load. DONE')), '', 'an attempt to mend it passes');
   assert.equal(blocked(p.report('r2', 'worker', 'Nothing else is broken here. DONE')), '', 'a report without a fault passes');
