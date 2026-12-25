@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { context, project, refusal, step, VALUES } from './helper.mjs';
 import { learn, WINDOW, weekPlan, worked } from '../lead/week.mjs';
+import { windowOver } from '../lead/usage.mjs';
 
 const MIN = 6e4, H = 36e5, DAY = 864e5, GOAL = { full: 95, target: 95, lead: 120 };
 const row = (at, f, fr, w, wr) => ({ at, five: { used: f, resets: fr }, week: { used: w, resets: wr } });
@@ -122,4 +123,37 @@ test('what is drawn holds the real limits, the clock, and who gave whom the work
   assert.equal(who('w1').parent, 'm1'); assert.equal(who('w1').effort, 'low'); assert.equal(who('m1').parent, null); assert.equal(who('m1').effort, null);
   p.put('.harness/state/clock.json', JSON.stringify({ at: 'x', host: 'x', offMs: -59 * MIN }));
   assert.equal((await show()).usage.clockAhead, 59 * MIN);
+});
+// The readings are placed by hand, relative to FAKE, the moment this case starts.
+test('with the week ahead of its even pace nobody is told to start more, and no number is negative', (t) => {
+  const FAKE = Date.now(), R = FAKE + 4 * DAY, F = FAKE + 2 * H;
+  const cases = [
+    ['five hours over the pace, week ahead', [[FAKE - 450 * MIN, 10, FAKE - 200 * MIN, 20, FAKE + 5591 * MIN], [FAKE - 300 * MIN, 40, FAKE - 200 * MIN, 24, FAKE + 5591 * MIN], [FAKE - 220 * MIN, 60, FAKE - 200 * MIN, 28, FAKE + 5591 * MIN], [FAKE - 5 * MIN, 2, FAKE + 295 * MIN, 43, FAKE + 5591 * MIN], [FAKE, 8, FAKE + 295 * MIN, 45, FAKE + 5591 * MIN]], null],
+    ['five hours empty, week ahead', [[FAKE - 30 * MIN, 0, F, 60, R], [FAKE - MIN, 0, F, 62, R]], /Nothing is being used right now\./],
+    ['both with room', [[FAKE - 148 * MIN, 8, FAKE - 175 * MIN, 25, FAKE + 5591 * MIN], [FAKE - 148 * MIN, 55, FAKE - 55 * MIN, 40, FAKE + 5591 * MIN], [FAKE - 141 * MIN, 61, FAKE - 55 * MIN, 40, FAKE + 5591 * MIN], [FAKE - 136 * MIN, 64, FAKE - 55 * MIN, 41, FAKE + 5591 * MIN], [FAKE - 30 * MIN, 1, FAKE + 270 * MIN, 41, FAKE + 5591 * MIN], [FAKE, 2, FAKE + 270 * MIN, 41, FAKE + 5591 * MIN]], /There is room for [\d.]+ times this pace: tell the managers to start more workers\./],
+  ];
+  for (const [name, list, want] of cases) {
+    const p = project(t, {}, { values: { ...VALUES, 'week.ahead': 100 } });
+    readings(p, list);
+    const text = `${p.h(['usage'])}`, prompt = context(p.hook('UserPromptSubmit', { prompt: 'Go on.' }));
+    assert.doesNotMatch(text, /(?:^|\s)-\d[\d.]*%|-\d[\d.]* more/, `${name}: no negative number in h usage`);
+    assert.doesNotMatch(prompt, /(?:^|\s)-\d[\d.]*%|-\d[\d.]* more/, `${name}: no negative number in the prompt line`);
+    if (name === 'both with room') { assert.match(prompt, want); assert.doesNotMatch(text, /ahead of its even pace/); continue; }
+    assert.doesNotMatch(prompt, /start more|Start managers|room for|tell the managers/, `${name}: prompt must not tell to start more`);
+    assert.doesNotMatch(text, /start more|Start managers|room for|tell the managers/, `${name}: h usage must not tell to start more`);
+    if (want) {
+      assert.match(text, /ahead of its even pace/, `${name}: h usage says why`);
+      assert.match(prompt, /ahead of its even pace|Too fast|Nothing is being used/, `${name}: prompt says why`);
+      assert.match(text, want, `${name}: the window line`);
+    }
+  }
+});
+
+// The window line is tested directly with a given goal: with the week ahead, the goal can stay at what is used already.
+test('the window is over its even pace only while the use is above the line that the goal sets', () => {
+  const now = Date.now(), at = (used, target, room = 1) => windowOver({ l: { used, resets: now + 295 * MIN }, target, lead: 120, minutes: 180, room });
+  assert.equal(at(20, 60), 'The window is 18.33 points over its even pace, which is 1.67% now.');
+  assert.equal(at(5, 3), 'The window is 4.92 points over its even pace, which is 0.08% now.');
+  assert.equal(at(1, 60), '');
+  assert.equal(at(20, 60, 0), '');
 });

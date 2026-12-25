@@ -229,6 +229,38 @@ function weekLine(p) {
 }
 
 const round = (n) => Math.round(n * 100) / 100;
+// The even pace of the week: the share that should be used by now, a straight line from the start of the week to the goal,
+// which stands at week.target two hours (week.lead) before the reset. Nobody new is told to start while the week is ahead of it.
+const WEEK = 7 * 864e5;
+// The week is ahead of its even pace when the share used is more than the straight line from the start of the week to the goal gives now.
+function weekAhead(p) {
+  const w = p.week;
+  if (!w || w.done) return '';
+  const start = w.resets - WEEK, even = w.target * Math.min(1, Math.max(0, (realNow() - start) / (w.end - start)));
+  return w.used > even ? `The week is ${round(w.used - even)} points ahead of its even pace, which is ${round(even)}% now: nobody is given more work until it is back on that line.` : '';
+}
+function weekRoom(p, ratio) {
+  const ahead = weekAhead(p);
+  if (ahead) return ahead;
+  const w = p.week;
+  if (!w || w.open || !w.cost) return 'The weekly pace is unknown, so nothing here tells anybody to take on more work.';
+  if (w.done) return 'The week has reached its goal, so nothing here tells anybody to take on more work.';
+  const now = realNow();
+  const hours = (w.end - now) / 36e5, evenRate = hours > 0 ? Math.max(0, w.target - w.used) / hours : 0, measured = Math.max(0, p.p) * w.cost.best * 60;
+  if (hours > 0 && measured > evenRate) return `The week runs ahead of its even pace at this rate: go down to ${Math.round((evenRate / measured) * 100)}% of this pace.`;
+  if (ratio === Infinity) return 'Start managers and workers.';
+  const by = measured > 0 && hours > 0 ? Math.min(ratio, evenRate / measured) : ratio;
+  return `There is room for ${round(by)} times this pace: tell the managers to start more workers.`;
+}
+// The even pace of the 5-hour window: the share that should be used by now, a straight line from the start of the window to its goal (usage.lead before the reset).
+// It says by how much the window is over that line; nothing is said while it is on or under the line, and never a negative number.
+export function windowOver(p) {
+  const l = p.l;
+  if (!l || !l.resets || p.target === null || p.lead === null || p.minutes === null || p.minutes <= 0 || !(p.room > 0)) return '';
+  const start = l.resets - WINDOW, goal = l.resets - p.lead * 6e4, now = realNow();
+  const even = p.target * Math.min(1, Math.max(0, (now - start) / (goal - start))), over = l.used - even;
+  return over > 0 ? `The window is ${round(over)} points over its even pace, which is ${round(even)}% now.` : '';
+}
 // One line to steer by, for the moments when tier 1 or a manager decides about starting more.
 export function line() {
   const p = plan(), fresh = value('usage.fresh');
@@ -239,9 +271,9 @@ export function line() {
   const age = (realNow() - p.l.at) / 6e4, old = fresh !== null && age > fresh ? ` The last reading is ${span(age)} old. ${ask}` : '';
   if (p.alone) return `5-hour limit ${p.l.used}% used: tier 1 works alone until ${showTime(p.l.resets)}.${old}`;
   if (p.needed === null) return `5-hour limit ${p.l.used}% used.${old}`;
-  const how = p.p === null ? '' : p.p <= 0 ? ' Nothing is being used right now.' : p.needed === 0 ? '' : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` Room for ${round(p.needed / p.p)} times this pace.`;
+  const how = p.p === null ? '' : p.p <= 0 ? ` Nothing is being used right now. ${weekRoom(p, Infinity)}` : p.needed === 0 ? (weekAhead(p) ? ' ' + weekAhead(p) : '') : p.p > p.needed ? ` Too fast: go down to ${Math.round((p.needed / p.p) * 100)}% of this pace.` : ` ${weekRoom(p, p.needed / p.p)}`;
   const more = weekLine(p), slow = p.by !== 'week' || p.room > 0 ? '' : p.held ? ' Nobody new starts in this window; whoever is at work goes on.' : ' Go easy: cheaper seats, fewer at a time, unless the human wants something finished now.';
-  return `5-hour limit ${p.l.used}% used, goal ${whole(p.target)}% in ${span(p.minutes)}.${how}${more ? ` ${more}${slow}` : ''}${old}`;
+  return `5-hour limit ${p.l.used}% used, goal ${whole(p.target)}% in ${span(p.minutes)}.${how}${windowOver(p) ? ' ' + windowOver(p) : ''}${more ? ` ${more}${slow}` : ''}${old}`;
 }
 const aloneText = (p) => `${p.by === 'week' ? p.week.target : p.target}% ${p.by === 'week' ? 'of the week ' : ''}is reached. Everybody else finishes the step they are in, reports and rests primed with all they know. Tier 1 carries on alone until ${showUntil(p)}, in ${span((p.until - realNow()) / 6e4)}, with small steps and few of them, so that the rest lasts; then everybody goes on from where they were.`;
 function weekReport(p) {
@@ -266,15 +298,15 @@ export function report({ detail = false } = {}) {
   if (p.target === null || p.lead === null) out.push('usage.target and usage.lead are undecided: h values');
   else if (p.alone) out.push(aloneText(p));
   else {
-    if (p.minutes <= 0) out.push(`Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.`);
+    if (p.minutes <= 0) out.push(p.room > 0 ? `Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.` : `Less than ${p.lead} minutes are left, and this window is past its goal by ${round(-p.room)}%. Nothing more is started for it.`);
     else {
-      out.push(`Goal: ${whole(p.target)}%${p.by === 'week' ? ` (not ${p.full}%, because of the week)` : ''} at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}.${p.needed > 0 ? ` That takes ${round(p.needed)}% per minute.` : ''}`);
-      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: nobody new starts in this window, whoever is at work goes on.` : 'That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.');
-      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : `There is room for ${round(p.needed / p.p)} times this pace: tell the managers to start more workers.`}` : 'Now: nothing is being used. Start managers and workers.');
+      out.push(`Goal: ${whole(p.target)}%${p.by === 'week' ? ` (not ${p.full}%, because of the week)` : ''} at ${showTime(p.l.resets - p.lead * 6e4)}, in ${span(p.minutes)}.${p.needed > 0 ? ` That takes ${round(p.needed)}% per minute.` : ''}${windowOver(p) ? ' ' + windowOver(p) : ''}`);
+      if (p.needed === 0) out.push(p.held ? `That is passed, by more than week.ahead allows: nobody new starts in this window, whoever is at work goes on.` : `That is passed. Later windows get less for it. Go easy with cheaper seats and fewer at a time, unless the human wants something finished now.${weekAhead(p) ? ' ' + weekAhead(p) : ''}`);
+      else if (p.p !== null) out.push(p.p > 0 ? `Now: ${round(p.p)}% per minute, which ends at ${Math.round(p.ends)}%. ${p.p > p.needed ? `Slow down to ${Math.round((p.needed / p.p) * 100)}% of this pace: fewer workers at a time, or smaller tasks.` : weekRoom(p, p.needed / p.p)}` : `Nothing is being used right now. ${weekRoom(p, Infinity)}`);
     }
     if (detail) {
       const e = estimated(p.l);
-      if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new tokens (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}. Use on other computers or in the cloud moves the percentage without showing up here.`);
+      if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new tokens (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. ${p.room > 0 ? `The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}.` : `This window is past its goal, so no more tasks fit in it.`} Use on other computers or in the cloud moves the percentage without showing up here.`);
       const by = Object.entries(e?.by || {}).filter(([, c]) => c > 0).sort((a, b) => b[1] - a[1]), sum = by.reduce((n, [, c]) => n + c, 0);
       if (sum) out.push(`Counted here between the first and the last reading of this window: ${by.map(([s, c]) => `${s} ${whole((c / sum) * 100)}%`).join(', ')}, by list price.${by.length === 1 && e.moved > 0 ? ` One percent of the window stood for $${round(sum / e.moved)} of it.` : ''}`);
     }
