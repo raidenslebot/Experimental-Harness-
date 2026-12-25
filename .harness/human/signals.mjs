@@ -87,14 +87,16 @@ export function ownWords(raw) {
   if (cut) text = text.slice(0, cut.index);
   return { text: ends(text.trim()), unsure, pasted };
 }
-// Numbered statements of the message. A long unpunctuated line still counts as one.
+// Numbered statements of the message. A long unpunctuated line still counts as one, and so do marks that stand alone: "???"
+// says more than many a sentence.
 export function statements(text) {
-  return text.split(/\n+/).flatMap((l) => l.split(/(?<=[.!?])\s+(?=\S)/)).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}]/u.test(s));
+  return text.split(/\n+/).flatMap((l) => l.split(/(?<=[.!?])(?<!^\s*\d{1,3}[.)])\s+(?=\S)/)).map((s) => s.trim()).filter((s) => /[\p{L}\p{N}\p{Extended_Pictographic}?!…]|\.{2,}|[:;=]['-]?[()[\]/\\|]/u.test(s));
 }
 
 // Every measured signal of one message: { id, layer, value, quotes }.
 export function measure(raw, context = {}) {
-  const { text, unsure, pasted } = ownWords(raw);
+  // An apostrophe is an apostrophe, whichever way it is bent.
+  const { text, unsure, pasted } = ownWords(raw.replace(/[‘’ʼ]/g, "'"));
   const st = statements(text), later = statements(unsure);
   const w = text.match(/[\p{L}\p{N}'’%]+/gu) || [];
   const n = w.length;
