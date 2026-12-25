@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 import { project } from './helper.mjs';
 
@@ -57,4 +58,16 @@ test('whatever is asked for, the answer is never empty', (t) => {
   assert.match(`${p.ask('show build/log.txt')}`, /2\tstep 2/, 'also when the index leaves it out'); assert.match(`${p.ask('outline build/log.txt')}`, /index\.exclude leaves it out.*h show build\/log\.txt:1/);
   assert.match(`${p.ask('show src/Turret.cs')}`, /TryFire/); assert.doesNotMatch(`${p.ask('show src/Turret.cs')}`, /heat \+= 1/);
   assert.match(`${p.ask('show data/pic.png')}`, /can't be read as text/); assert.match(`${p.ask('show src/Nothing.cs')}`, /does not exist/);
+});
+test('a damaged index is noticed by whoever asks and built anew, without anyone removing files by hand', (t) => {
+  const p = project(t, FILES), file = p.at('.harness/state/index.db'); p.h(['index']); const good = fs.readFileSync(file), half = Math.floor(good.length * 0.6);
+  const ways = { 'cut off': good.subarray(0, half), empty: Buffer.alloc(0), 'full of zeros': Buffer.alloc(good.length), 'its end never written': Buffer.concat([good.subarray(0, half), Buffer.alloc(good.length - half)]), 'something else': Buffer.from('hello '.repeat(900)) };
+  for (const [what, bytes] of Object.entries(ways)) {
+    fs.writeFileSync(file, bytes);
+    assert.match(`${p.h(['find', 'openStore'])}`, /damaged.*h index/s, what); assert.equal(p.hook('PreToolUse', { tool_name: 'Read', tool_input: { file_path: p.at('tools/build.py') } }), null, 'reading goes on');
+    const built = p.h(['index']); assert.equal(built.code, 0, `${what}: ${built}`); assert.match(`${p.h(['find', 'openStore'])}`, /src\/app\.ts:5/, what);
+  }
+  // Nobody asked in between: the build itself notices.
+  fs.writeFileSync(file, ways['cut off']); assert.equal(p.h(['index']).code, 0); assert.match(`${p.h(['find', 'Gun_Heavy'])}`, /things\.xml/);
+  assert.equal(p.errors(), '');
 });

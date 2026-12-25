@@ -46,31 +46,42 @@ const TABLES = ['meta', 'files', 'symbols', 'links', 'names', 'body'];
 // Closing it is therefore nothing the caller has to care about; it is renewed when the file was replaced.
 let reader = null, readerFile = '';
 const inode = () => { try { const s = fs.statSync(DB_FILE); return `${s.ino}`; } catch { return ''; } };
+// A power cut can leave half an index behind. It is made of the project's files, so nothing is lost with it: whoever meets the
+// damage marks it, nobody reads it from then on, and the next build starts from nothing.
+const DAMAGED = `${DB_FILE}.damaged`, ANEW = 'The index is damaged. This builds it anew: h index', building = () => fs.existsSync(path.join(STATE, 'index.lock'));
+const without = (e) => /no such (?:table|column)/i.test(e?.message || ''), damaged = (e) => [11, 26].includes(e?.errcode) || /malformed|not a database/i.test(e?.message || '') || without(e);
+const shut = () => { try { reader?.really(); } catch { /* it was closed with its file */ } reader = null; };
+function sound(fn) { try { return fn(); } catch (e) { if (!damaged(e)) throw e; shut(); if (without(e) && building()) throw new Problem('The index is just being built. Try again in a moment.'); fs.writeFileSync(DAMAGED, ''); throw new Problem(ANEW); } }
+const guarded = (q) => Object.fromEntries(['all', 'get'].map((k) => [k, (...a) => sound(() => q[k](...a))]));
 export async function openIndex({ write = false } = {}) {
   const { DatabaseSync } = await driver(), at = inode();
   if (!write) {
-    if (!at) return null;
+    if (!at || fs.existsSync(DAMAGED)) { shut(); return null; }
     if (reader && readerFile === at) return reader;
-    try { reader?.really(); } catch { /* it was closed with its file */ }
-    const db = new DatabaseSync(DB_FILE, { readOnly: true });
-    db.exec('PRAGMA busy_timeout=5000');
+    shut();
+    const db = sound(() => { const d = new DatabaseSync(DB_FILE, { readOnly: true }); d.exec('PRAGMA busy_timeout=5000'); return d; });
     const prepared = new Map(), prepare = db.prepare.bind(db);
-    db.prepare = (sql) => { let q = prepared.get(sql); if (!q) { if (prepared.size > 100) prepared.clear(); q = prepare(sql); prepared.set(sql, q); } return q; };
+    db.prepare = (sql) => { let q = prepared.get(sql); if (!q) { if (prepared.size > 100) prepared.clear(); q = guarded(sound(() => prepare(sql))); prepared.set(sql, q); } return q; };
     db.really = db.close.bind(db); db.close = () => {};
     reader = db; readerFile = at;
     return db;
   }
   fs.mkdirSync(STATE, { recursive: true });
   const db = new DatabaseSync(DB_FILE);
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-65536');
-  db.exec(SCHEMA);
+  try { db.exec('PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-65536'); db.exec(SCHEMA); } catch (e) { db.close(); throw e; }
   return db;
+}
+// Whoever still has it open lets go of it with their next question.
+function discard() {
+  shut();
+  try { for (const end of ['', '-wal', '-shm']) fs.rmSync(`${DB_FILE}${end}`, { force: true, maxRetries: 5, retryDelay: 100 }); } catch (e) { throw new Problem(`The index is damaged and can't be replaced, because somebody has it open (${e.code}). Close the other chats of this project, then: h index`); }
+  fs.rmSync(DAMAGED, { force: true });
 }
 // Everything out and the tables made new, inside whatever transaction is open. The file stays, because somebody may be reading it.
 function empty(db) { for (const t of TABLES) db.exec(`DROP TABLE IF EXISTS ${t}`); db.exec(SCHEMA); }
 export async function needIndex() {
   const db = await openIndex();
-  if (!db) throw new Problem('There is no index yet. Run: h index');
+  if (!db) throw new Problem(fs.existsSync(DAMAGED) ? ANEW : 'There is no index yet. Run: h index');
   return db;
 }
 
@@ -179,12 +190,16 @@ function writer(db, plugs) {
   return { add, drop };
 }
 
-export async function buildIndex({ full = false, log = () => {} } = {}) {
-  const plugs = await adapters();
-  const started = Date.now();
-  const release = lock('index', { wait: false });
+export async function buildIndex(options = {}) {
+  const plugs = await adapters(), release = lock('index', { wait: false });
   try {
-    const db = await openIndex({ write: true });
+    if (fs.existsSync(DAMAGED)) discard();
+    try { return await build(plugs, options); } catch (e) { if (!damaged(e)) throw e; discard(); return await build(plugs, options); }
+  } finally { release(); }
+}
+async function build(plugs, { full = false, log = () => {} }) {
+  const started = Date.now(), db = await openIndex({ write: true });
+  try {
     const format = db.prepare("SELECT value FROM meta WHERE key='format'").get()?.value, anew = full || (format && format !== FORMAT);
     const skip = excluder();
     for (const a of plugs) await a.prepare?.({ root: ROOT, config: config() });
@@ -218,26 +233,25 @@ export async function buildIndex({ full = false, log = () => {} } = {}) {
       const set = db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)');
       set.run('format', FORMAT); set.run('built', now());
       db.exec('COMMIT');
-    } catch (e) { db.exec('ROLLBACK'); db.close(); throw e; }
+    } catch (e) { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } throw e; }
     if (anew || added + changed > seen / 2) { db.exec("INSERT INTO names(names) VALUES('optimize')"); db.exec("INSERT INTO body(body) VALUES('optimize')"); db.exec('PRAGMA optimize'); }
     const symbols = db.prepare('SELECT count(*) n FROM symbols').get().n;
     db.exec('PRAGMA wal_checkpoint(TRUNCATE)');
-    db.close();
     return { files: seen, added, changed, removed: known.size, symbols, bytes, ms: Date.now() - started };
-  } finally { release(); }
+  } finally { db.close(); }
 }
 
 // Brings single files up to date after an edit. Does nothing when there is no index or a full build is running.
 export async function updateFiles(list) {
-  if (!fs.existsSync(DB_FILE) || fs.existsSync(path.join(STATE, 'index.lock'))) return 0;
+  if (!fs.existsSync(DB_FILE) || fs.existsSync(DAMAGED) || building()) return 0;
   const plugs = await adapters();
   const skip = excluder();
   const roots = config().index.roots.map(abs);
   const todo = [...new Set(list.map((f) => path.resolve(ROOT, f)))].filter((f) => roots.some((r) => isInside(f, r)));
   if (!todo.length) return 0;
-  const db = await openIndex({ write: true });
-  let n = 0;
+  let db, n = 0;
   try {
+    db = await openIndex({ write: true });
     for (const a of plugs) await a.prepare?.({ root: ROOT, config: config(), light: true });
     const w = writer(db, plugs);
     db.exec('BEGIN IMMEDIATE');
@@ -251,6 +265,9 @@ export async function updateFiles(list) {
       n += 1;
     }
     db.exec('COMMIT');
-  } catch (e) { try { db.exec('ROLLBACK'); } catch { /* nothing to roll back */ } throw e; } finally { db.close(); }
+  } catch (e) {
+    try { db?.exec('ROLLBACK'); } catch { /* nothing to roll back */ }
+    if (!damaged(e)) throw e; fs.writeFileSync(DAMAGED, ''); return 0;
+  } finally { db?.close(); }
   return n;
 }

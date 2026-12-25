@@ -1,5 +1,8 @@
-// A full disk: files can still be made and renamed, but nothing can be written into them. The harness then says so, blocks
+// What a disk can do to the harness.
+// A full one: files can still be made and renamed, but nothing can be written into them. The harness then says so, blocks
 // neither Stop nor the way out, leaves every file whole, and catches up from the chat's own record afterwards.
+// One that lost its power in the middle of a write: a file is cut off, empty, or full of zeros. Work goes on without what was
+// only a memory, and where it can't, the human hears it.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -29,4 +32,20 @@ test('on a full disk the harness says that it can write nothing down, and it can
   // With room again.
   p.run('node', ['.harness/off.mjs', 'on']); says('And another one.'); p.pipe('UserPromptSubmit', { prompt: 'And another one.' }); p.pipe('Stop', { last_assistant_message: 'Done.' });
   assert.deepEqual(p.read('.harness/ledger/human/messages.jsonl').trim().split('\n').map((l) => JSON.parse(l)).map((m) => m.text).sort(), ['A wish on a full disk.', 'And another one.', 'The first wish.'], 'nothing is lost and nothing is there twice');
+});
+const ways = (text) => ({ 'cut off': text.slice(0, Math.floor(text.length * 0.6)), empty: '', 'full of zeros': '\0'.repeat(text.length), 'nothing in it': 'null\n', 'something else in it': '[]\n' });
+test('a damaged file of the state costs a memory and never a message', (t) => {
+  const p = project(t); p.h(['repair']); p.pipe('UserPromptSubmit', { prompt: 'Make the door open.' }); p.pipe('Stop', { last_assistant_message: 'Done.' });
+  let n = 0;
+  for (const f of ['human-around.json', 'human-pending.json', 'voice.json', 'open.json', 'journal.json', 'leader.json']) for (const [what, text] of Object.entries(ways('{"at": "2026-01-01T00:00:00Z", "answer": "Done."}'))) {
+    p.put(`.harness/state/${f}`, text); n += 1; const r = p.pipe('UserPromptSubmit', { prompt: `Message ${n}.` });
+    assert.doesNotMatch(r?.systemMessage || '', /error|failed/, `${f}, ${what}`); assert.match(p.read('.harness/ledger/human/messages.jsonl'), new RegExp(`"Message ${n}\\.`), `${f}, ${what}`);
+    assert.doesNotMatch(JSON.stringify(p.pipe('Stop', { last_assistant_message: 'Done.', stop_hook_active: true }) || ''), /error|failed/, `${f}, ${what}`);
+  }
+  assert.doesNotMatch(p.errors().split('\n').filter((l) => l && !/It is set aside as/.test(l)).join('\n'), /./);
+});
+test('where the harness can look at nothing, the human hears it, and the message goes through', (t) => {
+  const p = project(t), was = p.read('.harness/project.json'); p.h(['repair']);
+  for (const [what, text] of Object.entries(ways(was))) { p.put('.harness/project.json', text); const r = p.pipe('UserPromptSubmit', { prompt: 'Make the door open.' }); assert.match(r?.systemMessage || '', /The harness failed: .*project\.json[^]*harness off/, what); }
+  p.put('.harness/project.json', was); assert.equal(p.pipe('UserPromptSubmit', { prompt: 'Make the door open.' })?.systemMessage, undefined); assert.match(p.read('.harness/ledger/human/messages.jsonl'), /Make the door open/);
 });

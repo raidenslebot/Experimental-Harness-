@@ -14,19 +14,25 @@ export const signature = (file) => sign(stat(file));
 export function read(file, fallback = null) {
   try { return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); } catch { return fallback; }
 }
-function parse(file, text) { try { return JSON.parse(text); } catch (e) { throw new Problem(`${rel(file)} is not valid JSON: ${e.message}`); } }
+// like: what stands in for the file where there is none. Where that is an object or a list, the file has to hold the same.
+const kind = (v) => (Array.isArray(v) ? 'a list' : v && typeof v === 'object' ? 'an object' : '');
+function parse(file, text, like = null) {
+  let v; try { v = JSON.parse(text); } catch (e) { throw new Problem(`${rel(file)} is not valid JSON: ${e.message}`); }
+  if (kind(like) && kind(v) !== kind(like)) throw new Problem(`${rel(file)} has to hold ${kind(like)}, and it holds ${text.trim().slice(0, 20)}`);
+  return v;
+}
 // A fresh object every time, for callers that change it. A damaged file of the state, which a power cut can leave behind, is
 // set aside and reported, and the work goes on with what "instead" makes of it, or without it. Anywhere else, and in the code
 // that runs from the state, it is a mistake that somebody has to see.
 export function readJson(file, fallback = null, instead = null) {
   const text = read(file);
   if (text === null) return fallback;
-  try { return parse(file, text); } catch (e) {
+  try { return parse(file, text, fallback); } catch (e) {
     if (!isInside(file, STATE) || isInside(file, path.join(STATE, 'live'))) throw e;
     const aside = `${file}.${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.damaged`;
     try { fs.renameSync(file, aside); } catch { return instead ? instead() : fallback; }
     // Somebody may have written a good one since: that one goes back, unless there is a newer one by now.
-    try { const good = JSON.parse(read(aside)); try { fs.linkSync(aside, file); } catch { /* there is a newer one */ } fs.rmSync(aside, { force: true }); return good; } catch { /* it is the damaged one */ }
+    try { const good = parse(file, read(aside), fallback); try { fs.linkSync(aside, file); } catch { /* there is a newer one */ } fs.rmSync(aside, { force: true }); return good; } catch { /* it is the damaged one */ }
     try { fs.appendFileSync(path.join(STATE, 'errors.log'), `${new Date().toISOString().slice(0, 19)}Z state: ${e.message} It is set aside as ${rel(aside)}\n`); } catch { /* nowhere to log */ }
     if (!instead) return fallback;
     const value = instead(); try { fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' }); } catch { /* there is a newer one */ }
@@ -35,7 +41,7 @@ export function readJson(file, fallback = null, instead = null) {
 }
 
 // For what must not be guessed, such as which files are the project's own: damage is a mistake here too.
-export const readSure = (file, fallback = null) => { const text = read(file); return text === null ? fallback : parse(file, text); };
+export const readSure = (file, fallback = null) => { const text = read(file); return text === null ? fallback : parse(file, text, fallback); };
 
 const memory = new Map();
 // What make() found out from these files, kept until one of them changes. Everyone gets the same object: don't change it.

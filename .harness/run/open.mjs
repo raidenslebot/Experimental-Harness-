@@ -8,9 +8,11 @@ import { readJson, ROOT, STATE, writeJson } from '../core/util.mjs';
 
 const FILE = path.join(STATE, 'open.json'), DAY = 864e5;
 const load = () => ({ served: {}, open: {}, ...readJson(FILE, {}) });
-const recent = (l) => Object.fromEntries(Object.entries(l).filter(([, t]) => Date.now() - t < 30 * DAY));
+// A moment ahead of the clock was noted while the clock was wrong. It counts by its distance, or it would hold for years.
+const within = (t, ms) => Math.abs(Date.now() - t) < ms;
+const recent = (l) => Object.fromEntries(Object.entries(l).filter(([, t]) => within(t, 30 * DAY)));
 // Silent for a day: it is probably closed. If it speaks again, it is back at once, because its messages always arrive.
-export const anyOpen = () => Object.values(load().open).some((t) => Date.now() - t < DAY);
+export const anyOpen = () => Object.values(load().open).some((t) => within(t, DAY));
 // Whether this conversation began under the harness, so that everything the harness brings along is there for it.
 export const served = (id) => !!load().served[id];
 // Whether the harness ever heard of it.
