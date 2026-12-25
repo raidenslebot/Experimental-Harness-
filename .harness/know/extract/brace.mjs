@@ -123,7 +123,7 @@ export function extractBraces(text, ext) {
   const stack = []; // { sym, open } where open means that members are listed
   let line = 1;
   let headStart = 0;
-  let headLine = 1;
+  let headLine = 0;
   let cuts = []; // comment ranges inside the current header
   let paren = 0;
   const n = text.length;
