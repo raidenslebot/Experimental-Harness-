@@ -1,6 +1,6 @@
 // Runs the real program against a scripted model: node --test keeper.test.mjs   (CLAUDE_PROGRAM = path of the program)
 import assert from 'node:assert/strict'; import fs from 'node:fs'; import http from 'node:http'; import os from 'node:os'; import path from 'node:path'; import { execFileSync, spawn } from 'node:child_process'; import { after, describe, test } from 'node:test'; import { fileURLToPath } from 'node:url';
-import { call, off, on, configOf, began } from './keeper.mjs'; import { startMock } from './mock.mjs';
+import { call, off, on, configOf, began, look } from './keeper.mjs'; import { startMock } from './mock.mjs';
 const KEEPER = fileURLToPath(new URL('./keeper.mjs', import.meta.url)), PROGRAM = process.env.CLAUDE_PROGRAM || fs.realpathSync(execFileSync('which', ['claude'], { encoding: 'utf8' }).trim());
 const nap = (ms) => new Promise((r) => { setTimeout(r, ms); }), used = [];
 const until = async (f, what, ms = 25000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) throw new Error(`waited in vain: ${what}`); await nap(50); } };
@@ -8,7 +8,7 @@ const flat = (b) => JSON.stringify(b.messages), alive = (p) => Boolean(began(p))
 async function house(steps = 6, change = {}) {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper-')), dir = path.join(top, 'keeper'), project = path.join(top, 'project'), log = path.join(top, 'log.jsonl'); fs.mkdirSync(dir); fs.mkdirSync(project);
   const slow = (i) => ({ tool: 'Bash', input: { command: `sleep 0.4; echo step ${i}` } }), mock = await startMock({ scenario: { roles: { mind: 'MIND' }, mind: [...Array.from({ length: steps }, (_, i) => slow(i)), { say: 'FINISHED' }] }, logFile: log, project });
-  const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, back: true, letter: 64, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
+  const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, back: true, trail: 3, letter: 64, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
   const set = (o) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(Object.assign(config, o))); set({});
   const h = { top, dir, set, ask: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.role === 'mind') : []), hand: (name, text = 'MIND long job', role = 'worker') => call(dir, { do: 'hand', name, text, role }), who: async (n) => (await call(dir, { do: 'list' })).minds.find((m) => m.name === n), news: (wait = 25) => call(dir, { do: 'news', wait }), file: (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) };
   h.at = (n, count) => until(() => h.ask().filter((r) => flat(r.body).includes(n)).length >= count, `${n} at step ${count}`);
@@ -73,6 +73,12 @@ describe('keeper', { concurrency: 4 }, () => {
   });
   test('a primed mind goes to disk after its rest and returns whole', async () => {
     const h = await house(2, { rest: 0.01 }); await h.hand('Ada'); await h.news(); await until(async () => (await h.who('Ada')).state === 'banked', 'Ada in the bank'); await h.hand('Ada', 'MIND again'); await h.news(); assert.match(flat(h.ask().at(-1).body), /step 1.*again/s);
+  });
+  test('a display sees every step, also when the keeper hangs or is off', async () => {
+    const h = await house(6); assert.deepEqual(look(h.dir).minds, []); assert.equal(look(h.dir).keeper, false, 'looking starts nobody');
+    await h.hand('Ada'); await h.at('MIND', 3); const k = h.file('door.json').pid; process.kill(k, 'SIGSTOP'); let v = look(h.dir); assert.equal(v.minds[0].state, 'working'); assert.match(v.minds[0].step.text, /Bash: sleep/); assert.equal(v.minds[0].task, 'MIND long job'); process.kill(k, 'SIGCONT');
+    await h.news(); v = look(h.dir).minds[0]; assert.equal(v.state, 'primed'); assert.equal(v.report, 'FINISHED'); assert.equal(v.steps.length, 3); assert.ok(v.power > 0 && v.spent.out > 0);
+    await off(h.dir); v = look(h.dir); assert.equal(v.on, false); assert.equal(v.keeper, false); assert.equal(v.minds[0].state, 'banked');
   });
   test('a reader that leaves takes no news along', async () => {
     const h = await house(3); await h.hand('Ada'); const c = new AbortController(), lost = call(h.dir, { do: 'news', wait: 20 }, { signal: c.signal }); await nap(300); c.abort(); await assert.rejects(lost); assert.equal((await h.news())[0].text, 'FINISHED');

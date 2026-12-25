@@ -6,6 +6,7 @@
 |---|---|
 | `node keeper.mjs hand <folder> <name> "<work>" --role <role>` | gives work and starts whatever is not running yet |
 | `node keeper.mjs list <folder>` | who there is, what they do, what waits and why |
+| `node keeper.mjs look <folder>` | the same as JSON with each mind's task, last steps, context size and cost, for a display; it starts nothing and is right also when the keeper hangs |
 | `node keeper.mjs news <folder> --wait <seconds>` | ends as soon as a report comes; run it in the background to be woken by it |
 | `node keeper.mjs stop <folder> <name>` | ends one mind and keeps what it knows |
 | `node keeper.mjs off <folder>`, or `off.cmd` | ends everything; nothing starts again until `on` |

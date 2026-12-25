@@ -5,6 +5,7 @@
 //   node keeper.mjs run  <folder>                     start it (any other command starts it too, if nobody switched it off)
 //   node keeper.mjs hand <folder> <name> "<text>"     give work; --role <role> when the name is new
 //   node keeper.mjs list <folder>                     who there is, what they do, what waits and why
+//   node keeper.mjs look <folder>                     the same and more as JSON, for a display; starts nothing and needs nobody to answer
 //   node keeper.mjs news <folder> [--wait <seconds>]  reports nobody has read yet; with --wait it ends as soon as one comes
 //   node keeper.mjs stop <folder> <name>              end one mind; it stays whole and works again when it is handed work
 //   node keeper.mjs off  <folder>                     end everything; nothing starts again until `on`
@@ -33,6 +34,7 @@ const WHAT = {
   pause: ['number', 'seconds before the first new start after a crash; it doubles each time'],
   grace: ['number', 'seconds a mind gets to end by itself when it is stopped'],
   back: ['boolean', 'whether the keeper starts itself again when it breaks; without it the next command does'],
+  trail: ['number', 'how many of its last steps each mind shows to whoever watches'],
   letter: ['number', 'largest message in kilobytes'],
 };
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
@@ -66,6 +68,9 @@ export function configOf(dir) {
   if (!path.isAbsolute(c.program) || /\.(cmd|bat|ps1)$/i.test(c.program)) throw new Trouble(`program: ${WHAT.program[1]}.`);
   return c;
 }
+
+const cut = (t) => { const x = String(t).replace(/\s+/g, ' ').trim(); return x.length > 200 ? `${x.slice(0, 199)}…` : x; };
+const stepText = (b) => cut(`${b.name}: ${b.input?.description || b.input?.file_path || b.input?.command || b.input?.pattern || b.input?.url || b.input?.query || ''}`).replace(/:$/, '');
 
 // ---------------------------------------------------------------------------------------------- the process that stays
 class Keeper {
@@ -107,7 +112,7 @@ class Keeper {
     if (!m) { if (!c.roles[role]) throw new Trouble(`${name} is new here. Give a role: ${Object.keys(c.roles).join(', ')}.`); m = this.minds[name] = { role, id: crypto.randomUUID(), born: false, state: 'banked', jobs: [], uses: 0 }; }
     else if (role && role !== m.role) throw new Trouble(`${name} is a ${m.role}. A role stays, because the cache and the character hang on it.`);
     if (['stopped', 'down', 'cut'].includes(m.state)) { this.goOn(m); m.state = 'banked'; }
-    m.jobs.push({ id: crypto.randomUUID(), text, at: Date.now(), sent: false }); m.uses += 1; m.crashes = 0;
+    m.jobs.push({ id: crypto.randomUUID(), text, at: Date.now(), sent: false }); m.uses += 1; m.crashes = 0; m.task = cut(text);
     this.save(); this.pump();
     return `${name} ${m.state === 'working' ? 'has it' : `gets it as soon as possible (${m.why || 'starting'})`}`;
   }
@@ -143,15 +148,27 @@ class Keeper {
   heard(name, m, l, e) {
     if (this.live.get(name) !== l) return;
     if (e.type === 'assistant' && !m.born) { m.born = true; this.save(); }
+    if (e.type === 'assistant' && !e.parent_tool_use_id) {
+      const u = e.message?.usage; if (u) m.power = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      const steps = (e.message?.content || []).flatMap((b) => (b.type === 'tool_use' ? [{ at: Date.now(), text: stepText(b) }] : b.type === 'text' && b.text.trim() ? [{ at: Date.now(), text: cut(b.text) }] : []));
+      if (steps.length) { m.steps = this.config.trail ? [...(m.steps || []), ...steps].slice(-this.config.trail) : []; this.save(); }
+    }
     if (e.type === 'user' && e.isReplay) { const j = m.jobs.find((x) => x.id === e.uuid); if (j && !j.taken) { j.taken = true; m.born = true; if (m.state !== 'working') m.state = 'working'; this.save(); } }
     if (e.type === 'rate_limit_event') writeWhole(this.at('limits.json'), JSON.stringify({ at: Date.now(), ...e.rate_limit_info }));
     if (e.type !== 'result') return;
     // Work that arrived during this turn is part of it; work the program has not taken yet brings a turn of its own.
     const done = m.jobs.filter((j) => j.taken); m.jobs = m.jobs.filter((j) => !j.taken); m.crashes = 0;
-    m.state = m.jobs.some((j) => j.sent) ? 'working' : 'primed'; m.last = Date.now(); this.save();
+    m.state = m.jobs.some((j) => j.sent) ? 'working' : 'primed'; m.last = Date.now();
+    m.spent = this.spend(m, l, e); this.save();
     this.tell(name, e.is_error ? 'failed' : 'report', String(e.result ?? e.errors?.join('\n') ?? ''), { role: m.role, jobs: done.map((j) => j.id), turns: e.num_turns, ...(e.permission_denials?.length ? { denied: e.permission_denials.map((p) => p.tool_name) } : {}), usage: e.usage && { fresh: e.usage.input_tokens, written: e.usage.cache_creation_input_tokens, read: e.usage.cache_read_input_tokens, out: e.usage.output_tokens }, cost: e.total_cost_usd });
     if (m.state === 'primed' && this.config.rest) l.rest = setTimeout(() => { if (m.state === 'primed') this.end(name, 'banked'); }, this.config.rest * 6e4);
     this.pump();
+  }
+  // The program counts its cost over the whole conversation, also after a normal end. After a crash it can start from zero;
+  // then its first total is smaller than what is already known, and is added to it.
+  spend(m, l, e) {
+    const was = m.spent || { cost: 0, fresh: 0, written: 0, read: 0, out: 0 }, u = e.usage || {}, total = e.total_cost_usd || 0; l.before ??= total < was.cost ? was.cost : 0;
+    return { cost: l.before + total, fresh: was.fresh + (u.input_tokens || 0), written: was.written + (u.cache_creation_input_tokens || 0), read: was.read + (u.cache_read_input_tokens || 0), out: was.out + (u.output_tokens || 0) };
   }
   gone(name, m, l, how) {
     if (this.live.get(name) !== l) return;
@@ -289,16 +306,25 @@ export async function off(dir, why = 'the off switch') {
   fs.rmSync(path.join(dir, 'door.json'), { force: true });
   return `Everything is off${ended.size ? `: ${[...ended].join(', ')}` : ''}. Nothing starts again until it is turned on. Nobody lost what they know.`;
 }
+// Everything a display needs, read from the files alone. It is right also when the keeper is off, broken or hanging.
+export function look(dir) {
+  const f = (n, d) => readJson(path.join(dir, n), d), off = f('off.json', null) || (fs.existsSync(path.join(dir, 'off.json')) ? {} : null), k = f('keeper.lock', null), upTo = f('read.json', { upTo: 0 }).upTo;
+  let c = {}, wrong = ''; try { c = configOf(dir); } catch (e) { wrong = e.message; }
+  let mail = []; try { mail = fs.readFileSync(path.join(dir, 'mail.jsonl'), 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); } catch { /* no reports yet */ }
+  const minds = Object.entries(f('minds.json', {})).map(([name, m]) => ({ name, role: m.role, state: ['working', 'primed', 'orphan'].includes(m.state) && !(m.pid && alive(m.pid)) ? 'broken off' : m.state, task: m.task || null, step: m.steps?.at(-1) || null, steps: m.steps || [], since: m.since || null, last: m.last || null, open: m.jobs.length, why: m.why || null, crashes: m.crashes || 0, uses: m.uses, power: m.power || null, spent: m.spent || null, report: mail.findLast((x) => x.name === name)?.text ?? null, pid: m.pid || null, id: m.id }));
+  return { at: Date.now(), on: !off, offSince: off?.at || null, keeper: Boolean(k?.pid && alive(k.pid)), wrong, most: c.most ?? null, pace: c.pace ? f(c.pace, null) : null, limits: f('limits.json', null), unread: mail.filter((x) => x.n > upTo).length, minds };
+}
 export function on(dir) { fs.rmSync(path.join(dir, 'off.json'), { force: true }); return 'On. Minds that were stopped wait until they are handed work.'; }
 export const show = (l) => [l.off ? 'Switched off.' : '', l.wrong, ...l.minds.map((m) => `${m.name} (${m.role}): ${m.state}${m.for ? ` ${m.for}` : ''}${m.open ? `, ${m.open} open` : ''}${m.why ? `, waits: ${m.why}` : ''}${m.crashes ? `, crashed ${m.crashes} times` : ''}`), l.unread ? `${l.unread} unread` : ''].filter(Boolean).join('\n') || 'Nobody yet.';
 
 async function main([what, folder, ...rest]) {
   const dir = folder && path.resolve(folder), flag = (n) => { const i = rest.indexOf(`--${n}`); return i < 0 ? undefined : rest.splice(i, 2)[1]; };
-  if (!dir || !fs.existsSync(dir)) throw new Trouble('Write: node keeper.mjs run|hand|list|news|stop|off|on <folder> ...');
+  if (!dir || !fs.existsSync(dir)) throw new Trouble('Write: node keeper.mjs run|hand|list|look|news|stop|off|on <folder> ...');
   if (what === 'serve') return serve(dir);
   if (what === 'guard') return guard(dir);
   if (what === 'off') return console.log(await off(dir));
   if (what === 'on') return console.log(on(dir));
+  if (what === 'look') return console.log(JSON.stringify(look(dir)));
   if (what === 'run') return console.log((await call(dir, { do: 'ping' })) && 'The keeper runs.');
   if (what === 'hand') { const role = flag('role'); return console.log(await call(dir, { do: 'hand', name: rest[0], text: rest[1], role })); }
   if (what === 'stop') return console.log(await call(dir, { do: 'stop', name: rest[0] }));
