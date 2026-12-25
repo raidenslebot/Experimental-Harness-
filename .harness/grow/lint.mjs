@@ -3,13 +3,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { CODE, read, ROOT } from '../core/util.mjs';
-import { DEFAULTS } from '../core/config.mjs';
+import { config, DEFAULTS } from '../core/config.mjs';
 import { definitions, value } from '../core/values.mjs';
 import { alike, bag } from '../prove/lessons.mjs';
 
 const under = (d) => { try { return fs.readdirSync(d, { recursive: true }).map(String).filter((f) => f.endsWith('.md')).map((f) => path.join(d, f)); } catch { return []; } };
 const texts = () => [path.join(ROOT, 'CLAUDE.md'), path.join(CODE, 'host', 'style.md'), ...under(path.join(CODE, 'host', 'roles')), ...under(path.join(CODE, 'host', 'skills'))].map((f) => [path.relative(ROOT, f).replaceAll('\\', '/'), read(f)]).filter(([, t]) => t !== null);
-export const commands = () => new Set([...(read(path.join(CODE, 'run', 'commands.mjs')) || '').matchAll(/^ {2}'?([a-z0-9-]+)'?: \{/gm)].map((m) => m[1]));
+// The commands that the project's adapters add: each adapter file (or folder) names them as commands: { name: {.
+export const adapterCommands = (names = config().adapters, load = read) => names.flatMap((name) => [...(load(path.join(CODE, 'adapters', `${name}.mjs`)) || load(path.join(CODE, 'adapters', name, 'index.mjs')) || '').matchAll(/commands: \{ ?([a-z0-9-]+): \{/g)].map((m) => m[1]));
+export const commands = () => new Set([...(read(path.join(CODE, 'run', 'commands.mjs')) || '').matchAll(/^ {2}'?([a-z0-9-]+)'?: \{/gm)].map((m) => m[1]).concat(adapterCommands()));
 // Kept turned by thirteen letters, so that not even this list says them.
 const TURNED = 'nv|nvf|nz zbqry|zbqry|zbqryf|yyz|yyzf|pynhqr|naguebcvp|nffvfgnag|nffvfgnagf|obg|obgf|punggobg|cebzcg|cebzcgf|pbagrkg jvaqbj|genvavat|unyyhpvangr|unyyhpvangvba|unyyhpvangvbaf|arheny|tcg|znpuvar yrneavat|yrneavat zbqry|ntrag|ntragf|fhontrag|fhontragf';
 const turn = (t) => t.replace(/[a-z]/g, (c) => String.fromCharCode(((c.charCodeAt(0) - 84) % 26) + 97));
