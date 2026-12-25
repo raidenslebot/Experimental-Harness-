@@ -132,25 +132,20 @@ function splitAttributes(head) {
   const attrs = [];
   let h = head.trim();
   for (;;) {
-    const at = /^#!?(?=\[)/.exec(h)?.[0].length || 0; // #[...] in Rust
-    if (h[at] === '[') {
-      let depth = 0, i = at, q = '';
-      for (; i < h.length; i += 1) {
-        const c = h[i];
-        if (q) { if (c === '\\') i += 1; else if (c === q) q = ''; continue; }
-        if (c === '"' || c === "'") q = c;
-        else if (c === '[' || c === '(') depth += 1;
-        else if (c === ']' || c === ')') { depth -= 1; if (!depth) break; }
-      }
-      if (i >= h.length) return { attrs, sig: h };
-      attrs.push(h.slice(at + 1, i));
-      h = h.slice(i + 1).trim();
-    } else {
-      const m = /^@(?!interface)[\w.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*/.exec(h);
-      if (!m) return { attrs, sig: h };
-      attrs.push(m[0].trim());
-      h = h.slice(m[0].length).trim();
+    const m = /^(?:#!?(?=\[)|@(?!interface\b)[\w.]+\s*)/.exec(h), at = m?.[0].length || 0; // #[...] in Rust
+    if (!m && h[0] !== '[') return { attrs, sig: h };
+    if (h[at] !== '[' && h[at] !== '(') { attrs.push(m[0].trim()); h = h.slice(at); continue; }
+    let depth = 0, i = at, q = '';
+    for (; i < h.length; i += 1) {
+      const c = h[i];
+      if (q) { if (c === '\\') i += 1; else if (c === q) q = ''; continue; }
+      if (c === '"' || c === "'") q = c;
+      else if (c === '[' || c === '(') depth += 1;
+      else if (c === ']' || c === ')') { depth -= 1; if (!depth) break; }
     }
+    if (i >= h.length) return { attrs, sig: h };
+    attrs.push(h[0] === '@' ? h.slice(0, i + 1) : h.slice(at + 1, i));
+    h = h.slice(i + 1).trim();
   }
 }
 
@@ -334,7 +329,7 @@ export function extractBraces(text, ext) {
       if (terminator === '{' && kindRule === 'field' && lang !== 'go') continue;
       if (terminator === '{' && ['property', 'const', 'variable'].includes(kindRule) && eq >= 0 && !arrow) continue;
       if (terminator === ';' && kindRule === 'property' && lang === 'cs' && !arrow) continue;
-      const probe = kindRule === 'field' ? noGenerics(left) : ['method', 'property', 'event'].includes(kindRule) ? left : sig;
+      const probe = kindRule === 'field' ? noGenerics(left) : ['$1', 'method', 'property', 'event'].includes(kindRule) ? left : sig;
       if ((kindRule === 'field' && arrow) || (kindRule === 'property' && lang === 'js' && terminator === '{')) continue;
       const m = re.exec(probe);
       if (!m) continue;

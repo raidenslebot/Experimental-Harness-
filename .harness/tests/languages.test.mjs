@@ -65,3 +65,6 @@ test('Java and Rust: types and methods inside a method', () => {
   has('.java', 'class Plant {\n  void go() {\n    run(new Task() {\n      @Override\n      public void done(int n) {\n      }\n    });\n    class Local {\n      void here() { }\n    }\n    if (a) { }\n  }\n  void end() { }\n}\n', 'method Plant.go.done 5-6', 'class Plant.go.Local 8-10', 'method Plant.go.Local.here 9-9', 'method Plant.end 13-13');
   has('.rs', '#[test]\nfn flows() {\n    struct Probe;\n    const TIMES: u8 = 3;\n    impl Drop for Probe {\n        fn drop(&mut self) { }\n    }\n    fn help(a: u8) -> u8 {\n        a\n    }\n    let x = Probe { };\n}\n', 'struct flows.Probe 3-3', 'const flows.TIMES 4-4', 'function Drop for Probe.drop 6-6', 'function flows.help 8-10');
 });
+test('a word in a text or in an annotation declares nothing', () => {
+  assert.deepEqual(all('.java', 'class Plant {\n  static final String BAD = "Malformed class name";\n  @Hint(value = @Text(lines = { @Line("a class b"), @Line(f(1)) }))\n  int size = 1;\n}\n'), ['class Plant 1-5', 'field Plant.BAD 2-2', 'field Plant.size 3-4']);
+});
