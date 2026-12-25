@@ -34,3 +34,10 @@ test('a project may start in the middle; a review that changes nothing leaves it
   p.put('.harness/ledger/human/reviews.jsonl', '{"id":"M-a","by":"tier 1","old":1,"score":1}\n{"id":"M-b","by":"tier 1","old":500,"score":430}\n'); assert.equal(score(p), '430');
   p.put('.harness/ledger/human/reviews.jsonl', '{"id":"M-b","by":"tier 1","old":500,"score":430}\n{"by":"judge","result":450}\n{"id":"M-c","by":"tier 1","old":450,"score":470}\n'); assert.equal(score(p), '450');
 });
+test('what is handed over from a shell belongs to the conversation that leads, not to the last one seen', (t) => {
+  const p = project(t, { 'a.txt': 'x\n' }, { own: { oneLeader: true } }), at = (s) => `.harness/state/conversations/${s}.json`;
+  p.put('.harness/state/leader.json', '{"session":"lead"}'); for (const s of ['lead', 'other']) p.put(at(s), '{"at":"2026-01-01T00:00:00Z","how":"taken over","harvested":false}');
+  p.put('.harness/state/transcripts.jsonl', '{"session":"lead"}\n{"session":"other"}\n');
+  p.h(['harvest'], 'rule: doors open slowly | "slowly please"\n');
+  assert.equal(JSON.parse(p.read(at('lead'))).harvested, true); assert.equal(JSON.parse(p.read(at('other'))).harvested, false);
+});

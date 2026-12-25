@@ -24,7 +24,7 @@ export const pending = () => kept('waiting', [MESSAGES, REVIEWS], () => {
 export const show = () => writeJson(WAITING, pending());
 
 // Turns that the app or another program starts are not the human speaking. "<designer>" marks whoever maintains the harness.
-const PROGRAM = /^\s*<(?:task-notification|cross-session-message|agent-message|system-reminder|system-note|teammate-message|coordinator-relay|project_claude_message|designer|wake|local-command|command-name|bash-|user-prompt-submit-hook)|^\s*\[(?:SYSTEM|MESSAGE FROM NON-USER|Request interrupted)|^\s*(?:Caveat: The messages below were generated|This session is being continued from a previous conversation)/i;
+const PROGRAM = /^\s*<(?:task-notification|cross-session-message|agent-message|system-reminder|system-note|teammate-message|coordinator-relay|project_claude_message|relay|designer|wake|local-command|command-name|bash-|user-prompt-submit-hook)|^\s*\[(?:SYSTEM|MESSAGE FROM NON-USER|Request interrupted)|^\s*(?:Caveat: The messages below were generated|This session is being continued from a previous conversation)/i;
 export const isAutomatic = (text) => PROGRAM.test(text);
 
 // One line of a conversation is one message, however often it is read. The app gives each line an id; which message it stands

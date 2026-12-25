@@ -8,6 +8,7 @@ import { appendLine, HOME, now, plural, Problem, read, readJson, readLines, rel,
 import { checkText } from '../prove/check.mjs';
 import { decide, resume, setNow, start as openProblem } from '../prove/ledger.mjs';
 import { add as addLesson } from '../prove/lessons.mjs';
+import { leader } from '../lead/leader.mjs';
 import { noteAgent } from '../lead/minds.mjs';
 import { logError, seen } from '../run/memo.mjs';
 import { typed } from '../run/systems/human.mjs';
@@ -60,7 +61,8 @@ ${minds.length ? `Minds from before, still reachable with SendMessage under thei
 ${orders()}`.trim();
 }
 export async function harvest(text, who) {
-  const session = who.session || readLines(path.join(STATE, 'transcripts.jsonl')).at(-1)?.session, m = session ? known(session) : null;
+  // A command in a shell says itself whose it is; without that it is the conversation that leads, or the last one seen.
+  const session = who.session || process.env.CLAUDE_CODE_SESSION_ID || leader()?.session || readLines(path.join(STATE, 'transcripts.jsonl')).at(-1)?.session, m = session ? known(session) : null;
   if (!text?.trim()) throw new Problem('Give the lines as the text: fact, trap, rule, decision, open, next. One per line, with " | " before the proof.');
   const good = [], bad = [];
   const id = (t) => words(t).slice(0, 5).join('-').slice(0, 60);

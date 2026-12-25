@@ -55,7 +55,7 @@ function older(file, end, until) {
   } catch { return { lines: out, reached: false } } finally { if (fd !== undefined) fs.closeSync(fd) }
   return { lines: out, reached }
 }
-const OURS = /"command":"(?:h\/event|[^"]*\.harness[^"]*h\.mjs[^"]*)"/, PROGRAM = /^\s*<(?:task-notification|cross-session-message|agent-message|system-reminder|system-note|teammate-message|coordinator-relay|project_claude_message|designer|wake|local-command|command-name|command-message|bash-|user-prompt-submit-hook)|^\s*\[(?:SYSTEM|MESSAGE FROM NON-USER|Request interrupted)|^\s*Caveat: The messages/
+const OURS = /"command":"(?:h\/event|[^"]*\.harness[^"]*h\.mjs[^"]*)"/, PROGRAM = /^\s*<(?:task-notification|cross-session-message|agent-message|system-reminder|system-note|teammate-message|coordinator-relay|project_claude_message|relay|designer|wake|local-command|command-name|command-message|bash-|user-prompt-submit-hook)|^\s*\[(?:SYSTEM|MESSAGE FROM NON-USER|Request interrupted)|^\s*Caveat: The messages/
 function follow(file) {
   const st = stat(file), r = { file, at: 0, first: 0, steps: new Map(), said: [], refused: [], failed: [], results: new Map(), title: '', cwd: '', closed: false, lastText: '', usageAt: 0, effort: '', efforts: [], model: '', crashed: [], breaks: [], moves: [], runs: [], ends: [], heard: {}, short: false }
   if (!st) return r
