@@ -56,16 +56,20 @@ export function log(id, change, { score, by, gaps = '', better = '' } = {}) {
   const s = Number(score);
   if (score === undefined || score === true || Number.isNaN(s) || s < 0 || s > 100) throw new Problem(`Give --score from 0 to 100: how close this came to "${p.target}", measured by ${p.measure}.`);
   if (!by || by === true) throw new Problem('Give --by: the command, count or comparison that produced the score. A score without one is a guess.');
-  const before = best(p), last = p.tries.at(-1);
-  const n = p.tries.length + 1;
-  const list = String(gaps === true ? '' : gaps).split(/\s*;\s*/).filter(Boolean);
-  const snap = keepState(`${p.id}/${n}`);
-  put({ t: 'try', id: p.id, n, change, score: s, by, gaps: list, better: better === true ? '' : better, snap });
-  return advise({ p, n, s, before, last, list, better, snap });
+  const list = String(gaps === true ? '' : gaps).split(/\s*;\s*/).filter(Boolean), snap = commitState(p.id);
+  // Two may log an attempt at the same moment. The number, and with it the name of the kept state, belongs to one of them.
+  return withLock('ledger', () => {
+    const there = load().problems.get(p.id), n = there.tries.length + 1;
+    if (snap) nameState(`${p.id}/${n}`, snap);
+    appendLine(WORK, { at: now(), t: 'try', id: p.id, n, change, score: s, by, gaps: list, better: better === true ? '' : better, snap });
+    return advise({ p: there, n, s, before: best(there), last: there.tries.at(-1), list, better, snap });
+  });
 }
 
 // Keeps the state of all tracked and new files as a commit that no branch shows and nothing deletes.
-export function keepState(name) {
+const nameState = (name, commit) => git('update-ref', `refs/harness/${name}`, commit);
+export function keepState(name) { const commit = commitState(name); if (commit) nameState(name, commit); return commit; }
+function commitState(name) {
   const index = path.join(STATE, `index-${process.pid}`);
   const env = { ...process.env, GIT_INDEX_FILE: index };
   const at = (...args) => { try { return execFileSync('git', args, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, env, maxBuffer: Infinity }).trim(); } catch { return ''; } };
@@ -82,7 +86,6 @@ export function keepState(name) {
     if (!tree) return '';
     const head = git('rev-parse', '--verify', 'HEAD');
     const commit = at('-c', 'user.name=harness', '-c', 'user.email=harness@localhost', 'commit-tree', tree, ...(head ? ['-p', head] : []), '-m', `Snapshot ${name}`);
-    if (commit) git('update-ref', `refs/harness/${name}`, commit);
     touch('snap');
     return commit;
   } finally { fs.rmSync(index, { force: true }); }
