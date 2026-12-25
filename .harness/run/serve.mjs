@@ -2,6 +2,7 @@
 // nothing has to be started, opened or read again. It only holds the connection; the thinking happens in run/brain.mjs.
 import fs from 'node:fs';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { Worker } from 'node:worker_threads';
 import { CODE, HOME, now, read, release, STATE, writeJson } from '../core/util.mjs';
 import { seated } from '../core/seats.mjs';
@@ -17,20 +18,48 @@ export const TOOL = {
   inputSchema: { type: 'object', properties: { q: { type: 'string', description: 'One command per line' }, text: { type: 'string', description: 'Longer text for the last command' } }, required: ['q'] },
 };
 const LIVE = path.join(HOME, 'state', 'live'), starts = (dir) => fs.existsSync(path.join(dir, 'run', 'brain.mjs'));
-// The code that answers from now on. A published version never changes; where the files themselves run, a mark tells when they did.
-function newest() {
+// The code that answers from now on. A published version never changes; where the files themselves run, a mark tells when they did:
+// the renewed mark and a stamp of every code file, so a change of any file (also one only imported by another) starts a new thread.
+const KEEP = /\.(mjs|js|json)$/, KEPT_OUT = new Set(['state', 'ledger', 'lessons', 'tests', 'node_modules']);
+// The list of code files is kept between calls and walked again only when a folder changed (a file added, removed or renamed changes its folder's time).
+// A change of a file's own content shows in its time and size, which are read on every call.
+let listed = null;
+const mtime = (f) => fs.promises.stat(f).then((st) => st.mtimeMs, () => -1);
+async function list(dir) {
+  const files = [], dirs = [];
+  const walk = async (d) => {
+    const mt = await mtime(d); dirs.push([d, mt]);
+    for (const e of await fs.promises.readdir(d, { withFileTypes: true })) {
+      const f = path.join(d, e.name);
+      if (e.isDirectory()) { if (!(d === dir && KEPT_OUT.has(e.name))) await walk(f); } else if (KEEP.test(e.name)) files.push(f);
+    }
+  };
+  await walk(dir);
+  return { dir, files, dirs };
+}
+async function stamp(dir) {
+  try {
+    const same = listed && listed.dir === dir && (await Promise.all(listed.dirs.map(([d]) => mtime(d)))).every((m, i) => m === listed.dirs[i][1]);
+    if (!same) listed = await list(dir);
+    const sts = await Promise.all(listed.files.map((f) => fs.promises.stat(f)));
+    return createHash('sha1').update(listed.files.map((f, i) => `${path.relative(dir, f)}:${sts[i].mtimeMs}:${sts[i].size}`).join('\n')).digest('hex');
+  } catch { return 'busy'; }
+}
+async function newest() {
   const v = process.env.HARNESS_LIVE === 'work' ? '' : (read(path.join(LIVE, 'current')) || '').trim(), dir = path.join(LIVE, v);
-  return v && starts(dir) ? { dir, mark: v } : { dir: process.env.HARNESS_LIVE === 'work' ? CODE : HOME, mark: read(path.join(LIVE, 'renewed')) || 'files' };
+  if (v && starts(dir)) return { dir, mark: v };
+  const home = process.env.HARNESS_LIVE === 'work' ? CODE : HOME;
+  return { dir: home, mark: `${read(path.join(LIVE, 'renewed')) || 'files'} ${await stamp(home)}` };
 }
 // What can take over when not even the newest one starts: the files themselves, then the versions that ran before.
 const others = (dir) => { let old = []; try { old = fs.readdirSync(LIVE).map((d) => path.join(LIVE, d)).filter(starts).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs); } catch { /* nothing was published yet */ } return [HOME, ...old].filter((d) => d !== dir); };
 
-let brain = null, starting = null, failed = '', count = 0;
+let brain = null, starting = null, failed = '', broke = '', count = 0;
 const threads = new Set(), wait = (ms) => new Promise((done) => { setTimeout(done, ms).unref(); });
 // A start may take this many times the patience for one event, because on a busy computer it is the slowest step of all.
 const START = 30;
-function wake({ dir, mark }) {
-  const pulse = new SharedArrayBuffer(4), w = new Worker(path.join(dir, 'run', 'brain.mjs'), { env: { ...process.env, HARNESS_HOME: HOME }, stdout: true, workerData: { pulse } }), b = { dir, mark, w, open: new Map(), pulse: new Int32Array(pulse), beats: 0, owes: 0 };
+function wake({ dir, mark }, reload = false) {
+  const pulse = new SharedArrayBuffer(4), w = new Worker(path.join(dir, 'run', 'brain.mjs'), { env: { ...process.env, HARNESS_HOME: HOME }, stdout: true, workerData: { pulse, reload } }), b = { dir, mark, w, open: new Map(), pulse: new Int32Array(pulse), beats: 0, owes: 0 };
   const most = value('serve.patience'), late = most ? setTimeout(() => w.terminate(), START * most * 1000) : null;
   threads.add(w);
   // Whatever the thread prints must not get between the answers.
@@ -52,12 +81,12 @@ function wake({ dir, mark }) {
 }
 const retire = (b) => { if (b) { b.old = true; if (!b.open.size) b.w.terminate(); } };
 async function ready() {
-  const v = newest();
+  const v = await newest();
   if (brain && [brain.mark, failed].includes(v.mark)) return brain;
   starting ||= (async () => {
-    try { const b = await wake(v).ready; retire(brain); brain = b; failed = ''; } catch (e) {
-      // A version that can't even start never replaces one that works.
-      failed = v.mark;
+    try { const b = await wake(v, !!brain).ready; retire(brain); brain = b; failed = ''; broke = ''; } catch (e) {
+      // A version that can't even start never replaces one that works, and says why it did not load.
+      failed = v.mark; broke = `${e?.name || 'Error'}: ${String(e?.message || e).split('\n')[0]}`;
       for (const dir of brain ? [] : others(v.dir)) try { brain = await wake({ dir, mark: v.mark }).ready; break; } catch { /* the next one */ }
       if (!brain) throw e;
     } finally { starting = null; }
@@ -109,7 +138,7 @@ async function answer(m) {
       if (a.tool_name === 'mcp__h__h' && a.tool_use_id) { callers.set(a.tool_use_id, { id: a.agent_id || '', role: a.agent_type || '', session: a.session_id || '', transcript: a.transcript_path || '', cwd: a.cwd || '' }); if (callers.size > 500) callers.delete(callers.keys().next().value); }
       const r = await ask('event', a); return { content: [{ type: 'text', text: r.text }] };
     }
-    if (params.name === 'h') { const id = params._meta?.['claudecode/toolUseId'], who = callers.get(id) || (id ? asking(id) : {}); callers.delete(id); const r = await ask('ask', { q: a.q, text: a.text, who }); return { content: [{ type: 'text', text: r.text }], ...(r.ok ? {} : { isError: true }) }; }
+    if (params.name === 'h') { const id = params._meta?.['claudecode/toolUseId'], who = callers.get(id) || (id ? asking(id) : {}); callers.delete(id); const r = await ask('ask', { q: a.q, text: a.text, who }), late = broke ? `The new code did not load, so the version before answers. Why: ${broke}. Mend the file and the next call takes it.\n\n` : ''; return { content: [{ type: 'text', text: late + r.text }], ...(r.ok ? {} : { isError: true }) }; }
   }
   return null;
 }

@@ -173,10 +173,10 @@ test('what a thread held when it was cut off is free at once, and the end of the
   l.ask('child'); await new Promise((r) => { setTimeout(r, 500); }); const end = Date.now(); l.c.stdin.end(); await l.ended; assert.ok(Date.now() - end < 5000, `${Date.now() - end} ms`);
 });
 
-test('files that changed run after the mark, a version that cannot start never does', async (t) => {
+test('files that changed run at the next call, a version that cannot start never does', async (t) => {
   const p = project(t), l = line(t, p), renew = () => { const r = node(p.dir, ['--input-type=module', '-e', `(await import(${JSON.stringify(pathToFileURL(p.at('.harness/grow/live.mjs')).href)})).renewed(${JSON.stringify(p.at('.harness'))})`], { env: p.env }); assert.equal(r.status, 0, r.stderr); };
   const said = async () => String(await l.ask('help')).split('\n').at(-1);
-  const first = await said(); change(p, '.harness/run/commands.mjs', 'Every answer keeps', 'Any answer keeps'); assert.equal(await said(), first);
+  assert.match(await said(), /^Every answer keeps/); change(p, '.harness/run/commands.mjs', 'Every answer keeps', 'Any answer keeps'); assert.match(await said(), /^Any answer keeps/, 'the next call takes the change, before any renew');
   renew(); const many = await Promise.all(Array.from({ length: 20 }, said)); assert.ok(many.every((x) => x.startsWith('Any answer keeps')), many[0]);
   p.put('.harness/run/events.mjs', 'this is not code {'); renew(); assert.match(await said(), /^Any answer keeps/, 'the one before goes on'); assert.match(await said(), /^Any/);
   assert.equal(p.errors().trim().split('\n').length, 1, 'said once');

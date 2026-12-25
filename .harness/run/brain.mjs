@@ -2,7 +2,7 @@
 // can take its place between two calls, and a mistake in here never takes the connection down.
 import fs from 'node:fs';
 import path from 'node:path';
-import { parentPort } from 'node:worker_threads';
+import { parentPort, workerData } from 'node:worker_threads';
 import { HOLDER } from '../core/util.mjs';
 import { refresh } from '../lead/panel.mjs';
 import { blind } from './blind.mjs';
@@ -21,5 +21,6 @@ parentPort.on('message', async ({ id, kind, data }) => {
 });
 // Everything the first event would have to wait for is read before this counts as ready. On a busy computer that takes seconds,
 // and whoever is only slow must not pass for one that hangs.
-await Promise.all(fs.readdirSync(path.join(import.meta.dirname, 'systems')).map((f) => import(`./systems/${f}`).catch((e) => logError(e, `brain ${f}`))));
+// A reload (a working brain still answers) rethrows a broken system, so the version before goes on; a cold start keeps the systems that loaded.
+await Promise.all(fs.readdirSync(path.join(import.meta.dirname, 'systems')).map((f) => import(`./systems/${f}`).catch((e) => { logError(e, `brain ${f}`); if (workerData?.reload) throw e; })));
 parentPort.postMessage({ ready: true, holder: HOLDER });
