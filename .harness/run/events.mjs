@@ -14,13 +14,13 @@ const ORDER = {
   SessionStart: ['human.start', 'minds.start', 'work.start'],
   UserPromptSubmit: ['takeover.said', 'human.said', 'minds.said', 'pace.said'],
   PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
-  PostToolUse: ['work.after', 'human.after', 'pace.after'],
+  PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after'],
   PostToolUseFailure: ['minds.failed', 'work.failed'],
   SubagentStart: ['minds.born'],
   SubagentStop: ['human.judged', 'minds.report'],
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
   Interrupt: ['human.interrupt'],
-  StopFailure: ['pace.limit'],
+  StopFailure: ['pace.limit', 'minds.cutOff'],
   PreCompact: ['minds.condense', 'work.condense'],
 };
 const loaded = new Map();
@@ -64,6 +64,8 @@ export async function handle(input) {
         if (once(e.session_id || 'none', `error ${step} ${String(error?.message || error)}`)) system_ = `The harness hit an error in ${step} and let this pass unchecked: ${error?.message || error}. Details: h doctor`;
       }
     }
+    // What was given out for a step that does not run after all comes back.
+    if (result?.deny) for (const undo of e.undo) try { undo(); } catch (error) { logError(error, `${e.name} undo`); }
     return answer(e, system_ ? { ...result, system: [system_, result?.system].filter((x, i, a) => x && a.indexOf(x) === i).join('\n') } : result);
   });
 }

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { declarations, openIndex } from '../know/index.mjs';
 import { abs, appendLine, globRe, HOME, isInside, plural, read, readLines, rel, ROOT, slash, STATE, write } from '../core/util.mjs';
 import { byId } from './bank.mjs';
+import { everyone, nothing, takers } from './places.mjs';
 
 export const STARTS = path.join(STATE, 'births.jsonl');
 const CHANGES = path.join(STATE, 'changes.jsonl'), HOUR = 36e5;
@@ -105,13 +106,13 @@ export async function changed(f, hunks, was) {
 // Who is at work, and who was started by whom, those included who have finished.
 function lines(session) {
   const busy = new Set(), parent = new Map();
-  for (const e of readLines(path.join(STATE, 'agents.jsonl'))) { if (session && e.session !== session) continue; if (e.what === 'start') { busy.add(e.id); if (e.parent) parent.set(e.id, e.parent); } else if (e.what === 'stop' || e.what === 'cut') busy.delete(e.id); }
+  for (const [id, a] of everyone()) { if (session && a.session !== session) continue; if (a.on) busy.add(id); if (a.parent) parent.set(id, a.parent); }
   const up = (id) => { const out = new Set(); for (let x = id; x && !out.has(x); x = parent.get(x)) out.add(x); return out; };
   return { busy, up, kin: (a, b) => up(a).has(b) || up(b).has(a) };
 }
 // Everybody who holds ground right now: at work with a brief that names it, or with changes in a copy that still exists.
 export function held(session, { busy } = lines(session)) {
-  const rows = readLines(STARTS), born = new Map(rows.filter((x) => x.born).map((x) => [x.born, x.id])), gone = new Set(rows.map((x) => x.gone).filter(Boolean)), out = new Map();
+  const rows = readLines(STARTS), born = takers(), gone = nothing(), out = new Map();
   const at = (id, x = {}) => { if (!out.has(id)) out.set(id, { id, name: byId(id)?.name || x.name || '', task: x.about || x.task || '', claims: [], changes: [], open: busy.has(id) }); return out.get(id); };
   for (const x of rows) {
     if (!x.ground || gone.has(x.use) || (session && x.session !== session)) continue;

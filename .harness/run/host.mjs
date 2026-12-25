@@ -3,6 +3,8 @@ import path from 'node:path';
 import { rel, sha, STATE, write } from '../core/util.mjs';
 import { isHarnessCommand } from '../prove/guard.mjs';
 
+// The roles the app brings along itself, and what it takes when none is named.
+export const APPS = /^(?:|general-purpose|claude|Explore|Plan|statusline-setup|output-style-setup|claude-code-guide)$/;
 const CAP = 10000; // The app cuts what a hook adds to a conversation at 10,000 characters.
 export const fit = (t) => { if (t.length <= CAP) return t; const f = path.join(STATE, 'long', `${sha(t)}.txt`); write(f, t); const end = `\n(It goes on in ${rel(f)})`; return t.slice(0, CAP - end.length) + end; };
 const parsed = (v) => { if (typeof v !== 'string' || !/^\s*[[{"]/.test(v)) return v; try { return JSON.parse(v); } catch { return v; } };
@@ -13,7 +15,7 @@ const commandIn = (a) => { const v = ['command', 'cmd', 'script', 'shell_command
 export function understand(i) {
   const args = parsed(i.tool_input) || {}, tool = i.tool_name || '';
   const shell = /^(?:Bash|PowerShell|Monitor)$/.test(tool), command = tool === 'mcp__h__h' ? '' : commandIn(args), own = tool === 'mcp__h__h' || (shell && isHarnessCommand(command, { stdin: !i.agent_id }));
-  return { ...i, name: i.hook_event_name, tool, args: typeof args === 'object' ? args : {}, result: parsed(i.tool_response), shell, command, own, who: i.agent_id || i.session_id, main: !i.agent_id, role: i.agent_type || '', interrupted: i.is_interrupt === true || i.is_interrupt === 'true', notes: [],
+  return { ...i, name: i.hook_event_name, tool, args: typeof args === 'object' ? args : {}, result: parsed(i.tool_response), shell, command, own, who: i.agent_id || i.session_id, main: !i.agent_id, role: i.agent_type || '', interrupted: i.is_interrupt === true || i.is_interrupt === 'true', notes: [], undo: [],
     caller: { id: i.agent_id || '', role: i.agent_type || '', session: i.session_id || '', transcript: i.transcript_path || '', cwd: i.cwd || '' } };
 }
 // What the systems decided, in the app's words.

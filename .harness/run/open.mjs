@@ -11,6 +11,8 @@ const load = () => ({ served: {}, open: {}, ...readJson(FILE, {}) });
 const recent = (l) => Object.fromEntries(Object.entries(l).filter(([, t]) => Date.now() - t < 30 * DAY));
 // Silent for a day: it is probably closed. If it speaks again, it is back at once, because its messages always arrive.
 export const anyOpen = () => Object.values(load().open).some((t) => Date.now() - t < DAY);
+// Whether this conversation began under the harness, so that everything the harness brings along is there for it.
+export const served = (id) => !!load().served[id];
 // The app needs a moment to pick up new hooks, and in that moment nothing is guarded. So where conversations were held before
 // the harness, commands come first, and the first message finds everybody at their post.
 export function arrive() {

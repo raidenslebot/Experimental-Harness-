@@ -8,6 +8,8 @@ import { MessageChannel, receiveMessageOnPort, Worker } from 'node:worker_thread
 import { copyHarness, node } from '../grow/gate.mjs';
 
 const SOURCE = path.resolve(import.meta.dirname, '..');
+// Whoever runs the tests may sit in a conversation of the app. What is tested must not take that one for its own.
+for (const k of ['CLAUDECODE', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_PID', 'HARNESS_CALLER']) delete process.env[k];
 // Only for the tests. In real use tier 1 decides these.
 const DECIDED = {
   'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000,
@@ -67,7 +69,7 @@ export function project(t, files = {}, { values = VALUES, own = {}, git = false,
   put('.harness/project.json', JSON.stringify({ name: 'Test', harness: 'Test Harness', goals: 'Pass.', ...own }));
   if (Object.keys(values).length) put('.harness/ledger/values.jsonl', `${Object.entries(values).map(([name_, value]) => JSON.stringify({ at: '2026-01-01T00:00:00Z', name: name_, value, why: 'test', by: 'test' })).join('\n')}\n`);
   for (const [f, text] of Object.entries(files)) put(f, text);
-  const env = { HARNESS_QUIET: '1', CLAUDE_CONFIG_DIR: app, CLAUDE_CODE_SESSION_ID: '' };
+  const env = { HARNESS_QUIET: '1', CLAUDE_CONFIG_DIR: app };
   function run(cmd, args) { const r = node(dir, ['-e', 'const r=require("node:child_process").spawnSync(process.argv[1],process.argv.slice(2),{encoding:"utf8"});process.stdout.write(r.stdout||"");process.stderr.write(r.stderr||"");process.exitCode=r.status', cmd, ...args]); return `${r.stdout}${r.stderr}`; }
   if (git) { run('git', ['init', '-q', '-b', 'main']); fs.appendFileSync(at('.git/info/exclude'), '.harness/ledger/\n.harness/lessons/\n'); run('git', ['add', '-A']); run('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'start']); }
   // A command in a process of its own; returns what it printed, code says whether it succeeded.
@@ -86,14 +88,15 @@ export function project(t, files = {}, { values = VALUES, own = {}, git = false,
     const ask = (q, text = '', who = '', role = '') => { const r = live().ask('ask', { q, text, who: { id: who, role, session, transcript, cwd: dir } }); return Object.assign(new String(r.text), { code: r.ok ? 0 : 1 }); };
     // The app's note beside the record of a mind.
     const meta = (id, note) => { const f = agentFile(id).replace(/\.jsonl$/, '.meta.json'); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, JSON.stringify(note)); };
-    // Somebody comes to life as in the app: the call, the note, the record with the task, the start. by: { agent_id, agent_type }
-    const birth = (id, role, description = '', { prompt = 'Do it.', by = {} } = {}) => {
-      const use = `toolu_${id}`, refused = refusal(hook('PreToolUse', { tool_name: 'Agent', tool_use_id: use, tool_input: { subagent_type: role, description, prompt }, ...by }));
+    // Somebody comes to life as in the app: the step asks, the start names nobody's step, and only after it come the note, the
+    // record with the task, and the answer to the step, which says who came of it. by: { agent_id, agent_type }
+    const birth = (id, role, description = '', { prompt = 'Do it.\nChanges: nothing', by = {}, name: called = '' } = {}) => {
+      const use = `toolu_${id}`, call = { tool_name: 'Agent', tool_use_id: use, tool_input: { subagent_type: role, description, prompt, ...(called ? { name: called } : {}) }, ...by }, refused = refusal(hook('PreToolUse', call));
       if (refused) return { id, refused, told: '' };
-      // The app writes its note and the record only once the event is answered.
       const told = context(hook('SubagentStart', { agent_id: id, agent_type: role }));
-      meta(id, { agentType: role, toolUseId: use, description, spawnDepth: by.agent_id ? 2 : 1, ...(by.agent_id ? { parentAgentId: by.agent_id } : {}) });
+      meta(id, { agentType: role, toolUseId: use, description, spawnDepth: by.agent_id ? 2 : 1, ...(called ? { name: called } : {}), ...(by.agent_id ? { parentAgentId: by.agent_id } : {}) });
       lines(agentFile(id), [asked(prompt)]);
+      hook('PostToolUse', { ...call, tool_response: { status: 'async_launched', agentId: id } });
       return { id, refused: '', told };
     };
     let n = 0;

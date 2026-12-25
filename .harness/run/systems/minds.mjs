@@ -4,42 +4,64 @@ import { agentFile, agentMeta, follow } from '../../core/transcript.mjs';
 import { appendLine, readLines, short, STATE, plural } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import * as bank from '../../lead/bank.mjs';
+import * as places from '../../lead/places.mjs';
 import { budgetFor, count } from '../../lead/meter.mjs';
-import { claimed, met, places, STARTS, told } from '../../lead/ground.mjs';
+import { claimed, met, places as grounds, STARTS, told as overlap } from '../../lead/ground.mjs';
 import { noteAgent, stopped } from '../../lead/minds.mjs';
 import { relevant } from '../../prove/lessons.mjs';
 import { checkText } from '../../prove/check.mjs';
 import { pack } from '../../know/search.mjs';
 import { packet } from '../../human/review.mjs';
 import { line as voice } from '../../human/voice.mjs';
-import { once, post, quiet, times } from '../memo.mjs';
+import { APPS } from '../host.mjs';
+import { logError, once, post, quiet, times } from '../memo.mjs';
+import { served } from '../open.mjs';
 import path from 'node:path';
 
 const OURS = ['manager', 'worker', 'artist', 'dreamer'];
+// All that anybody tells the judge. It gets the messages from the harness, so no word can colour what it thinks of them.
+const JUDGE = 'Read and score.';
 const EXPECTED = STARTS;
 const who = (e) => ({ id: e.agent_id, session: e.session_id, transcript: e.transcript_path });
 const nameIn = (d) => { const n = /^([^:]{2,40}):/.exec(d || '')?.[1]; return n ? [...bank.named().values()].find((m) => m.name.toLowerCase() === n.trim().toLowerCase() && !['deleted', 'merged'].includes(m.state)) : null; };
 
-export async function start(e) { e.notes.push(await quiet('rearm', () => bank.rearm(who(e)))); return null; }
+export async function start(e) { e.notes.push(await quiet('rearm', () => bank.rearm(who(e), /^(?:startup|resume)$/.test(e.source || '')))); return null; }
 export async function said(e) { e.notes.unshift(await quiet('stopped', () => bank.stoppedByHand(who(e)))); return null; }
 
+// Gives out a place for this step, and takes it back if something else refuses the step after all. Where nobody can count,
+// nobody new begins: who is at work already goes on.
+async function place(e, role, more = {}) {
+  let full; const session = e.session_id;
+  try { full = bank.take(role, { use: e.tool_use_id, parent: e.agent_id || '', session, transcript: e.transcript_path || '', ...more }); } catch (error) { logError(error, 'slots'); full = `Nobody can say right now how many are at work (${error?.message || error}), so nobody new begins. What is wrong: h doctor`; }
+  if (full) return { kind: 'slots', deny: full };
+  e.undo.push(() => places.back(e.tool_use_id, session));
+  return null;
+}
 export async function before(e) {
   if (e.tool === 'SendMessage') {
     const to = bank.address(e.args.to);
     if (to.deny) return { kind: 'address', deny: to.deny };
+    if (places.everyone().get(to.to)?.role === 'judge') return { kind: 'judge-alone', deny: 'Nobody talks to the judge: it reads the messages of the human and nothing else. If a reading is due, start a new one with the brief "Read and score."' };
     // New work for somebody who is there already takes ground too, once it says which.
-    if (claimed(e.args.message)) { const land = await quiet('ground', () => ground(e, e.args.message, to.to, `to ${to.to}`), {}); if (land.deny) return { kind: 'ground', deny: land.deny }; appendLine(EXPECTED, { t: Date.now(), id: to.to, name: to.mind?.name || '', parent: e.agent_id || '', task: e.args.message, use: e.tool_use_id, session: e.session_id, ground: land.mine }); }
+    const land = claimed(e.args.message) ? await quiet('ground', () => ground(e, e.args.message, to.to, `to ${to.to}`), {}) : null; if (land?.deny) return { kind: 'ground', deny: land.deny };
     if (to.mind && !bank.working().has(to.to)) { bank.clearRest(to.to); }
+    // Whoever has no name gave the place back with the report. A message wakes them, so they need one again.
+    if (!to.mind && to.rests) { const no = await place(e, to.rests.role, { id: to.to, parent: to.rests.parent || '' }); if (no) return { ...no, deny: `${to.to} rests, and this message would wake them. ${no.deny}` }; }
+    if (land) appendLine(EXPECTED, { t: Date.now(), id: to.to, name: to.mind?.name || '', parent: e.agent_id || '', task: e.args.message, use: e.tool_use_id, session: e.session_id, ground: land.mine });
     return to.to !== e.args.to ? { input: { ...e.args, to: to.to } } : null;
   }
   if (e.tool !== 'Agent') return null;
   const a = e.args, role = a.subagent_type || '', me = e.agent_id || '';
   if (role === 'fork' && !['worker', 'dreamer'].includes(e.role)) return { kind: 'fork', deny: `A split inherits everything the one who splits has taken in, at that seat's price. Let a worker learn the field first and split itself: its halves cost a hundredth of a fresh start.` };
+  // The app's own roles work outside the harness: no measure, no check, no memory. The mod in the app hides them, and where it
+  // isn't loaded the same holds here. A conversation that is older than the harness has no others; there they count as workers.
+  if (APPS.test(role) && served(e.session_id)) return { kind: 'role', deny: `${role ? `"${role}" is one of the app's own roles` : 'Without a role the app takes one of its own'}: nobody would measure it, check its report or remember what it learned. Start a worker for one task, or a manager for anything larger.` };
   const m = nameIn(a.description);
-  if (m?.state === 'banked') return { kind: 'address', deny: `${m.name} is in the bank with all they know. Wake them: h arm ${m.name}` };
+  if (m?.state === 'banked' && !m.light) return { kind: 'address', deny: `${m.name} is in the bank with all they know. Wake them: h arm ${m.name}` };
+  const full = await quiet('slots', () => bank.room(role, me, e.session_id));
+  if (full && !(await quiet('settle', () => places.settle(e.session_id), 0))) return { kind: 'slots', deny: full };
+  if (role === 'judge' && e.args.prompt !== JUDGE) return { input: { ...a, prompt: JUDGE } };
   if (OURS.includes(role)) {
-    const full = await quiet('slots', () => bank.room(role, me, e.session_id));
-    if (full) return { kind: 'slots', deny: full };
     // Somebody who knows this field already should not lie there while a stranger learns it from nothing.
     if (!m && e.main) { const known = await quiet('match', () => bank.match(`${a.description || ''} ${a.prompt || ''}`, role), []); if (known.length && once(e.session_id, `match ${known[0].name} ${a.description}`)) return { kind: 'known', deny: `${known[0].name} knows this field (${known[0].field}, ${plural(known[0].reports.length, 'report')}, ${bank.stateOf(known[0])}). ${known[0].state === 'banked' ? `h arm ${known[0].name}, then SendMessage` : `SendMessage to "${known[0].name}"`}. If it has to be somebody new, start again.` }; }
   }
@@ -47,61 +69,63 @@ export async function before(e) {
   if (bad.length) return { kind: 'brief-returned', deny: `The brief points to things that don't exist, and the mind would build on them. Fix them (if something is to be created, say so in that line) and start again:\n- ${bad.join('\n- ')}` };
   const land = ['manager', 'worker', 'fork'].includes(role) ? await quiet('ground', () => ground(e, a.prompt, '', a.description), {}) : {};
   if (land.deny) return { kind: 'ground', deny: land.deny };
-  appendLine(EXPECTED, { t: Date.now(), role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id, session: e.session_id, ground: land.mine, near: land.near, about: a.description || '' });
+  const no = await place(e, role, { name: m?.name || '' }); if (no) return no;
+  appendLine(EXPECTED, { t: Date.now(), session: e.session_id, role, name: m?.name || '', parent: me, task: a.prompt || '', use: e.tool_use_id, ground: land.mine, near: land.near, about: a.description || '' });
   return null;
 }
 // What a brief may change against what others hold. It speaks once about the same thing: whoever starts again has decided.
 async function ground(e, text, self, about) {
-  const names = claimed(text), { places: mine, unclear } = names ? await places(names) : { places: [], unclear: [] }, { same, near, others } = met(mine, { session: e.session_id, giver: e.agent_id || '', self });
+  const names = claimed(text), { places: mine, unclear } = names ? await grounds(names) : { places: [], unclear: [] }, { same, near, others } = met(mine, { session: e.session_id, giver: e.agent_id || '', self });
   if (unclear.length && once(e.session_id, `ground unclear ${unclear}`)) return { deny: `What may be changed has to be one place each:\n- ${unclear.join('\n- ')}` };
-  if (same.length && once(e.session_id, `ground ${about} ${told(same)}`)) return { deny: `Somebody is there already:\n- ${told(same).join('\n- ')}\nGive this to them (SendMessage), start it after their report, or cut it so that each has declarations of its own: two in one file, each in its own part, hardly ever collide. If it has to be both at once, start again.` };
-  if (!names && others.length && once(e.session_id, 'ground unsaid')) return { deny: `${told(others.map((who) => ({ who, on: ['at work'] }))).join('\n')}\nThis brief doesn't say what it may change, so nobody sees whether it gets in their way. Add a line "Changes: " with files, file#Name or patterns such as src/ui/** ("nothing" if it only reads), and start again.` };
-  return { mine, near: told(near) };
+  if (same.length && once(e.session_id, `ground ${about} ${overlap(same)}`)) return { deny: `Somebody is there already:\n- ${overlap(same).join('\n- ')}\nGive this to them (SendMessage), start it after their report, or cut it so that each has declarations of its own: two in one file, each in its own part, hardly ever collide. If it has to be both at once, start again.` };
+  if (!names && others.length && once(e.session_id, 'ground unsaid')) return { deny: `${overlap(others.map((who) => ({ who, on: ['at work'] }))).join('\n')}\nThis brief doesn't say what it may change, so nobody sees whether it gets in their way. Add a line "Changes: " with files, file#Name or patterns such as src/ui/** ("nothing" if it only reads), and start again.` };
+  return { mine, near: overlap(near) };
 }
-export async function failed(e) { if (e.tool === 'Agent' && e.tool_use_id) appendLine(EXPECTED, { t: Date.now(), gone: e.tool_use_id }); return null; }
-// Starts that were asked for and those that came to life. The app says who was born, but not from which call: its own note on
-// a mind, which names the call, is written after this event. With one start open there is nothing to mix up; with several the
-// mind learns at its first step who it is, and there the app's note also puts right what was taken for granted here.
-const HOUR = 36e5;
-function starts() {
-  const rows = readLines(EXPECTED), of = new Map(rows.filter((x) => x.born).map((x) => [x.id, x.born])), taken = new Set(of.values()), asked = rows.filter((x) => x.use && !x.born);
-  return { of, all: asked, open: (role, session) => asked.filter((x) => x.role === role && !taken.has(x.use) && (!x.session || x.session === session) && Date.now() - x.t < HOUR) };
-}
-const claim = (e, use) => appendLine(EXPECTED, { t: Date.now(), born: use, id: e.agent_id });
-async function identity(e, m, parent, task, near) {
-  if (m && m.id !== e.agent_id) await quiet('born', () => bank.born(m.name, who(e)));
-  e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${parent ? ` Your lead is ${bank.byId(parent)?.name || parent}.` : ''}`);
-  if (near?.length) e.notes.push(`In the same files, each in a part of their own: ${near.join('; ')}. Leave those parts to them.`);
-  // What the index knows about the names in the task saves the first round of looking.
-  if (task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(task, { budget: value('pack.size'), quiet: true })));
-}
-const named = (x) => (x?.name ? bank.named().get(x.name.toLowerCase()) : null);
-export async function born(e) {
-  const role = e.role, s = starts(), open = s.open(role, e.session_id), meta = agentMeta(e.transcript_path, e.agent_id);
-  const x = meta?.toolUseId ? s.all.find((y) => y.use === meta.toolUseId) : open.length === 1 ? open[0] : null, parent = meta?.parentAgentId || x?.parent || '';
-  if (x) claim(e, x.use);
-  await quiet('minds', () => noteAgent('start', { ...e, agent_type: role }, { parent, task: meta?.description || '' }));
-  if (role === 'judge') { e.notes.push(packet() || 'There is nothing to score.'); return null; }
-  if (!OURS.includes(role)) return null;
-  const most = budgetFor(role), m = nameIn(meta?.description) || named(x) || bank.byId(e.agent_id);
-  if (x || m) await identity(e, m, parent, x?.task, x?.near); else e.notes.push(`Who you are here and who leads you comes with your first step.`);
-  e.notes.push([most ? `Your budget: ${short(most)} tokens.` : '', config().orders[role] || ''].filter(Boolean).join(' '), voice(role, e.agent_id));
+// The step that started or woke somebody is over. If nobody came of it, the place is free again. If somebody did, the app names
+// them here, and only here it is certain who came from which step.
+export async function after(e) {
+  if (e.tool !== 'Agent' && e.tool !== 'SendMessage') return null;
+  const r = e.result && typeof e.result === 'object' ? e.result : {};
+  if (e.tool === 'SendMessage') { if (!r.resumedAgentId) places.back(e.tool_use_id, e.session_id); return null; }
+  if (!r.agentId) return null;
+  places.is(e.tool_use_id, r.agentId, { parent: e.agent_id || '', task: e.args.description || '', called: e.args.name || '' });
+  const m = nameIn(e.args.description); if (m && !m.ids.includes(r.agentId)) await quiet('born', () => bank.born(m.name, { ...who(e), id: r.agentId }));
   return null;
 }
-async function settle(e) {
-  const meta = agentMeta(e.transcript_path, e.agent_id);
-  if (!meta?.toolUseId || !once(e.agent_id, 'who')) return;
-  const s = starts(); if (s.of.get(e.agent_id) === meta.toolUseId) return;
-  const x = s.all.find((y) => y.use === meta.toolUseId), parent = meta.parentAgentId || x?.parent || '';
-  claim(e, meta.toolUseId);
-  await quiet('minds', () => noteAgent('start', { ...e, agent_type: e.role }, { parent, task: meta.description || '' }));
-  await identity(e, nameIn(meta.description) || named(x) || bank.byId(e.agent_id), parent, x?.task, x?.near);
+export async function failed(e) { if (e.tool === 'Agent' || e.tool === 'SendMessage') places.back(e.tool_use_id, e.session_id); return null; }
+// Several who are born at the same moment can't be told apart at once. The answer to their step, which says who is who, is on its
+// way; whoever it doesn't reach in this time learns at the first step who they are.
+const SOON = 1500, pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
+async function origin(e) {
+  for (const until = Date.now() + SOON; ;) { const use = places.origin(e.agent_id, e.role, e.session_id); if (use !== '' || Date.now() > until) return readLines(EXPECTED).findLast((x) => x.use === use) || null; await pause(10); }
 }
+// Who they are, whom they belong to, and what the index knows about the names in their task, which saves the first round of
+// looking.
+async function told(e, x, again = false) {
+  const role = e.role, m = (x?.name && nameIn(`${x.name}:`)) || bank.byId(e.agent_id), most = budgetFor(role), lead = x?.parent || places.everyone().get(e.agent_id)?.parent;
+  if (m && !m.ids.includes(e.agent_id)) await quiet('born', () => bank.born(m.name, who(e)));
+  if (m && again) bank.woken(m.name);
+  return [m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} tokens.` : ''}${lead ? ` Your lead is ${bank.byId(lead)?.name || lead}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`,
+    x?.near?.length ? `In the same files, each in a part of their own: ${x.near.join('; ')}. Leave those parts to them.` : '',
+    x?.task && value('pack.size') !== null ? await quiet('pack', () => pack(x.task, { budget: value('pack.size'), quiet: true })) : ''];
+}
+export async function born(e) {
+  const role = e.role, again = places.everyone().has(e.agent_id), meta = agentMeta(e.transcript_path, e.agent_id);
+  if (!again && meta?.toolUseId) await quiet('origin', () => places.is(meta.toolUseId, e.agent_id, { parent: meta.parentAgentId || '', task: meta.description || '', called: meta.name || '' }));
+  await quiet('minds', () => noteAgent('start', { ...e, agent_type: role }, { task: meta?.description || '' }));
+  if (role === 'judge') { e.notes.push(packet() || 'There is nothing to score.'); return null; }
+  if (!OURS.includes(role)) return null;
+  const x = again ? null : await quiet('origin', () => origin(e), null);
+  if (x || again) { once(e.agent_id, 'who'); e.notes.push(...await told(e, x, again)); } else e.notes.push(`You are reached as ${e.agent_id}. Who you are here and who leads you comes with your first step.`);
+  e.notes.push(voice(role, e.agent_id));
+  return null;
+}
+// Whoever could not be told at the birth who they are. Somebody who answers without taking a step is somebody all the same.
+const late = async (e) => (places.everyone().has(e.agent_id) && once(e.agent_id, 'who') ? told(e, await quiet('origin', () => origin(e), null)) : []);
 // At the first step the task is on record: what was proven here before and is close to it comes along.
 export async function first(e) {
-  if (e.main || !OURS.includes(e.role)) return null;
-  await quiet('who', () => settle(e));
-  if (!once(e.agent_id, 'lessons')) return null;
+  if (e.main || !OURS.includes(e.role) || !once(e.agent_id, 'lessons')) return null;
+  e.notes.push(...await late(e));
   const task = follow(agentFile(e.transcript_path, e.agent_id)).prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [];
   if (!found.length) return null;
   count('lessons', { n: found.length });
@@ -109,9 +133,8 @@ export async function first(e) {
   return null;
 }
 export async function report(e) {
-  // Somebody who answered without taking a step is somebody all the same.
-  if (OURS.includes(e.role)) await quiet('who', () => settle({ ...e, notes: [] }));
   const text = e.last_assistant_message || '', role = e.role;
+  if (OURS.includes(role)) await quiet('who', () => late(e));
   if (OURS.includes(role) && text.trim() && value('report.returns') !== null) {
     const f = follow(e.agent_transcript_path || agentFile(e.transcript_path, e.agent_id));
     const bad = await quiet('check', () => checkText(text, { cwd: e.cwd, calls: f.calls, status: true }), []);
@@ -125,6 +148,15 @@ export async function report(e) {
   await quiet('minds', () => stopped(e, status));
   const m = bank.byId(e.agent_id);
   if (m) await quiet('bank', () => bank.reported(m, who(e), status, text));
+  bank.clearRest(e.agent_id);
+  return null;
+}
+// Ended by the app in the middle, by a limit or an error. No report comes, but the place is free, and what they knew is kept.
+export async function cutOff(e) {
+  if (e.main || !e.agent_id) return null;
+  noteAgent('trouble', e, { text: `ended by the app: ${String(e.last_assistant_message || e.error || '').split('\n')[0].slice(0, 200)}` });
+  stopped(e, 'CUT OFF');
+  const m = bank.byId(e.agent_id); if (m) await quiet('keep', () => bank.keep(m.name, e.transcript_path, e.agent_id));
   bank.clearRest(e.agent_id);
   return null;
 }
