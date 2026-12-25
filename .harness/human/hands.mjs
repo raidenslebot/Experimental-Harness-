@@ -1,7 +1,8 @@
 // What an answer hands back to the human: a question, a request to click or confirm, an offer to choose, a wait for their word,
-// or a "tell me if" or "when you're here". A hit is a warning that quotes the sentence; it never refuses. Quoted text, code,
-// quoted lines and reports of what somebody else asked are no hits. A step that costs, reaches outside or cannot be undone
-// may be asked about, because there the human has to decide.
+// "your word needed", or a "tell me if" or "when you're here". A hit is a warning that quotes the sentence; it never refuses.
+// Quoted text, code, quoted lines and reports of what somebody else asked are no hits. A step that costs, reaches outside or
+// cannot be undone may be asked about, because there the human has to decide. What only the human can do may be named once
+// as a state; the same state named again is a hit.
 
 // Quoted spans keep their quote marks and lose their words, so that no punctuation inside them can end a sentence.
 const QUOTED = /"[^"\n]*"|“[^”\n]*”/g;
@@ -15,11 +16,14 @@ const REPORTED = /\b(?:asked|asks|wrote|writes|said|says|replied|replies|quoted|
 const KINDS = [
   ['tell me', /\b(?:tell|let) me (?:know )?(?:if|whether|which|what)\b/i],
   ['when you are here', /\bwhen you(?:'re| are)?\s+(?:here|back|free|around|at (?:your|the) (?:desk|computer|screen))\b|\bwhen you get back\b/i],
-  ['your word', /\b(?:wait(?:ing|s)?\s+(?:for|on)|await(?:ing)?|need|needs)\s+your\s+(?:word|go-ahead|go ahead|say-so|nod|approval|confirmation|sign-off|answer|reply|OK|okay)\b/i],
+  ['your word', /\b(?:wait(?:ing|s)?\s+(?:for|on)|await(?:ing)?|need|needs)\s+your\s+(?:word|go-ahead|go ahead|say-so|nod|approval|confirmation|sign-off|answer|reply|OK|okay)\b|\byour\s+word\s+(?:is\s+)?needed\b/i],
   ['shall I', /\bshall I\b/i],
   ['click or confirm', /\b(?:please|can you|could you|would you|just|kindly|go ahead and|you only need to)\s+(?:click|press|tap|confirm|approve)\b|\b(?:click|press|tap)\s+(?:the|on|yes|no|ok|allow|approve|confirm|it|this|that)\b|\b(?:say|reply|type|answer)\s+(?:yes|no|ok|go|approve|confirm)\b/i],
   ['offer to choose', /\b(?:would you (?:prefer|rather|like me to)|do you (?:prefer|want me to|want us to)|want me to (?:choose|pick)|which (?:one )?(?:do you|would you) (?:prefer|want|like|choose|pick)|you (?:choose|pick|decide)|the choice is yours|it(?:'s| is) your (?:choice|call|decision))\b/i],
 ];
+// A human-only step named as a state, not as a request. The first naming is allowed; the same state again is a hit.
+const STATE = /\bonly the human can\b|\b(?:still )?(?:waits|waiting) for the human to\b|\bthe human still (?:has|needs) to\b/i;
+const stateKey = (s) => s.toLowerCase().replace(/\s+/g, ' ').trim();
 
 // Each sentence of the answer, with the quoted spans and code taken out for the test but kept for the words shown.
 function sentences(text) {
@@ -35,14 +39,18 @@ function sentences(text) {
 
 // The sentences of an answer that hand a step back, with the kind of hand-back each one is.
 export function hands(text = '') {
-  const found = [];
+  const found = [], named = new Set();
   for (const s of sentences(String(text || ''))) {
     if (REPORTED.test(s.test) && !/\byou\b/i.test(s.test)) continue;
     if (WEIGHTY.test(s.test)) continue;
     if (/[?？]$/.test(s.test)) { found.push({ kind: 'question', sentence: s.shown }); continue; }
     const kind = KINDS.find(([, re]) => re.test(s.test));
     // "Nothing needs your approval" tells them nothing is waiting on them.
-    if (kind && !(kind[0] === 'your word' && /\b(?:nothing|no|not|never|nobody)\b/i.test(s.test))) found.push({ kind: kind[0], sentence: s.shown });
+    if (kind && !(kind[0] === 'your word' && /\b(?:nothing|no|not|never|nobody)\b/i.test(s.test))) { found.push({ kind: kind[0], sentence: s.shown }); continue; }
+    if (!STATE.test(s.test)) continue;
+    const key = stateKey(s.test);
+    if (named.has(key)) found.push({ kind: 'repeated', sentence: s.shown });
+    else named.add(key);
   }
   return found;
 }
@@ -50,5 +58,5 @@ export function hands(text = '') {
 // The warning that goes out with the answer: it quotes each sentence and gives the way out, without refusing anything.
 export function warning(found) {
   if (!found.length) return '';
-  return `Warning: this answer hands a step back to the human. ${found.map((h) => `"${h.sentence.slice(0, 240)}" (${h.kind})`).join(' ')} If the step is safe to take, take it and report what was done; a question is only for a step that cannot be undone, costs money or reaches somebody outside.`;
+  return `Warning: this answer hands a step back to the human. ${found.map((h) => `"${h.sentence.slice(0, 240)}" (${h.kind})`).join(' ')} If the step is safe to take, take it and report what was done; a question is only for a step that cannot be undone, costs money or reaches somebody outside. What only the human can do is named once as a state.`;
 }
