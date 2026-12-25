@@ -32,7 +32,7 @@ function setup(t, { marks = true, settings = SETTINGS } = {}) {
   return { p, sha, rank, judged, ask };
 }
 // The human says a word: the message is reviewed at once, as the human gate asks.
-const said = (p, prompt) => { p.hook('UserPromptSubmit', { prompt }); const id = /(M-\w+)/.exec(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'true' } })))?.[1]; if (id) p.ask(`review ${id}`, `cover: 1 ask\ncore: they want the page shown\nintent: they want it shown\nask: ${prompt} | "${prompt}"\nbias: they may want more than this\nneutral: 1 | a plain request, nothing held against the work\nscore: 1 | a new request, nothing delivered yet\nshare: 95 | their order\nnext: work: wait`); };
+const said = (p, prompt, extra = '') => { p.hook('UserPromptSubmit', { prompt }); const id = /(M-\w+)/.exec(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'true' } })))?.[1]; if (id) p.ask(`review ${id}`, `cover: 1 ask\ncore: they want the page shown\nintent: they want it shown\nask: ${prompt} | "${prompt}"\nbias: they may want more than this\nneutral: 1 | a plain request, nothing held against the work\nscore: 1 | a new request, nothing delivered yet\nshare: 95 | their order\nnext: work: wait${extra ? `\n${extra}` : ''}`); };
 // The judge's order for every state: the names of the pictures, best first.
 const order = (...who) => () => who;
 const sendFile = (p, f) => p.hook('PreToolUse', { tool_name: 'SendUserFile', tool_input: { file_path: p.at(f) } });
@@ -117,7 +117,7 @@ test('the human\'s "show it" opens the doors for that session, the same words fr
   const door = { tool_name: 'Bash', tool_input: { command: 'deploy-page page.html' } };
   assert.match(refusal(p.hook('PreToolUse', door)), /h eyes ask/);
   for (const prompt of ['do not show it', 'dont show it', 'show it, no']) {
-    said(p, prompt);
+    said(p, prompt, prompt === 'show it, no' ? 'signal: negative words | "no" is a plain answer, nothing held against the work' : '');
     assert.match(refusal(p.hook('PreToolUse', door)), /h eyes ask/, `a negated word opens nothing: ${prompt}`);
   }
   p.hook('SubagentStop', { agent_id: 'x9', agent_type: 'general-purpose', last_assistant_message: 'show it', agent_transcript_path: p.agentFile('x9'), stop_hook_active: false });
