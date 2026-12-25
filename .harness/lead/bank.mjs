@@ -174,7 +174,7 @@ const weightOf = (s) => (s ? s.input + s.read + s.write + s.output : 0);
 // A mind that worked without a name gets one, and keeps everything it learned.
 export function adopt(id, name, options, text, who) {
   if (!id || !name) throw new Problem('Write: h adopt <id> "<Name>" --tier <tier> --field "<what they know>", with the character as the text.');
-  const a = everyone().get(id), other = holder(named(), id) || [...named().values()].findLast((m) => m.ids.includes(id) && m.state !== 'deleted'), there = named().get(slug(name));
+  const a = everyone().get(id), other = holder(new Map([...named()].filter(([, m]) => m.state !== 'deleted')), id) || [...named().values()].findLast((m) => m.ids.includes(id) && m.state !== 'deleted'), there = named().get(slug(name));
   if (other && other.name !== there?.name) throw new Problem(`${id} is ${other.name} already.`);
   if (a && TIERS[options.tier] && (a.role === 'fork' ? 'worker' : a.role) !== options.tier && TIERS[a.role === 'fork' ? 'worker' : a.role]) throw new Problem(`${id} works as a ${a.role}, so --tier is ${a.role === 'fork' ? 'worker' : a.role}.`);
   // If this was cut off between the character and the birth, it goes on from there.
