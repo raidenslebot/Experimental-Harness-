@@ -34,6 +34,7 @@ From the root, Node 22.13 or later and git:
 On a slow computer run the files in four to six heaps side by side. A fault test: copy its file from `notes/faults/` into `.harness/tests/` and run `node --test` on it.
 
 ## Rules that hold
+- A harness made from this one for a project is its child: identical, but for one folder of its own under `.harness/adapters/`. Core, panel and page are the same code everywhere.
 - No fixed values: tier 1 decides them. `score.drift` has none yet, so calm messages earn nothing until it is set (`h values set`).
 - The human's Stop and stop orders always work. Never a blocking guard on Stop or Interrupt.
 - Only real numbers. What can't be measured says so.
