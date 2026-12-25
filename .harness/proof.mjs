@@ -56,6 +56,9 @@ function older(file, end, until) {
   return { lines: out, reached }
 }
 const OURS = /"command":"(?:h\/event|[^"]*\.harness[^"]*h\.mjs[^"]*)"/, PROGRAM = /^\s*<(?:task-notification|cross-session-message|agent-message|system-reminder|system-note|teammate-message|coordinator-relay|project_claude_message|relay|designer|wake|local-command|command-name|command-message|bash-|user-prompt-submit-hook)|^\s*\[(?:SYSTEM|MESSAGE FROM NON-USER|Request interrupted)|^\s*Caveat: The messages/
+// A command that the app carries out by itself (/harness, /reload-plugins) and the lines the app writes for itself are no work
+// of anybody, so they neither make a resting chat look busy nor count as something the harness should have heard.
+const idle = (x) => x.type === 'system' || x.type === 'attachment' || (x.type === 'assistant' && x.message?.model === '<synthetic>') || (x.type === 'user' && !(Array.isArray(x.message?.content) && x.message.content.some((b) => b.type === 'tool_result')) && (x.isMeta || /^\s*<(?:local-command|command-|bash-)|^\s*\[Request interrupted/.test(flat(x.message?.content))))
 function follow(file) {
   const st = stat(file), r = { file, at: 0, first: 0, steps: new Map(), said: [], refused: [], failed: [], results: new Map(), title: '', cwd: '', closed: false, lastText: '', usageAt: 0, effort: '', efforts: [], model: '', crashed: [], breaks: [], moves: [], runs: [], ends: [], heard: {}, short: false }
   if (!st) return r
@@ -66,7 +69,7 @@ function follow(file) {
     // Most of a record is of no interest here, and taking every line apart would be slow.
     if (/^\{"(?:type":"(?:api-|call-|tools-used|atis|last-prompt|file-history))/.test(l)) continue
     const x = parse(l); if (!x) continue
-    const t = time(x.timestamp); if (t) { r.at = Math.max(r.at, t); r.first ||= t }
+    const t = time(x.timestamp); if (t && !idle(x)) { r.at = Math.max(r.at, t); r.first ||= t }
     if (x.cwd) r.cwd ||= x.cwd
     if (x.type === 'custom-title' || x.type === 'ai-title') r.title = x.customTitle || x.aiTitle || x.title || r.title
     // The app itself moved this chat, for example because its safeguards stopped an answer.
@@ -181,9 +184,12 @@ guard('events', 'Every step passes through the harness', (say) => {
   if (deaf.length) return say('wrong', 'It crashes when the app calls it, and the work goes on without it: ' + deaf.join(', ') + '.', fell.slice(-4).map((x) => ago(x.t) + ', ' + x.event + ': ' + x.why), last(every.flatMap((c) => Object.values(c.heard))))
   const steps = every.flatMap((c) => [...c.steps.values()].filter((s) => s.t > SINCE && s.done && s.name !== 'mcp__h__event')).sort((a, b) => a.t - b.t), passed = steps.filter((s) => s.passed), after = steps.filter((s) => s.t > (passed.at(-1)?.t || 0))
   const sign = last(events.filter((e) => e.s || !String(e.k).startsWith('h ')).map((e) => time(e.t)), starts.map((e) => time(e.t)), messages.filter((m) => m.source !== 'import').map((m) => time(m.at)), time(around.answeredAt), list(path.join(STATE, 'seen')).map((d) => stat(path.join(STATE, 'seen', d.name))?.mtimeMs || 0)), touched = Math.min(sign || 0, last(list(STATE).filter((f) => f.isFile() && f.name !== 'panel.json' && !f.name.startsWith('index')).map((f) => stat(path.join(STATE, f.name))?.mtimeMs || 0)) || 0)
-  if (passed.length) {
-    if (after.length >= look.loopTimes) return say('wrong', 'The last ' + after.length + ' steps did not pass through it.', ['Last step that did: ' + ago(passed.at(-1).t), ...after.slice(-4).map((s) => s.name + ' ' + s.what)], passed.at(-1).t)
-    return say('works', passed.length + ' of ' + steps.length + ' steps in the last ' + look.proofHours + ' hours, the last one ' + ago(passed.at(-1).t) + '.', [...(every.some((c) => c.cut) ? ['Counted in the newest ' + look.tailMegabytes + ' MB of each chat.'] : []), ...(passed.length < steps.length ? ['The others: ' + [...new Set(steps.filter((s) => !s.passed).map((s) => s.name))].join(', ')] : [])], passed.at(-1).t)
+  // The app leaves a mark at a step only where the harness had something to say about it. So a step without a mark is no gap
+  // as long as the harness itself wrote something down at that step or later: every event it hears leaves its status anew.
+  const heard = last(every.flatMap((c) => Object.values(c.heard)), panel ? time(panel.at) : 0, sign), past = after.filter((s) => s.t > heard + 5000)
+  if (passed.length || steps.length) {
+    if (past.length >= look.loopTimes) return say('wrong', 'It heard nothing of the last ' + past.length + ' steps.', ['The last sign of it: ' + ago(heard), ...past.slice(-4).map((s) => s.name + ' ' + s.what)], heard)
+    if (heard) return say('works', 'It heard the newest step, ' + ago(last(steps.map((x) => x.done)) || heard) + '. ' + many(steps.length, 'step') + ' in the last ' + look.proofHours + ' hours.', [...(every.some((c) => c.cut) ? ['Counted in the newest ' + look.tailMegabytes + ' MB of each chat.'] : []), many(passed.length, 'step') + ' carry its own mark in the app’s record, because it had something to say there. The others it let pass in silence.'], heard)
   }
   if (!sign) return say(appAt ? 'off' : 'quiet', appAt ? 'Connected, but it has never heard anything from the app.' : 'Connected. No chat has been open here yet.')
   if (appAt - touched > look.lagMinutes * MIN) return say('wrong', 'The app worked ' + ago(appAt) + ', but the harness last heard something ' + ago(touched) + '.', [], touched)
