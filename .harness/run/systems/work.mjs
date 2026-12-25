@@ -142,7 +142,7 @@ const ruleWords = (a) => String(a.quote || a.text || '').trim();
 export function carried() {
   const rules = asks().filter((a) => a.t === 'rule' && a.state === 'open').map(ruleWords).filter(Boolean);
   const hand = resume() || '';
-  return ['Carry the handover state and every standing rule word for word. Leave out the rest of the conversation.', hand, rules.length ? `Standing rules, word for word:\n${rules.join('\n')}` : ''].filter(Boolean).join('\n');
+  return ['Carry the handover state and every standing rule word for word. Leave out the long rows of the conversation (messages and output that can be read again), and still carry what was agreed, what is under way and the next step.', hand, rules.length ? `Standing rules, word for word:\n${rules.join('\n')}` : ''].filter(Boolean).join('\n');
 }
 export async function condense(e) {
   if (e.main) {

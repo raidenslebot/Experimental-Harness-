@@ -35,6 +35,8 @@ test('after condensing every standing rule is still there word for word, with th
   for (const r of RULES) assert.ok(carried.includes(words(r)), r.quote);
   assert.ok(cost(carried) < MOST, `carried text costs ${cost(carried)}, not under ${MOST}`);
   assert.equal(carried.includes(LONG), false, 'the long preserved rows of the conversation are left out');
+  assert.equal(carried.includes('Leave out the rest of the conversation'), false, 'the carried text does not tell to leave out everything else');
+  for (const named of ['agreed', 'under way', 'next step']) assert.ok(carried.includes(named), `the carried text names ${named}`);
   p.lines(p.transcript, [{ type: 'system', subtype: 'compact_boundary', timestamp: new Date().toISOString(), compactMetadata: { trigger: 'auto', preTokens: 117000 } }]);
   const restart = [context(p.hook('SessionStart', { source: 'compact' }))];
   for (let i = 0; i < 20; i += 1) { const more = context(p.hook('PreToolUse', { tool_name: 'Read', tool_input: { file_path: p.at('a.js') } })); if (!more) break; restart.push(more); }
