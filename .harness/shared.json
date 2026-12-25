@@ -1,5 +1,5 @@
 {
   "files": ["**"],
   "not": ["state", "state/**", "library", "library/**", "ledger", "ledger/**", "lessons", "lessons/**", "adapters/local-*", "project.json", "base.json"],
-  "guarded": ["grow/gate.mjs", "grow/live.mjs", "core/git.mjs", "human/charter.json", "human/score.mjs", "shared.json", "host/roles/judge.md", "host/force/**", "run/systems/force.mjs"]
+  "guarded": ["grow/gate.mjs", "grow/rehearse.mjs", "grow/live.mjs", "core/git.mjs", "human/charter.json", "human/score.mjs", "shared.json", "host/roles/judge.md", "host/force/**", "run/systems/force.mjs"]
 }
