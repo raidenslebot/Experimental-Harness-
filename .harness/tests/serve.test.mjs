@@ -57,7 +57,8 @@ test('a thread that hangs costs one event its patience and nobody else anything'
   const stuck = l.ask('hang'), from = Date.now();
   assert.deepEqual(await l.event('PreToolUse', { tool_name: 'Read', tool_input: '{}' }), {}); assert.ok(Date.now() - from < 2500);
   assert.match(String(await l.ask('help')), /find <name>/);
-  assert.match(p.errors(), /took longer than 1 s/); l.c.kill(); await l.ended; assert.ok(stuck);
+  assert.match(p.errors(), /took longer than 1 s/); assert.match(String(await stuck), /Ask once more/, 'also whoever waits alone gets an answer');
+  l.c.stdin.end(); await l.ended;
 });
 
 test('files that changed run after the mark, a version that cannot start never does', async (t) => {
