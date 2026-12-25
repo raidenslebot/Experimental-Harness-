@@ -5,6 +5,7 @@ import { appendLine, readLines, short, STATE, plural } from '../../core/util.mjs
 import { value } from '../../core/values.mjs';
 import * as bank from '../../lead/bank.mjs';
 import { budgetFor, count } from '../../lead/meter.mjs';
+import { cutOff, sheet } from '../../lead/handover.mjs';
 import { noteAgent, stopped } from '../../lead/minds.mjs';
 import { relevant } from '../../prove/lessons.mjs';
 import { checkText } from '../../prove/check.mjs';
@@ -12,7 +13,7 @@ import { pack } from '../../know/search.mjs';
 import { packet } from '../../human/review.mjs';
 import { about } from '../../human/said.mjs';
 import { line as voice } from '../../human/voice.mjs';
-import { once, post, quiet, times } from '../memo.mjs';
+import { forget, once, post, quiet, times } from '../memo.mjs';
 import path from 'node:path';
 
 const OURS = ['manager', 'worker', 'artist', 'dreamer'];
@@ -21,6 +22,8 @@ const who = (e) => ({ id: e.agent_id, session: e.session_id, transcript: e.trans
 const nameIn = (d) => { const n = /^([^:]{2,40}):/.exec(d || '')?.[1]; return n ? [...bank.named().values()].find((m) => m.name.toLowerCase() === n.trim().toLowerCase() && !['deleted', 'merged'].includes(m.state)) : null; };
 
 export async function start(e) {
+  // The app itself has just begun, so nobody from before is still at work.
+  if (/^(?:startup|resume)$/.test(e.source)) e.notes.push(await quiet('cut off', () => cutOff(who(e))));
   e.notes.push(await quiet('rearm', () => bank.rearm(who(e))));
   return null;
 }
@@ -91,6 +94,8 @@ export async function first(e) {
   if (e.main || !OURS.includes(e.role)) return null;
   await quiet('who', () => settle(e));
   const file = agentFile(e.transcript_path, e.agent_id), f = follow(file);
+  // Their memory was condensed since the last step: what the summary may have left out comes back from the record.
+  if (f.compactions && once(e.agent_id, `condensed ${f.compactions}`)) { count('handover'); forget(e.agent_id, 'lessons'); e.notes.push(`Your memory was condensed. This is from the record of your own work, and it holds where a summary says something else (h recall me "<words>" finds the rest):\n${await quiet('handover', () => sheet(file))}`); }
   if (!once(e.agent_id, 'lessons')) return null;
   const task = f.prompt, found = task ? await quiet('lessons', () => relevant(task), []) : [], lessons = found.map((l) => l.text).join('\n');
   if (found.length) { count('lessons', { n: found.length }); e.notes.push(`Proven here before and close to this task (after use: h lessons helped <id>, or: h lessons wrong <id> "<why>"):\n${lessons}`); }

@@ -78,7 +78,7 @@ export const isAgentFile = (f) => /[\\/](?:subagents|workflows)[\\/]|[\\/]agent-
 // What is known about one conversation, kept in memory and brought up to date by reading only what was added. Of tier 1's own
 // conversation, which can go on for weeks, only what somebody asks for later is kept: which files, which commands, what it cost.
 const followed = new Map(), MOST = 200;
-const fresh = (file) => ({ from: 0, prompt: '', calls: [], byCall: new Map(), steps: new Map(), last: null, compactions: 0, title: '', slim: !isAgentFile(file) });
+const fresh = (file) => ({ from: 0, prompt: '', calls: [], byCall: new Map(), steps: new Map(), last: null, compactions: 0, title: '', heard: [], said: '', slim: !isAgentFile(file) });
 export function follow(file, each = null) {
   if (!fs.existsSync(file)) { followed.delete(file); return fresh(file); }
   const known = each ? null : followed.get(file) || recall(file), at = { from: known?.from || 0 }; let f = known || fresh(file);
@@ -122,7 +122,10 @@ const slim = (input) => Object.fromEntries(KEPT.filter((k) => typeof input?.[k] 
 function take(f, e) {
   const content = e.message?.content, at = Date.parse(e.timestamp) || 0;
   if (e.type === 'system' && e.subtype === 'compact_boundary') f.compactions += 1;
-  if (e.type === 'user' && !f.prompt && !e.isMeta) { const t = textOf(content); if (t && !(Array.isArray(content) && content.some((b) => b.type === 'tool_result'))) f.prompt = t; }
+  if (e.type === 'user' && !e.isMeta && !(f.slim && f.prompt)) { const t = textOf(content); if (t && !e.isCompactSummary && !(Array.isArray(content) && content.some((b) => b.type === 'tool_result'))) { if (!f.prompt) f.prompt = t; else f.heard.push({ at, text: t }); } }
+  // A message that reached somebody in the middle of their work.
+  if (!f.slim && e.type === 'attachment' && e.attachment?.type === 'queued_command' && e.attachment.commandMode !== 'task-notification') { const t = textOf(e.attachment.prompt); if (t) f.heard.push({ at, text: t }); }
+  if (!f.slim && e.type === 'assistant') { const t = (Array.isArray(content) ? content : []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(); if (t) f.said = t; }
   if (e.type === 'assistant' && e.message?.usage) {
     const s = f.steps.get(e.message.id) || { id: e.message.id, model: e.message.model, input: 0, read: 0, write: 0, hour: 0, output: 0, at, calls: 0 };
     higher(s, used(e.message.usage)); s.at = Math.max(s.at, at);
