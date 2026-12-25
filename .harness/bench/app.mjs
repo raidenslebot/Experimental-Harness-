@@ -19,8 +19,8 @@ function between(log, command) {
 
 const lines = (n, line) => Array.from({ length: n }, (_, i) => line(i)).join('\n');
 const FILES = { 'src/engine/parser.js': lines(60, (i) => `export function part${i}(a, b) {\n  return a + b + ${i};\n}`), 'src/engine/small.js': 'export const small = 1;\n', 'say.mjs': 'for (let i = 0; i < 900; i++) console.log(i === 500 ? "src/a.c:7: error: missing semicolon" : `compiling module ${i}`);\n', 'CLAUDE.md': '# Rules of this place\nKeep the borders.\n' };
-const TASK = { main: 'MAIN-TASK', worker: 'ONE-TASK', second: 'TWO-TASK', manager: 'LEAD-TASK', scout: 'LEARN-TASK', artist: 'DRAW-TASK', dreamer: 'DREAM-TASK', judge: 'JUDGE-TASK' };
-const REVIEW = 'cover: 1 ask\ncore: run the scenario\nintent: they want it done\nask: run the scenario | "run the scenario"\nbias: none\nscore: 1 | a new request, nothing delivered yet\nshare: 95 | below 200\nnext: harness: go on';
+const TASK = { main: 'MAIN-TASK', worker: 'ONE-TASK', second: 'TWO-TASK', manager: 'LEAD-TASK', scout: 'LEARN-TASK', artist: 'DRAW-TASK', dreamer: 'DREAM-TASK', judge: 'Read and score.' };
+const REVIEW = 'cover: 1 ask\ncore: run the scenario\nintent: they want it done\nask: run the scenario | "run the scenario"\nbias: they may want more than that\nneutral: 1 | a plain request, nothing held against the work\nscore: 1 | a new request, nothing delivered yet\nshare: 95 | below 200\nnext: harness: go on';
 const bash = (command) => ({ tool: 'Bash', input: { command, description: 'x' } }), h = (q, text) => ({ tool: 'mcp__h__h', input: { q, ...(text ? { text } : {}) } }), say = (text) => ({ say: text });
 const said = (b) => b.messages.map((m) => flat(m.content)).join('\n'), review = (b) => h(`focus harness "the proof"\nreview ${[...said(b).matchAll(/h review (M-\w{4}), with/g)].at(-1)?.[1]}`, REVIEW);
 const start = (role, task = TASK[role]) => ({ tool: 'Agent', input: { subagent_type: role, description: `${role}: the proof`, prompt: `${task} Look at \`src/engine/parser.js\`.\nChanges: nothing`, run_in_background: true } });

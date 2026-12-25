@@ -131,6 +131,8 @@ export function serve() {
 }
 // The conversation is over. A thread that waits for another program just then can't be ended, and the process would wait with it.
 async function leave() {
+  // Ended on purpose, so it is no error, and nobody else takes over.
+  if (brain) brain.gone = true;
   const all = await Promise.race([Promise.all([...threads].map((w) => w.terminate())), new Promise((done) => { setTimeout(done, 500); })]);
   if (all) process.exit(0); else process.kill(process.pid, 'SIGKILL');
 }
