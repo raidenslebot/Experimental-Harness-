@@ -27,6 +27,8 @@ const note = async ($, file, w) => { const old = await $.fs.read(file).catch(() 
 export const register = (on) => {
   // Rows that are already in the conversation stay as they are, or everything behind them would be paid for again.
   // From the next condensing on they come back light.
+  // The sign that the app loaded this mode: doctor shows when it last ran. Nothing is written when the state folder is not there.
+  on('session.start', async ($, e, next) => { await $.fs.write(`${await home($)}/.harness/state/light.json`, JSON.stringify({ at: Date.now(), on: true })).catch(() => {}); return next(e) })
   on('session.compact', async ($, e, next) => { if (!e.agentId) S.condensed = true; return next(e.agentId || e.instructions ? e : { ...e, instructions: KEEP }) })
   on('prompt.attachment', { type: 'skill_listing' }, async ($, e, next) => {
     const r = await next(e); if (e.agentId || !r.text) return r

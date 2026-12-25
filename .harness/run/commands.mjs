@@ -100,6 +100,7 @@ export const commands = {
   setup: { heavy: true, use: 'setup  makes this folder ready: settings, roles, the running process, the index', run: async () => (await part('setup')).setup() },
   doctor: { use: 'doctor  checks the installation', heavy: true, run: async () => (await part('setup')).doctor() },
   repair: { use: 'repair  writes everything the app reads again, from the harness\'s own sources', heavy: true, run: async () => (await part('setup')).repair() },
+  light: { use: 'light on | off  puts the light mode into the app, or takes it out again', heavy: true, run: async (a) => (await part('setup')).light(a._[0]) },
   test: { use: 'test [file]  the harness\'s own tests', heavy: true, run: async (a) => { const { node, TESTS } = await part('gate'); const r = node(ROOT, ['--test', '--test-reporter=tap', ...(a._.length ? a._ : [TESTS])]), out = `${r.stdout}`; const n = +/^# pass (\d+)/m.exec(out)?.[1]; if (r.status || !n) throw new Problem(out.split('\n').filter((l) => /^\s*(?:not ok|error:|code:|location:)/.test(l)).join('\n') || `${out}${r.stderr}`); return `${plural(n, 'test')} passed.`; } },
   // The human's own switch and window
   panel: { hidden: true, use: 'panel  everything at a glance, as data', run: async () => JSON.stringify((await import('../lead/panel.mjs')).panel()) },
