@@ -20,7 +20,7 @@ test('with less room the newest and what is to hold on come first, and the rest 
   say('Never paint the cellar.'); for (let i = 0; i < 60; i += 1) say(`Look at board number ${i} and at the nails in it.`); say('Go on with the roof.');
   const told = context(p.hook('SessionStart', { source: 'compact' }));
   assert.match(told, /last message:\n\S+ \([^)]+\): Go on with the roof\./); assert.match(told, /Never paint the cellar\./); assert.match(told, /board number 59/); assert.doesNotMatch(told, /board number 3 /); assert.match(told, /\d+ older statements of theirs are not shown here/);
-  assert.match(`${p.ask('said "board 3"')}`, /board number 3 /);
+  assert.match(`${p.ask('said "board 3"')}`, /^\S+ \([^)]+\): Look at board number 3 /);
 });
 test('rules, requests and answers come back in the words they were said in', (t) => {
   const p = project(t);
@@ -37,6 +37,13 @@ test('what the human chose or wrote inside a step is on record, and an answer ho
   p.lines(p.transcript, [user('The user doesn\'t want to proceed with this tool use. To tell you how to proceed, the user said:\nnot that one, take the short ladder')]);
   assert.match(p.hook('Stop', { last_assistant_message: 'Good.' }).reason, /waits for its review/, 'a refusal with words is a message like any other');
   assert.deepEqual(rows(p, 'messages').map((m) => m.text), ['Asked "Which wood?" they answered: Oak, but only from the north', 'not that one, take the short ladder']);
+});
+test('what comes onto the record late stands where it was said, not where it was found', (t) => {
+  const p = project(t, { 'old.jsonl': ['the first board', 'the second board'].map((text, i) => JSON.stringify({ at: `2026-01-01T0${i}:00:00Z`, text })).join('\n') });
+  p.hook('UserPromptSubmit', { prompt: 'And now the roof.' }); p.ask('human import old.jsonl');
+  // The same conversation, read again from the start: older words of its own.
+  p.lines(p.at('.harness/ledger/human/messages.jsonl'), [{ id: 'M-late', at: '2026-01-02T00:00:00Z', session: p.session, source: 'answer', text: 'Asked "Which wood?" they answered: oak', context: {}, after: '', signals: {} }]);
+  const told = context(p.hook('SessionStart', { source: 'compact' })); assert.match(told, /last message:\n\S+ \([^)]+\): And now the roof\./); assert.ok(told.indexOf('they answered: oak') > told.indexOf('And now the roof'));
 });
 test('words typed while tier 1 worked are on record before the memory is condensed', (t) => {
   const p = project(t); p.hook('SessionStart', { source: 'startup' });

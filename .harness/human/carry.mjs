@@ -20,8 +20,9 @@ export function carry(session = '') {
   if (rules.length) out.push(`Rules that hold (${rules.length}):`, ...rules.map(told));
   let left = size;
   const take = (line, room = left) => { const c = cost(line) + 1; if (c > room || c > left) return false; left -= c; out.push(line); return true; };
-  // This conversation's own before those of others, the newest first.
-  const mine = (m) => m.session === session, order = all.map((m, i) => ({ m, i })).sort((a, b) => mine(b.m) - mine(a.m) || b.i - a.i).map((x) => x.m), last = order[0], shown = new Set();
+  // This conversation's own before those of others, the newest first by when it was said: what is found again later comes onto the
+  // record behind newer messages.
+  const mine = (m) => m.session === session, order = all.map((m, i) => ({ m, i })).sort((a, b) => mine(b.m) - mine(a.m) || (Date.parse(b.m.at) || 0) - (Date.parse(a.m.at) || 0) || b.i - a.i).map((x) => x.m), last = order[0], shown = new Set();
   const lines = new Map(), notes = new Map(), by = new Map(); for (const a of asks()) { if (!by.has(a.m)) by.set(a.m, []); by.get(a.m).push(a); }
   // "ok" and "go on" say something only where they answer a question.
   const empty = (p, m) => LEX.flat.test(p.text) && !question(m);
