@@ -6,6 +6,7 @@ import { caller, within } from '../core/call.mjs';
 import { count } from '../lead/meter.mjs';
 import { abs, cost, HOME, now, parseArgs, plural, Problem, read, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
+import { isOff } from '../off.mjs';
 import { logError } from './memo.mjs';
 import { part } from './parts.mjs';
 import { adapters } from '../know/index.mjs';
@@ -138,8 +139,12 @@ async function coverage(a) {
   return `${done.length} of ${files.length} files were opened${left.length ? `. Not opened:\n${fill(left, need('answer.size', a.budget), 'Narrow the pattern, or raise --budget.').text}` : '.'}`;
 }
 async function background() {
-  const step = async (what, fn) => { try { await fn(); } catch (e) { if (!(e instanceof Problem)) logError(e, `background ${what}`); } };
-  fs.mkdirSync(STATE, { recursive: true });
+  // Once the harness is switched off or taken out, whatever is left here stays undone. The mark tells whoever takes it out
+  // to wait for the step at hand, which would otherwise write into a folder that is gone.
+  const over = () => isOff() || !fs.existsSync(path.join(HOME, 'h.mjs')), step = async (what, fn) => { if (over()) return; try { await fn(); } catch (e) { if (!(e instanceof Problem) && !over()) logError(e, `background ${what}`); } };
+  if (over()) return '';
+  const mark = path.join(STATE, 'background', String(process.pid)); fs.mkdirSync(path.dirname(mark), { recursive: true }); fs.writeFileSync(mark, '');
+  process.on('exit', () => fs.rmSync(mark, { force: true }));
   await step('clock', async () => (await part('usage')).checkClock());
   await step('usage', async () => (await part('usage')).estimate());
   await step('index', async () => (await part('index')).buildIndex());
