@@ -7,6 +7,7 @@ import { config, human } from '../core/config.mjs';
 import { APP, CODE, isInside, read, readJson, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { lines } from '../human/voice.mjs';
+import { anyOpen, arrive } from '../run/open.mjs';
 
 export const SETTINGS = path.join(APP, 'settings.json');
 const DONE = path.join(STATE, 'generated.json'), SOURCE = path.join(CODE, 'host');
@@ -20,12 +21,12 @@ export const isOurs = (h) => /harness[\\/]+(?:hook\.mjs|h\.mjs)|"server":"h"/.te
 
 const merge = (a, b) => { if (Array.isArray(a) && Array.isArray(b)) return [...a, ...b.filter((x) => !a.some((y) => JSON.stringify(y) === JSON.stringify(x)))]; if (a && b && typeof a === 'object' && typeof b === 'object') { const o = { ...a }; for (const [k, v] of Object.entries(b)) o[k] = k in o ? merge(o[k], v) : v; return o; } return a === undefined ? b : a; };
 export function settings() {
-  const c = config(), s = {
+  const c = config(), open = anyOpen(), s = {
     outputStyle: 'harness', enableAllProjectMcpServers: true, enabledMcpjsonServers: ['h'],
     permissions: { allow: ['mcp__h__h'], ...(c.off.length ? { deny: c.off } : {}) },
     attribution: { commit: '', pr: '' }, idleCompaction: false, cleanupPeriodDays: 3650,
     env: { CLAUDE_CODE_FORK_SUBAGENT: '1', CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3' },
-    hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => [e, [{ hooks: [h] }]])),
+    hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => [e, [{ hooks: [open ? fresh : h] }]])),
   };
   const main = value('compact.main'), chars = value('shell.chars');
   if (main !== null) {
@@ -76,6 +77,7 @@ export function wanted() {
   return out;
 }
 export function generate({ onlyIfChanged } = {}) {
+  if (!fs.existsSync(DONE)) arrive();
   const want = wanted(), ours = settings(), last = readJson(DONE, { files: {}, settings: {} }), mark = sha(JSON.stringify([...want]) + JSON.stringify(ours));
   if (onlyIfChanged && last.mark === mark && fs.existsSync(SETTINGS)) return '';
   const changed = [], left = [], kept = [];
