@@ -9,6 +9,8 @@ import { APP, cost, HOME, isInside, LEDGER, plural, Problem, read, readJson, rea
 import { current, inherit, inherited, undecided } from '../core/values.mjs';
 import { condensingWarnings } from '../lead/condensing.mjs';
 import { transcriptDirs, transcripts } from '../lead/meter.mjs';
+import { reachedBy } from '../prove/reach.mjs';
+import { tight } from '../prove/space.mjs';
 import { generate, isOurs, LIGHT_OFF, leftAlone, SETTINGS } from './host.mjs';
 import { lint } from './lint.mjs';
 import { publish, renewed } from './live.mjs';
@@ -72,7 +74,7 @@ function appVersion() {
 }
 // Checks the installation and says what to do about each finding.
 export function doctor() {
-  const out = [], ok = [], [major, minor] = process.versions.node.split('.').map(Number), fit = major > 22 || (major === 22 && minor >= 13);
+  const out = [...[reachedBy(ROOT), tight()].filter(Boolean)], ok = [], [major, minor] = process.versions.node.split('.').map(Number), fit = major > 22 || (major === 22 && minor >= 13);
   (fit ? ok : out).push(`Node.js ${process.versions.node}${fit ? '' : ' is too old: 22.13 or later is needed'}`);
   const s = readJson(SETTINGS, {}), missing = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'Stop'].filter((e) => !(s.hooks?.[e] || []).some((g) => (g.hooks || []).some(isOurs)));
   if (missing.length) out.push(`Not wired in .claude/settings.json: ${missing.join(', ')}. Run: h repair`); else ok.push('events are wired');

@@ -12,6 +12,7 @@ import { need } from '../core/values.mjs';
 import { trim } from '../know/trim.mjs';
 import { count } from '../lead/meter.mjs';
 import { calls } from '../prove/shell.mjs';
+import { tell } from '../prove/reach.mjs';
 import { ask, askAll } from './reader.mjs';
 
 const WINDOWS = process.platform === 'win32', DO = path.join(STATE, 'do'), KNOWN = path.join(STATE, 'known'), plain = (t) => String(t).replace(/\s+/g, ' ').trim();
@@ -76,6 +77,7 @@ const still = (d) => (d.file ? sha(read(abs(d.file)) ?? '', 24) : d.list ? sha(f
 const bash = () => { if (!WINDOWS) return 'bash'; const own = process.env.CLAUDE_CODE_GIT_BASH_PATH, usual = [own, ...['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'].map((k) => process.env[k] && path.join(process.env[k], ...(k === 'LOCALAPPDATA' ? ['Programs'] : []), 'Git', 'bin', 'bash.exe'))]; return usual.find((f) => f && fs.existsSync(f)) || null; };
 const going = new Set(); process.on('exit', () => { for (const c of going) try { c.kill(); } catch { /* gone */ } });
 function shell(command, { cwd, minutes, powershell }) {
+  if (cwd) tell(abs(cwd)); // a folder taken into use: another harness reaching into it is named first
   const own = bash(), ps = powershell || !own, program = ps ? (WINDOWS ? 'powershell.exe' : 'pwsh') : own;
   return new Promise((done) => {
     const c = spawn(program, ps ? ['-NoProfile', '-NonInteractive', '-Command', command] : ['-c', command], { cwd: cwd ? abs(cwd) : ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }), out = [], err = []; let late = false;

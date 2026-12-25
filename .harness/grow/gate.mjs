@@ -1,6 +1,7 @@
 // Decides whether a changed harness may replace the accepted one. Whoever made a change is the worst judge of it,
 // so this asks only things that can be measured: the weakness shows in the old version and is gone in the new one,
 // everything that worked still works, nothing always-on got heavier without a reason, and nothing private leaks.
+import { tight } from '../prove/space.mjs';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -78,7 +79,8 @@ export function gateOf(base, options) {
 // candidate and base are .harness folders. kase is a test file, relative to them, that shows the weakness.
 // changed: reasons for tests of the old version that had to change. worth: why more to carry at every step is worth it.
 export function gate({ candidate, base, kase = '', worth = '', changed = {}, outside = false }) {
-  const problems = [], notes = [];
+  const problems = [], notes = [], room = tight();
+  if (room) notes.push(room);
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h-gate-'));
   try {
     const a = path.join(work, 'new', '.harness'), b = path.join(work, 'old', '.harness');
