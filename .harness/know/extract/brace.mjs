@@ -4,6 +4,8 @@
 
 const ID = '[A-Za-z_$][\\w$]*';
 const GEN = '(?:\\s*<[^;{}()]*>)?';
+// Words such as private(set) or sealed in front of a declaration, and a name that may stand in backticks.
+const LOW = '^(?:[a-z]+(?:[(\\[][\\w.]+[)\\]])?\\s+)*', QUOTED = `(?:${ID}|\`[^\`]+\`)`;
 
 // Each rule: [kind, RegExp with a "name" group, opens a scope whose members are worth listing].
 const RULES = {
@@ -42,13 +44,23 @@ const RULES = {
     ['macro', new RegExp(`^macro_rules!\\s*(?<name>${ID})`)],
   ],
   kt: [
-    ['$1', new RegExp(`(?:^|\\s)(?<kind>class|object|interface)\\s+(?<name>${ID})`), true],
-    ['function', new RegExp(`(?:^|\\s)fun\\s+(?:<[^>]*>\\s*)?(?:[\\w.<>?]+\\.)?(?<name>${ID})\\s*\\(`)],
+    ['$1', new RegExp(`${LOW}(?<kind>class|object|interface)\\s+(?<name>${QUOTED})`), true],
+    ['function', new RegExp(`${LOW}fun\\s+(?:<[^(]*>\\s*)?(?:[^(]*?\\.)?(?<name>${QUOTED})\\s*\\(`)],
+    ['property', new RegExp(`${LOW}va[lr]\\s+(?:<[^>]*>\\s*)?(?:[\\w.<>?, ]+\\.)?(?<name>${QUOTED})`)],
+    ['type', new RegExp(`${LOW}typealias\\s+(?<name>${ID})`)],
+  ],
+  scala: [
+    ['$1', new RegExp(`${LOW}(?<kind>class|object|trait|enum)\\s+(?<name>${QUOTED})`), true],
+    ['def', new RegExp(`${LOW}def\\s+(?<name>${QUOTED}|[^\\s\\w([:=]+)`)],
+    ['property', new RegExp(`${LOW}va[lr]\\s+(?<name>${QUOTED})`)],
+    ['type', new RegExp(`${LOW}type\\s+(?<name>${ID})`)],
   ],
   swift: [
-    ['$1', new RegExp(`(?:^|\\s)(?<kind>class|struct|enum|protocol|extension|actor)\\s+(?<name>[\\w.]+)`), true],
-    ['function', new RegExp(`(?:^|\\s)func\\s+(?<name>${ID}|[^\\s\\w(]+)\\s*(?:<|\\()`)],
-    ['function', /(?:^|\s)(?<name>init|deinit)\b/],
+    ['$1', new RegExp(`${LOW}(?<kind>class|struct|enum|protocol|extension|actor)\\s+(?!(?:func|var|let|subscript)\\b)(?<name>[\\w.]+)`), true],
+    ['function', new RegExp(`${LOW}func\\s+(?<name>${QUOTED}|[^\\s\\w(]+)\\s*(?:<|\\()`)],
+    ['function', new RegExp(`${LOW}(?<name>init|deinit)\\b`)],
+    ['property', new RegExp(`${LOW}(?:var|let)\\s+(?<name>${QUOTED})`)],
+    ['type', new RegExp(`${LOW}(?:typealias|associatedtype)\\s+(?<name>${ID})`)],
   ],
   c: [
     ['namespace', /^(?:inline\s+)?namespace\s+(?<name>[\w:]+)$/, true],
@@ -64,8 +76,22 @@ const RULES = {
 
 export const BRACE_LANGS = {
   '.cs': 'cs', '.java': 'java', '.js': 'js', '.mjs': 'js', '.cjs': 'js', '.jsx': 'js', '.ts': 'js', '.mts': 'js', '.cts': 'js', '.tsx': 'js',
-  '.go': 'go', '.rs': 'rust', '.kt': 'kt', '.kts': 'kt', '.scala': 'kt', '.swift': 'swift', '.dart': 'java', '.php': 'php',
+  '.go': 'go', '.rs': 'rust', '.kt': 'kt', '.kts': 'kt', '.scala': 'scala', '.sc': 'scala', '.swift': 'swift', '.dart': 'java', '.php': 'php',
   '.c': 'c', '.h': 'c', '.cc': 'c', '.cpp': 'c', '.cxx': 'c', '.hpp': 'c', '.hh': 'c', '.m': 'c', '.mm': 'c', '.hlsl': 'c', '.glsl': 'c', '.shader': 'c', '.cginc': 'c', '.compute': 'c',
+};
+
+// Languages in which a line end also ends the statement, and when: head is the statement so far, next the text after the line.
+const soft = (head, next) => {
+  const { sig } = splitAttributes(head);
+  return !!sig && !/^(?:[a-z]+(?:[(\[][\w.]+[)\]])?\s*)$/.test(sig) && !/(?:[=,+\-*/%&|?:(<.]|->|\b(?:by|in|is|as|else|extends|with))$/.test(head) && !/^\s*(?:[{.=&|:]|\?[.:]|->|(?:where|by|extends|with|else|throws|rethrows)\b)/.test(next);
+};
+const LINE_ENDS = {
+  js: (head, next, inType) => {
+    const word = /^\s*([\w$#@}*]+)/.exec(next)?.[1];
+    return !!word && (inType ? !/[=,+\-*/&|?:(<.]$/.test(head) : /^(?:export|import|const|let|var|function|class|interface|type|enum|async|abstract|declare|namespace|@\w+)$/.test(word) && !/(?:export|default|async|abstract|declare)$/.test(head));
+  },
+  go: (head) => /(?:[\p{L}\p{N}_)\]}"'`]|\+\+|--)$/u.test(head),
+  kt: soft, scala: soft, swift: soft,
 };
 
 const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'lock', 'fixed', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'checked', 'unchecked', 'await', 'yield', 'typeof', 'nameof', 'sizeof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as', 'constructor_']);
@@ -121,7 +147,7 @@ export function extractBraces(text, ext) {
   const hashLine = lang === 'cs' || lang === 'c';
   const out = [];
   const stack = []; // { sym, open } where open means that members are listed
-  let line = 1;
+  let line = 1, last = 1; // last: the line of the last sign that was no comment
   let headStart = 0;
   let headLine = 0;
   let cuts = []; // comment ranges inside the current header
@@ -136,6 +162,12 @@ export function extractBraces(text, ext) {
     return (s + text.slice(p, end)).replace(/\s+/g, ' ').trim();
   };
 
+  // A statement that ends without a sign of its own.
+  function finish(i) {
+    const hit = classify(i, ';');
+    if (hit) { hit.s.end = last; out.push(hit.s); }
+    reset(i + 1);
+  }
   function classify(end, terminator) {
     const { open, sym } = scope();
     if (!open) return null;
@@ -152,13 +184,13 @@ export function extractBraces(text, ext) {
       if (lang === 'java' && !inType && ['method', 'field'].includes(kindRule)) continue;
       if (terminator === '{' && kindRule === 'field') continue;
       if (terminator === '{' && ['property', 'const'].includes(kindRule) && eq >= 0 && !arrow) continue;
-      if (terminator === ';' && kindRule === 'property' && !arrow) continue;
+      if (terminator === ';' && kindRule === 'property' && lang === 'cs' && !arrow) continue;
       if (terminator === ';' && kindRule === 'function' && lang === 'c') continue;
       const probe = kindRule === 'field' ? noGenerics(left) : ['method', 'property', 'event'].includes(kindRule) ? left : sig;
       if (kindRule === 'field' && arrow) continue;
       const m = re.exec(probe);
       if (!m) continue;
-      const name = m.groups.name.replace(/\s+/g, ' ').trim();
+      const name = m.groups.name.replace(/\s+/g, ' ').replace(/^`|`$/g, '').trim();
       if (NOT_A_NAME.has(name)) return null;
       const kind = kindRule === '$1' ? m.groups.kind.split(' ')[0].replace('@', '') : kindRule;
       const cleaned = kind === 'field' || kind === 'const' ? sig : left;
@@ -172,16 +204,7 @@ export function extractBraces(text, ext) {
   for (let i = 0; i < n; i += 1) {
     const c = text.charCodeAt(i);
     if (c === 10) {
-      // JavaScript may leave out semicolons, so a new line can end a statement.
-      if (lang === 'js' && headLine && paren === 0 && scope().open && !stack.at(-1)?.inline) {
-        const next = /^\s*([\w$#@}*]+)/.exec(text.slice(i + 1, i + 160))?.[1];
-        const inType = scope().sym && scope().sym.kind !== 'namespace';
-        if (next && (inType ? !/[=,+\-*/&|?:(<.]$/.test(header(i)) : /^(?:export|import|const|let|var|function|class|interface|type|enum|async|abstract|declare|namespace|@\w+)$/.test(next) && !/(?:export|default|async|abstract|declare)$/.test(header(i)))) {
-          const hit = classify(i, ';');
-          if (hit) { hit.s.end = line; out.push(hit.s); }
-          reset(i + 1);
-        }
-      }
+      if (LINE_ENDS[lang] && headLine && paren === 0 && scope().open && !stack.at(-1)?.inline && LINE_ENDS[lang](header(i), text.slice(i + 1, i + 160), scope().sym && scope().sym.kind !== 'namespace')) finish(i);
       line += 1; continue;
     }
     if (c <= 32) continue;
@@ -206,10 +229,11 @@ export function extractBraces(text, ext) {
     }
     if (c === 35 && hashLine && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', i) + 1, i))) { let e = text.indexOf('\n', i); if (e < 0) e = n; cuts.push([i, e]); i = e - 1; continue; }
     if (!headLine) headLine = line;
+    last = line;
     // Strings and characters
     if (c === 34 || c === 39 || c === 96) {
-      if (c === 39 && lang === 'rust' && !/^'(?:\\.[^']*|[^\\'])'/.test(text.slice(i, i + 12))) continue; // a lifetime
-      if (c === 96 && lang !== 'js' && lang !== 'go') continue;
+      if (c === 39 && (lang === 'rust' || lang === 'scala') && !/^'(?:\\.[^']*|[^\\'])'/.test(text.slice(i, i + 12))) continue; // a lifetime
+      if (c === 96 && (lang === 'c' || lang === 'cs' || lang === 'java' || lang === 'php' || lang === 'rust')) continue;
       let k = i + 1;
       if (c === 34 && text.startsWith('"""', i)) { // raw or multi-line string
         let q = 3; while (text.charCodeAt(i + q) === 34) q += 1;
@@ -229,7 +253,7 @@ export function extractBraces(text, ext) {
         }
       }
       for (let z = text.indexOf('\n', i); z >= 0 && z <= k && z < n; z = text.indexOf('\n', z + 1)) line += 1;
-      i = k; continue;
+      last = line; i = k; continue;
     }
     if (c === 40) { paren += 1; continue; }
     if (c === 41) { paren = Math.max(0, paren - 1); continue; }
@@ -259,6 +283,8 @@ export function extractBraces(text, ext) {
       reset(i + 1);
     }
   }
+  // The last statement of a file needs nothing behind it.
+  if (headLine && paren === 0 && scope().open && !stack.at(-1)?.inline) finish(n);
   for (const s of stack) if (s.sym) s.sym.end = Math.max(s.sym.end, line);
   return out;
 }

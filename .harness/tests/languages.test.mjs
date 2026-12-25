@@ -10,3 +10,10 @@ const has = (ext, text, ...wanted) => { const got = all(ext, text); for (const w
 test('the first declaration of a file starts at its own line, not at the top of the file', () => {
   has('.c', '/* Moves water. */\n\n#include <stdio.h>\n\nint pump(int litres) {\n  return litres;\n}\n', 'function pump 5-7');
 });
+test('where a line end ends the statement, each declaration stands on its own', () => {
+  has('.go', 'package plant\n\nimport (\n\t"fmt"\n)\n\nvar limit = 3\n\nfunc Open(n int) error {\n\treturn nil\n}\n\nfunc total(\n\ta int,\n) int {\n\treturn a\n}\n', 'function Open 9-11', 'function total 13-17');
+  has('.kt', '@file:JvmName("Plant")\npackage plant\n\nimport plant.water.Pump\nimport plant.water.Valve\n\ntypealias Litres = Int\nconst val LIMIT = 3\n\n@Works\ninternal class Station(private val pumps: List<Pump>) : Place(1), Closeable {\n    val size: Int\n        get() = pumps.size\n    override fun close() = pumps.forEach { it.stop() }\n    fun `it doesn\'t leak`() {\n    }\n}\n\nfun <T> List<T>.third(): T = this[2]\n', 'type Litres 7-7', 'property LIMIT 8-8', 'class Station 10-17', 'property Station.size 12-12', 'function Station.close 14-14', "function Station.it doesn't leak 15-16", 'function third 19-19');
+  has('.swift', 'import Foundation\n\npublic protocol Openable {\n  var isOpen: Bool { get }\n  func open()\n}\n\nfinal class Valve: Openable {\n  private(set) var isOpen = false\n  class func make() -> Valve { Valve() }\n  func open()\n  {\n    isOpen = true\n  }\n}\n', 'protocol Openable 3-6', 'function Openable.open 5-5', 'class Valve 8-15', 'property Valve.isOpen 9-9', 'function Valve.make 10-10', 'function Valve.open 11-14');
+  has('.scala', 'package plant\n\nimport plant.water._\n\ncase class Pump(litres: Int) extends Machine\n\nobject Station {\n  val limit = 3\n  def open(n: Int): Unit = {\n    println(n)\n  }\n}\n', 'class Pump 5-5', 'object Station 7-12', 'property Station.limit 8-8', 'def Station.open 9-11');
+  has('.js', 'export const first = 1\n\n// The second one.\nexport const second = () => 2', 'const first 1-1', 'function second 4-4');
+});
