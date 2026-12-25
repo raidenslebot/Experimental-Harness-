@@ -27,6 +27,7 @@ export const DEFAULTS = {
   guard: {
     // Shell commands: { match: regex, unless?: regex, roles?: [...], and one of deny, ask or note: "why" }.
     commands: [
+      { match: '\\.harness[\\\\/]+(?:off\\.(?:mjs|cmd)|on\\.cmd)', unless: '^\\s*(?:cat|head|tail|rg|grep|git|ls|dir|type|Get-Content|Select-String)\\b[^|;&>]*$', deny: 'That switch belongs to the human: they write "harness off" or "harness on" in the chat.' },
       { match: '(?:ledger[\\\\/]+human|state[\\\\/]+(?:live|yes))', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|Get-Content|Select-String)\\b[^>]*$', deny: RECORD },
     ],
     // Files that Edit and Write may touch only under conditions: { match: glob, except?: glob, roles?: [...], and one of deny, ask or note }.
