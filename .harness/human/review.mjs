@@ -1,8 +1,9 @@
 // Reading the human. Tier 1 fills in a form about every message; this checks the form against the message, so nothing they
 // said is skipped, no quote is invented and no point is given away.
+import path from 'node:path';
 import { add as addLesson } from '../prove/lessons.mjs';
 import { clearRest } from '../lead/bank.mjs';
-import { appendLine, cost, newId, now, plural, Problem, readLines, withLock, words } from '../core/util.mjs';
+import { appendLine, cost, newId, now, plural, Problem, readJson, readLines, STATE, withLock, words, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { against } from './against.mjs';
 import { saysDone } from './done.mjs';
@@ -78,6 +79,9 @@ export function sheet({ message, measured: m }, { full = true } = {}) {
   if (last?.expect) out.push(`You expected ${last.expect.mood} of 5: ${last.expect.text}. Did it come true?`);
   // What the review has to answer comes before all that may be cut off when a message is very long.
   if (twice.length) out.push(`Look at these twice. Each is a complaint or a repeat, or its number stands in the neutral line: ${pointed(twice, m, budget)}`);
+  // A warning that can hide a complaint is answered by name; the form shows the line the review already takes.
+  const waits = m.signals.filter((s) => WARNINGS.includes(s.id) && s.id !== 'stopped the work' && s.value && s.quotes.length);
+  if (waits.length) out.push(`signal: ${waits.map((s) => s.id).join(', ')} | why it is no complaint`);
   if (message.context.interrupts?.length) out.push(`They stopped the work ${plural(message.context.interrupts.length, 'time')} before this message (${message.context.interrupts.map((i) => i.reason).join(', ')}). If that is no complaint, the neutral line says why they stopped it.`);
   out.push(`Statements: ${m.statements.map((t, i) => `${i + 1} "${t.split(/\s+/).slice(0, 4).join(' ')}"`).join(' ')}${m.unsureFrom ? ` (from ${m.unsureFrom} on it may be pasted: the review says who wrote it)` : ''}${m.pasted.length ? ' (marked pastes are not numbered)' : ''}`);
   const rows = [];
@@ -181,22 +185,51 @@ export function parseReview(message, text) {
   return { r, problems, warnings };
 }
 
+// A refused review stays until it is accepted. Only the missing or corrected lines, numbered as in that text, complete it.
+const REFUSED = path.join(STATE, 'human-refused.json');
+const keptReviews = () => readJson(REFUSED, {});
+const numbered = (text) => text.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n').map((l, i) => `${i + 1}: ${l}`).join('\n');
+const heldLine = (id, text) => withLock('human', () => writeJson(REFUSED, { ...keptReviews(), [id]: text }));
+// A whole review names the form; a completion is only the lines that were missing or wrong.
+function patching(text) {
+  const keys = new Set(entries(text, KEYS).filter((e) => !e.unknown).map((e) => e.key));
+  if (keys.has('cover') || ['core', 'intent', 'bias', 'score', 'share', 'next'].filter((k) => keys.has(k)).length >= 2) return false;
+  return text.split(/\r?\n/).some((l) => l.trim());
+}
+function complete(kept, patch) {
+  const lines = kept.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n'), add = [];
+  for (const raw of patch.replace(/\r\n/g, '\n').split('\n')) {
+    if (!raw.trim()) continue;
+    const m = /^\s*(\d+)\s*[:.)\-]\s*(.*)$/.exec(raw) || /^\s*(\d+)\s+(.*)$/.exec(raw);
+    if (!m) { add.push(raw.trim()); continue; }
+    const n = Number(m[1]), line = m[2];
+    if (n >= 1 && n <= lines.length) lines[n - 1] = line;
+    else if (n === lines.length + 1) lines.push(line);
+    else throw new Problem(`Not saved. Line ${n} is not in the refused review. The text is kept:\n${numbered(kept)}`);
+  }
+  return [...lines, ...add].join('\n');
+}
+
 export function review(messageId, text) {
   const message = find(messageId);
   if (reviews().some((x) => x.id === message.id)) throw new Problem(`${message.id} is already reviewed.`);
-  if (!text?.trim()) return `${message.after ? `Your last answer before it:\n${message.after}\n\n` : ''}${message.id} (${message.at}): "${message.text}"\n\n${sheet({ message, measured: measured(message) })}`;
-  const { r, problems, warnings } = parseReview(message, text);
-  if (problems.length) throw new Problem(`Not saved. Fix these and send the whole review again:\n- ${problems.join('\n- ')}`);
+  const held = keptReviews()[message.id];
+  if (!text?.trim()) return `${message.after ? `Your last answer before it:\n${message.after}\n\n` : ''}${message.id} (${message.at}): "${message.text}"\n\n${sheet({ message, measured: measured(message) })}${held ? `\n\nThe refused review is kept. Send only the missing or corrected lines by their number, or the whole review again:\n${numbered(held)}` : ''}`;
+  const body = held && patching(text) ? complete(held, text) : text;
+  const { r, problems, warnings } = parseReview(message, body);
+  if (problems.length) { heldLine(message.id, body); throw new Problem(`Not saved. Fix these. The text is kept: send only the missing or corrected lines by their number, or the whole review again:\n- ${problems.join('\n- ')}\n${numbered(body)}`); }
   const old = score(), notes = warnings.map((w) => `Warning: ${w}`);
   withLock('human', () => {
     if (reviews().some((x) => x.id === message.id)) throw new Problem(`${message.id} is already reviewed.`);
     for (const x of r.items) if (['ask', 'rule', 'meaning'].includes(x.t)) { x.id = newId('A', readLines(ASKS).map((y) => y.id)); appendLine(ASKS, { t: x.t, at: now(), id: x.id, m: message.id, text: x.text, quote: x.quote, ...(x.name ? { name: x.name, when: x.when } : {}) }); }
     appendLine(REVIEWS, { id: message.id, at: now(), by: 'tier 1', old, score: r.score, share: r.share, first: r.first, next: r.next, core: r.core, intent: r.intent, assumes: r.assumes, missing: r.missing, surprise: r.surprise, expect: r.expect, done: r.done, says: r.says, more: r.more, bias: r.bias, part: r.part, cause: r.cause, why: r.why, items: r.items, answers: r.answers, settled: r.settled });
+    const all = keptReviews(); if (message.id in all) { delete all[message.id]; writeJson(REFUSED, all); }
     show();
   });
   // A standing rule becomes a trusted lesson, so every mind whose task it touches gets it.
   const oneLine = (t) => t.replace(/([.!?])\s+(?=\S)/g, '; ');
-  for (const x of r.items.filter((i) => i.t === 'rule')) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
+  // A rule taken from their statements without a line of its own has no name: it is kept as an ask above, and no lesson is made of it.
+  for (const x of r.items.filter((i) => i.t === 'rule' && i.name)) try { addLesson(oneLine(x.text), { id: x.name, when: x.when, proof: `${message.id}: "${x.quote}"`, status: 'trusted', force: true }); } catch (e) { notes.push(`Rule ${x.name}: ${e.message}`); }
   for (const x of r.learned) try { const l = addLesson(oneLine(x.text), { id: `${x.scope === 'everywhere' ? 'user-' : ''}${words(x.text).slice(0, 4).join('-')}`, when: x.when, proof: `the review of ${message.id}`, scope: { here: 'project', everywhere: 'user', harness: 'agnostic' }[x.scope] }); notes.push(`Learned (${x.scope}): ${l.id}`); } catch (e) { notes.push(`Learned: ${e.message}`); }
   for (const x of r.settled) try { settle(x.id, 'done', x.proof); } catch (e) { notes.push(e.message); }
   // New work ends the end: whoever was sent to rest because all was done may go on.

@@ -22,6 +22,12 @@ test('setup writes the light mode as well', (t) => {
   for (const f of PARTS) assert.ok(p.exists(`${PART}/${f}`), f);
 });
 
+test('installation prepares the directory where the app keeps refused reports', (t) => {
+  const p = project(t);
+  assert.equal(p.h(['repair']).code, 0);
+  assert.ok(p.exists('.harness/state/light/letters'));
+});
+
 test('the manifest and the hook registration have the same shape as the force part the app already loads', (t) => {
   const p = project(t);
   p.h(['repair']);

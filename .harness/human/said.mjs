@@ -30,7 +30,9 @@ export const spoken = () => messages().flatMap(parts);
 // one half of a sentence: the sentence counts as noted once most of its words are.
 export function noted(m, items = asks().filter((a) => a.m === m.id)) {
   const quotes = items.map((x) => norm(x.quote || '')).filter(Boolean), least = value('match.same') ?? 1;
-  return (p) => { const t = norm(p.text), all = words(t); let left = t; for (const q of quotes) { if (q.includes(t)) return true; left = left.replace(q, ' '); } return left !== t && 1 - words(left).length / (all.length || 1) >= least; };
+  // Whole words only: "shed" is not in "the sheds roof", and "no" is not in "know".
+  const whole = (s) => ` ${s} `;
+  return (p) => { const t = norm(p.text), all = words(t); let left = t; for (const q of quotes) { if (whole(q).includes(whole(t))) return true; left = left.replace(q, ' '); } return left !== t && 1 - words(left).length / (all.length || 1) >= least; };
 }
 // Statements that a review calls a request or a rule without quoting them in one. They are kept as they were said.
 export function unquoted(m, { cover, items }) {

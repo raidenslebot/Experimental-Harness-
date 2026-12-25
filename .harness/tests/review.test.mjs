@@ -134,3 +134,91 @@ test('nobody is set to work before the newest message is reviewed, and holding s
   assert.match(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), /is not reviewed yet/); assert.match(call('Agent', { subagent_type: 'worker', description: 'lamp', prompt: 'Build.' }), /is not reviewed yet/); assert.equal(call('Read', { file_path: p.at('a.txt') }), '');
   assert.match(`${p.ask('rest w "the human wants a lamp"')}`, /rests primed/, 'an order to stop needs no review'); assert.equal(p.ask(`review ${a.id}`, form({ cover: 'all ask' }, ['ask: a lamp | "build a lamp"', 'signal: having to say it again | "stop" ends the painting, it is no repeat'])).code, 0); assert.equal(call('SendMessage', { to: 'w', message: 'Build a lamp.' }), '');
 });
+test('whenever a signal waits, the form shows the signal line', (t) => {
+  const p = project(t), calm = says(p, 'build me a door');
+  assert.doesNotMatch(calm.told, /^signal: .+ \| why it is no complaint$/m);
+  assert.equal(p.ask(`review ${calm.id}`, form()).code, 0);
+  const a = says(p, 'make it red, I said it again', 'I am building.');
+  assert.match(a.told, /^signal: having to say it again \| why it is no complaint$/m);
+  assert.match(`${p.ask(`review ${a.id}`)}`, /^signal: having to say it again \| why it is no complaint$/m);
+  assert.match(`${p.ask(`review ${a.id}`, form({ neutral: 'all | a calm wish' }))}`, /signal: "having to say it again" \("I said", "again"\) is unanswered/);
+  assert.equal(p.ask(`review ${a.id}`, form({ neutral: 'all | a calm wish', signal: 'having to say it again | I repeated it on purpose' })).code, 0);
+});
+test('a refused review is kept, and only the missing or corrected lines complete it', (t) => {
+  const p = project(t), said = 'the door is not good, the rest is fine. paint it red. where is the key?', a = says(p, said, 'The door is in.');
+  const good = { cover: '1 complaint, 2 ask, 3 question', neutral: '3 | a plain question', cause: 'check | nobody tried it' }, own = ['complaint: the door | "the door is not good" | quality', 'ask: paint | "paint it red"'];
+  const missing = form({ ...good, cause: null }, own), refused = p.ask(`review ${a.id}`, missing);
+  assert.equal(refused.code, 1, `${refused}`); assert.match(`${refused}`, /cause:/); assert.match(`${p.ask(`review ${a.id}`)}`, /^1: cover:/m);
+  const n = missing.split('\n').length + 1, filled = p.ask(`review ${a.id}`, `${n}: cause: check | nobody tried it`);
+  assert.equal(filled.code, 0, `${filled}`);
+  const b = says(p, 'the hinge is wrong. oil it.', 'The paint is on.'), wrong = form({ cover: '1 complaint, 2 ask', cause: 'check | nobody tried it' }, ['complaint: the hinge | "the hinge is bad" | quality', 'ask: oil | "oil it"']);
+  const no = p.ask(`review ${b.id}`, wrong); assert.equal(no.code, 1, `${no}`);
+  const at = wrong.split('\n').findIndex((l) => l.startsWith('complaint:')) + 1;
+  const still = p.ask(`review ${b.id}`, `${at}: complaint: the hinge | "the hinge is bad" | quality`);
+  assert.equal(still.code, 1, `${still}`); assert.match(`${still}`, /"the hinge is bad" is not in the message/);
+  const fixed = p.ask(`review ${b.id}`, `${at}: complaint: the hinge | "the hinge is wrong" | quality`);
+  assert.equal(fixed.code, 0, `${fixed}`);
+});
+test('every refusal known to the tests still refuses, also through the completing path', (t) => {
+  const still = (p, id, text, why) => {
+    const r = p.ask(`review ${id}`, text); assert.equal(r.code, 1, `taken: ${why}`); assert.match(`${r}`, why);
+    const again = p.ask(`review ${id}`, `1: ${text.split('\n')[0]}`); assert.equal(again.code, 1, `completing path took: ${why}`); assert.match(`${again}`, why);
+  };
+  {
+    const p = project(t), a = says(p, 'the door is not good, the rest is fine. paint it red. where is the key?', 'The door is in.'), good = { cover: '1 complaint, 2 ask, 3 question', neutral: '3 | a plain question', cause: 'check | nobody tried it' }, own = ['complaint: the door | "the door is not good" | quality', 'ask: paint | "paint it red"'];
+    still(p, a.id, form({ ...good, cover: '1 complaint, 2 ask' }, own), /statement 3 not covered/);
+    still(p, a.id, form(good, own.slice(1)), /cover calls statement 1 "complaint", but there is no "complaint:" line/);
+    still(p, a.id, form(good, ['complaint: the door | "the door is bad" | quality', own[1]]), /"the door is bad" is not in the message/);
+    still(p, a.id, form(good, [own[0], 'ask: paint | "red it paint"']), /"red it paint" is not in the message/);
+    still(p, a.id, form(good, [own[0], 'ask: paint | "aint it"']), /"aint it" is not in the message/);
+    still(p, a.id, form({ ...good, score: '5 | it went well' }, own), /can't rise from 1 to 5 on a message with a complaint/);
+    still(p, a.id, form({ ...good, share: '20 | enough' }, own), /their order is: 90%/);
+    still(p, a.id, form({ ...good, neutral: null }, own), /a complaint can hide in 3 asks about what was answered/);
+    still(p, a.id, form({ ...good, score: '700 | the rest is fine' }, ['praise: the rest | "the rest is fine" | quality', ...own.slice(1)]), /cover calls statement 1 "complaint"/);
+    still(p, a.id, form(good, ['complaints: x | "the door is not good" | quality', 'wish: a key']), /"wish:" is not a line/);
+  }
+  {
+    const p = project(t), no = (said, answer, why, over = {}) => { const a = says(p, said, answer); still(p, a.id, form({ neutral: null, ...over }), why); };
+    no('add a window', '', /Say why nothing in this message holds anything against what they got/);
+    no('??', 'The door is in.', /1 a reply without words/);
+    no('get it to open and stop telling me it does', 'The door opens.', /asks for a repair/);
+    no('that is not what i asked for', 'The door is in.', /measures it against what was asked/);
+    no('what happened to the lock? is it in?', 'The door is in.', /asks about what was answered/);
+    no('the new door looks like all the others, unacceptable', 'The door is new.', /a bad word/);
+    no('dont just drop the hinges!?', 'I left the hinges for later.', /hide in 1 /);
+    no('I showed it to my neighbour. There was a silence.', 'The door is in.', /1 tells how it went; 2/);
+    const a = says(p, 'add a bell. can it be brass? the old one was too loud', 'The door is in.');
+    still(p, a.id, form({ neutral: 'a new wish' }), /a complaint can hide in 3/);
+    assert.equal(p.ask(`review ${a.id}`, form({ neutral: '3 | the old bell was not ours' })).code, 0);
+  }
+  {
+    const p = project(t); says(p, 'build me a door'); p.hook('Interrupt', { source: 'user', reason: 'stopped' }); const a = says(p, 'make it red', 'I am building.');
+    still(p, a.id, form(), /They stopped the work before this message|they stopped the work before this message/);
+    assert.equal(p.ask(`review ${a.id}`, form({ neutral: 'all | they stopped it to name the colour in time' })).code, 0);
+  }
+  {
+    const p = project(t); let a = says(p, 'build me a door');
+    still(p, a.id, form({ score: '6 | calm' }), /leaves the score at 1, because nothing was delivered/);
+    assert.equal(p.ask(`review ${a.id}`, form()).code, 0);
+    a = says(p, 'now a window', 'The door is in.');
+    still(p, a.id, form({ score: '500 | calm' }), /allows 1 to 6\. More takes a praise line/);
+    assert.equal(p.ask(`review ${a.id}`, form({ score: '6 | calm' })).code, 0);
+  }
+  {
+    const at = (n) => { const p = project(t, {}, { own: { scoreStart: n } }); return { p, a: says(p, 'now a window', 'The door is in.') }; };
+    const high = at(800);
+    still(high.p, high.a.id, form({ score: '800 | calm', share: '10 | x' }), /allows 795 to 799/);
+    still(high.p, high.a.id, form({ score: '600 | calm', share: '10 | x' }), /it falls without a complaint/);
+    assert.equal(high.p.ask(`review ${high.a.id}`, form({ score: '795 | calm', share: '10 | x' })).code, 0);
+  }
+  {
+    const p = project(t); says(p, 'build me a door'); const a = says(p, 'make it red, I said it again', 'I am building.');
+    still(p, a.id, form({ neutral: 'all | a calm wish' }), /signal: "having to say it again" \("I said", "again"\) is unanswered/);
+    assert.equal(p.ask(`review ${a.id}`, form({ neutral: 'all | a calm wish', signal: 'having to say it again | I repeated it on purpose' })).code, 0);
+  }
+  {
+    const p = project(t), a = says(p, 'is everything finished for today, or not?', 'All is in.');
+    still(p, a.id, form({ done: '"everything is finished for today"' }), /is not in the message/);
+    assert.equal(p.ask(`review ${a.id}`, form({}, ['signal: statements that end as questions | a question that asks for confirmation'])).code, 0);
+  }
+});
