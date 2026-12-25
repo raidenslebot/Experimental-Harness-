@@ -33,7 +33,7 @@ export function settings() {
     permissions: { allow: ['mcp__h__h'], ...(c.off.length ? { deny: c.off } : {}) },
     attribution: { commit: '', pr: '' }, idleCompaction: false, cleanupPeriodDays: 3650,
     env: { CLAUDE_CODE_FORK_SUBAGENT: '1', CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3' },
-    hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? [{ matcher: ACTS, hooks: [{ ...fresh, onFailure: 'block' }] }, { matcher: `^(?!(?:${ACTS})$)`, hooks: [usual] }] : [{ hooks: [usual] }]]; })),
+    hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? [{ matcher: ACTS, hooks: [{ ...fresh, onFailure: 'block' }] }, { matcher: `^(?!(?:${ACTS})$).*`, hooks: [usual] }] : [{ hooks: [usual] }]]; })),
   };
   s.hooks.UserPromptSubmit.push({ hooks: [switches] });
   const main = value('compact.main'), chars = value('shell.chars');
