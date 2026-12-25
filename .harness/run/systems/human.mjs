@@ -13,14 +13,14 @@ import { fit } from '../host.mjs';
 import { ERRORS, forget, mail, once, post, quiet, seen, times } from '../memo.mjs';
 
 export async function start(e) {
+  // The whole record of the human's words is for the one they speak to. A mind that leads or works gets its task and what concerns it back
+  // (minds.first); with everything else on top, its memory was full again after a few steps and was condensed over and over.
+  if (!e.main) return;
   // After a start or a condensing the conversation no longer holds what was said once. One that is only opened again does.
   for (const key of ['form', 'orders', ...(e.source === 'resume' ? [] : ['carry'])]) forget(e.session_id, key);
   if (!fs.existsSync(seen(e.session_id, 'scan'))) { let size = 0; try { size = fs.statSync(e.transcript_path).size; } catch { /* a new conversation */ } write(seen(e.session_id, 'scan'), String(size)); } else await quiet('missed', () => missed(e));
   const waiting = record.pending(), old = waiting.filter((p) => p.old), now_ = waiting.filter((p) => !p.old);
-  // The whole record of the human's words is for the one they speak to. A mind that leads or works gets its task and what concerns it
-  // back (minds.first); with everything else on top, its memory was full again after a few steps and was condensed over and over.
-  const record_ = e.main ? [once(e.session_id, 'carry') ? await quiet('carry', () => carry(e.session_id)) : '', now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : ''] : [];
-  e.notes.push(meet(e.caller, true), voice('start', e.session_id), ...record_);
+  e.notes.push(meet(e.caller, true), voice('start', e.session_id), once(e.session_id, 'carry') ? await quiet('carry', () => carry(e.session_id)) : '', now_.length ? `Messages from the human that wait for a review: ${now_.map((p) => p.id).join(', ')}` : '', old.length ? `${old.length} older messages wait for their review whenever there is room, oldest first: h review ${old[0].id}` : '');
 }
 export function said(e) {
   const text = e.prompt || '';

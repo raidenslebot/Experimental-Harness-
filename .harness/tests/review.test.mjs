@@ -54,7 +54,7 @@ score: 1 of 1000 | nothing good in it
 share: 90% | their order
 expect: 2 of 5 | they will try the door
 next: harness first: a check that opens every door`);
-  assert.equal(r.code, 0, `${r}`); const [b] = booked(p); assert.equal(b.core, 'They want a door without popups, and a table.'); assert.equal(b.missing, undefined);
+  assert.equal(r.code, 0, `${r}`); const [b] = booked(p); assert.equal(b.core, 'They want a door without popups, and a table.'); assert.match(`${r}`, /^Warning: the rule line "rule: oil the hinges every time" has no short name, so "oil-the-hinges-every-time" was derived from its first words\. Write "rule: short-name: the rule \| when" to name it yourself\.$/m, 'a rule without a short name is accepted, with a warning that names the line and the name derived'); assert.equal(b.missing, undefined);
   assert.deepEqual(b.items.map((x) => [x.t, x.quote]), [['ask', 'columns: plot | crop | kilos'], ['rule', 'from now on oil the hinges, always'], ['rule', 'I dont want “popups'], ['complaint', 'I dont want “popups'], ['complaint', 'the "red door" sticks']], 'their own words, letter for letter');
   assert.deepEqual(b.items.filter((x) => x.t === 'rule').map((x) => [x.name, x.text]), [['oil-the-hinges-every-time', 'oil the hinges every time'], ['no-popups', 'no popups']]); assert.equal(b.first, 'harness'); assert.equal(b.expect.mood, 2);
 });

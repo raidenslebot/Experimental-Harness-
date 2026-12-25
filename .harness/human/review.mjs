@@ -99,7 +99,7 @@ const stands = (quote, statement) => { const s = norm(statement); return quote.s
 const figure = (t) => { const m = /(?:->|=>|→|^from \d+ to)\s*(\d+(?:\.\d+)?)/i.exec(t) || /^\D{0,12}?(\d+(?:\.\d+)?)/.exec(t); return m ? Number(m[1]) : NaN; };
 // Reads a review, checks it against the message and the charter, and returns every problem at once.
 export function parseReview(message, text) {
-  const ch = charter(), problems = [], m = measured(message), st = m.statements;
+  const ch = charter(), problems = [], warnings = [], m = measured(message), st = m.statements;
   const r = { items: [], why: {}, answers: [], settled: [], learned: [] }, calmly = { n: new Set(), all: false, text: '' };
   const quoted = (kind, field = '') => { if (!field) { problems.push(`${kind}: give their words in quotation marks.`); return ''; } const { quote, wrong } = theirs(message.text, field); if (wrong !== undefined) problems.push(`${kind}: "${wrong}" is not in the message. Quote it exactly.`); return quote || wrong; };
   const known = (list, field) => list.find((x) => words(field || '').includes(x));
@@ -124,6 +124,8 @@ export function parseReview(message, text) {
     else if (key === 'rule') {
       // A name of its own is good to have; without one, the rule is called by its first words.
       const n = /^([a-z0-9]+(?:-[a-z0-9]+)*)\s*:\s*(.+)$/i.exec(parts[0]), name = (n?.[1] || words(parts[0]).slice(0, 5).join('-')).toLowerCase();
+      // Accepted all the same: a form slip is not a refusal, but the answer names the line and the name that was made up for it.
+      if (!n) warnings.push(`the rule line "rule: ${parts[0]}" has no short name, so "${name}" was derived from its first words. Write "rule: short-name: the rule | when" to name it yourself.`);
       if (!parts[2]) problems.push(`rule ${name}: say when it applies, so that the right minds get it.`);
       r.items.push({ t: 'rule', name, text: n?.[2] || (/\s/.test(parts[0]) ? parts[0] : parts[0].replaceAll('-', ' ')), quote: quoted('rule', parts[1]), when: parts[2] || '' });
     } else if (key === 'praise' || key === 'complaint') {
@@ -176,16 +178,16 @@ export function parseReview(message, text) {
   if (!problems.length) r.items.push(...unquoted(message, r));
   // A message that ends the work and asks for something else brings work all the same.
   if (r.says) r.more = r.items.some((x) => x.t === 'ask' && !st.some((s) => stands(x.quote, s) && saysDone(s, message.after)) && !/\b(?:stop|end|shut|close|rest|leave|keep|drop|cancel|pause|off|finish)/i.test(x.quote));
-  return { r, problems };
+  return { r, problems, warnings };
 }
 
 export function review(messageId, text) {
   const message = find(messageId);
   if (reviews().some((x) => x.id === message.id)) throw new Problem(`${message.id} is already reviewed.`);
   if (!text?.trim()) return `${message.after ? `Your last answer before it:\n${message.after}\n\n` : ''}${message.id} (${message.at}): "${message.text}"\n\n${sheet({ message, measured: measured(message) })}`;
-  const { r, problems } = parseReview(message, text);
+  const { r, problems, warnings } = parseReview(message, text);
   if (problems.length) throw new Problem(`Not saved. Fix these and send the whole review again:\n- ${problems.join('\n- ')}`);
-  const old = score(), notes = [];
+  const old = score(), notes = warnings.map((w) => `Warning: ${w}`);
   withLock('human', () => {
     if (reviews().some((x) => x.id === message.id)) throw new Problem(`${message.id} is already reviewed.`);
     for (const x of r.items) if (['ask', 'rule', 'meaning'].includes(x.t)) { x.id = newId('A', readLines(ASKS).map((y) => y.id)); appendLine(ASKS, { t: x.t, at: now(), id: x.id, m: message.id, text: x.text, quote: x.quote, ...(x.name ? { name: x.name, when: x.when } : {}) }); }
