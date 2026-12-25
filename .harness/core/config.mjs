@@ -36,7 +36,9 @@ export const DEFAULTS = {
     // Shell commands: { match: regex, unless?: regex, roles?: [...], and one of deny, ask or note: "why" }.
     commands: [
       { match: '\\.harness[\\\\/]+(?:off\\.(?:mjs|cmd)|on\\.cmd)', unless: '^\\s*(?:cat|head|tail|rg|grep|git|ls|dir|type|Get-Content|Select-String)\\b[^|;&>]*$', deny: 'That switch belongs to the human: they write "harness off" or "harness on" in the chat.' },
-      { match: '(?:ledger[\\\\/]+human|state[\\\\/]+(?:live|yes))', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|Get-Content|Select-String)\\b[^>]*$', deny: RECORD },
+      { match: 'ledger[\\\\/]+human', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|Get-Content|Select-String)\\b[^>]*$', deny: RECORD },
+      // Only the live state's own files: a plain read, with stderr sent to nowhere or a pipe to a reader, is not a touch. Writes, chains and pipes into a shell are.
+      { match: 'state[\\\\/]+(?:live|yes)', unless: '^\\s*(?:cat|head|tail|less|rg|grep|git|wc|ls|dir|type|jq|stat|Get-Content|Select-String)\\b(?:[^>;&|]|\\|(?!\\s*(?:ba|z|da|k)?sh\\b|pwsh|powershell|cmd|python3?|node|perl|ruby|iex|Invoke-Expression)|\\b2>(?:/dev/null|nul|&1)(?![\\w/.-]))*$', deny: RECORD },
     ],
     // Files that Edit and Write may touch only under conditions: { match: glob, except?: glob, roles?: [...], and one of deny, ask or note }.
     paths: [

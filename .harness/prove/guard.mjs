@@ -110,6 +110,9 @@ const temporary = (target) => target.split(',').every((t) => {
 });
 const INSIDE = /\b(?:rmtree|remove_tree|Directory\.Delete)\s*\(|\bFileUtils\.(?:rm_rf?|rmtree|remove_dir|remove_entry\w*)\b|\brm(?:dir)?(?:Sync)?\s*\([^;]*?\brecursive\b|\brimraf\b/;
 const LISTS = /\b(?:listdir|scandir|walk|i?r?glob|iterdir|readdir(?:Sync)?)\b/, ONE = /\b(?:os\.(?:remove|unlink|rmdir)|(?:unlink|rm|rmdir)(?:Sync)?)\s*\(/;
+// A string that a call only writes or shows is text, not code: a delete word in it does not run. Code that runs is still read.
+const SHOWN = /(\b(?:replace|print|write|writeFileSync|echo|printf|append|startswith|endswith|log|info|warn|error|Write-Host|Write-Output)\s*\(\s*(['"]))((?:(?!\2)[^\\]|\\.)*)/g;
+const code = (t) => t.replace(SHOWN, (m, pre, q, body) => pre + ' '.repeat(body.length));
 const FOUND = 'deletes whatever another command finds', FOLDERS = 'deletes whole folders';
 // Every usual way to delete many things at once: what the command at this place does, or nothing when it names single files.
 function wide(list, i) {
@@ -140,7 +143,7 @@ function wide(list, i) {
   if (name === 'forfiles' && starts([args[args.findIndex((a) => /^\/{1,2}c$/i.test(a)) + 1] || ''])) return FOUND;
   if (/^(?:clear-content|clc)$/.test(name) && (!named(name, args).length || any(/[*?]/))) return 'empties whatever it comes across';
   // A text in front of a program, as PowerShell writes it, is run by it too.
-  return PROGRAM.test(name) && !/h\.mjs$/.test(args[0] || '') && [...args, ...texts, ...(list[i - 1]?.name === '' ? list[i - 1].texts : [])].some((t) => INSIDE.test(t) || (LISTS.test(t) && ONE.test(t))) ? `${FOLDERS} from inside a program` : '';
+  return PROGRAM.test(name) && !/h\.mjs$/.test(args[0] || '') && [...args, ...texts, ...(list[i - 1]?.name === '' ? list[i - 1].texts : [])].some((t) => INSIDE.test(code(t)) || (LISTS.test(code(t)) && ONE.test(code(t)))) ? `${FOLDERS} from inside a program` : '';
 }
 const SHELLS = /^(?:(?:ba|z|da|k)?sh|pwsh|powershell|cmd)$/;
 

@@ -66,10 +66,12 @@ function locate(db, ref, cwd) {
     if (fs.existsSync(full)) return full;
   }
   if (!db) return null;
+  // A full path is that file or nothing: another file of the same name elsewhere is never put in its place.
+  if (path.isAbsolute(raw) || /^[a-z]:/i.test(raw)) return null;
   const tail = raw.replaceAll('\\', '/').replace(/^\.{0,2}\//, '');
   const rows = db.prepare('SELECT path FROM files WHERE base=? LIMIT 200').all(path.posix.basename(tail).toLowerCase()).filter((f) => `/${f.path}`.toLowerCase().endsWith(`/${tail.toLowerCase()}`));
   // Several files with that name and no folder named: which one is meant is not known, so nothing is judged.
-  if (rows.length > 1 && !ref.hasSlash) return undefined;
+  if (rows.length > 1) return undefined;
   return rows.length ? abs(rows[0].path) : null;
 }
 
