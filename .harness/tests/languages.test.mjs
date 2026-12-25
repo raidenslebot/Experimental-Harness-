@@ -26,3 +26,12 @@ test('quotes and braces inside a text of any kind move nothing', () => {
   has('.rs', 'fn a() {\n  let s = r#"{"key": "{"#;\n}\nfn b() {\n  let s = "one {\n  two";\n}\nfn c() { }\n', 'function a 1-3', 'function b 4-7', 'function c 8-8');
   has('.cpp', 'void a() {\n  auto s = R"x({"key": ")x";\n  int n = 1\'000;\n}\nvoid b() { }\n', 'function a 1-4', 'function b 5-5');
 });
+test('a block that only wraps declarations hides none of them', () => {
+  has('.h', '#ifdef __cplusplus\nextern "C" {\n#endif\nstruct tank {\n  int litres;\n};\nstatic inline int fill(int n) {\n  return n;\n}\n#ifdef __cplusplus\n}\n#endif\n', 'struct tank 4-6', 'function fill 7-9');
+  has('.cpp', 'namespace plant {\nnamespace {\nvoid hidden() { }\n}\nvoid open() { }\n}\n', 'function plant.hidden 3-3', 'function plant.open 5-5');
+  has('.rs', 'cfg_net! {\n    /// A pump.\n    #[derive(Debug)]\n    pub struct Pump;\n    impl Pump {\n        pub fn start(&self) { }\n    }\n}\n#[cfg(test)]\nimpl Drop for Pump {\n    fn drop(&mut self) { }\n}\nextern "C" {\n    fn close(n: i32);\n}\nmacro_rules! seal { () => { fn no() { } } }\n', 'struct Pump 3-4', 'function Pump.start 6-6', 'function Drop for Pump.drop 11-11', 'function close 14-14', 'macro seal 16-16').forEach((x) => assert.doesNotMatch(x, / no /));
+  has('.ts', 'declare global {\n  interface Window { plant: string }\n}\n', 'interface Window 2-2'); has('.kt', 'class Pump {\n    companion object {\n        fun make() = Pump()\n    }\n}\n', 'function Pump.make 3-3');
+});
+test('constants, statics and type names of Rust are declarations too', () => {
+  has('.rs', 'pub(crate) const LIMIT: usize = 3;\nstatic mut COUNT: AtomicU32 = AtomicU32::new(0);\npub type Result<T> = std::result::Result<T, Error>;\nimpl Iterator for Drops {\n    type Item = u8;\n    const MOST: u8 = 1;\n}\n', 'const LIMIT 1-1', 'const COUNT 2-2', 'type Result 3-3', 'type Iterator for Drops.Item 5-5', 'const Iterator for Drops.MOST 6-6');
+});

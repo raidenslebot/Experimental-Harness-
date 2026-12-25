@@ -42,6 +42,8 @@ const RULES = {
     ['$1', new RegExp(`(?:^|\\s)(?<kind>struct|enum|trait|union|mod)\\s+(?<name>${ID})`), true],
     ['impl', /^(?:unsafe\s+)?impl(?:\s*<[^{]*?>)?\s+(?<name>[^{]+?)(?:\s+where\b.*)?$/, true],
     ['macro', new RegExp(`^macro_rules!\\s*(?<name>${ID})`)],
+    ['const', new RegExp(`^(?:pub(?:\\([^)]*\\))?\\s+)?(?:const|static)\\s+(?:mut\\s+)?(?<name>${ID})\\s*:`)],
+    ['type', new RegExp(`^(?:pub(?:\\([^)]*\\))?\\s+)?type\\s+(?<name>${ID})`)],
   ],
   kt: [
     ['$1', new RegExp(`${LOW}(?<kind>class|object|interface)\\s+(?<name>${QUOTED})`), true],
@@ -94,6 +96,12 @@ const LINE_ENDS = {
   kt: soft, scala: soft, swift: soft,
 };
 
+// Blocks that only wrap declarations: what stands in them belongs to whatever is around them.
+const THROUGH = {
+  c: /(?:^|\s)(?:namespace|extern\s*"C(?:\+\+)?")$/, js: /^(?:declare\s+)?global$/, kt: /(?:^|\s)companion\s+object$/,
+  rust: /^(?:[\w:]+!|(?:unsafe\s+)?extern(?:\s*"[^"]*")?|(?:else\s*)?if\s+#\[.*\]|else)$/,
+};
+
 const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'await', 'yield', 'typeof', 'sizeof']);
 // Words of C# that any other language gives to its functions: Go has its init, Java its get and remove.
 const CS_WORDS = new Set(['lock', 'fixed', 'checked', 'unchecked', 'nameof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as']);
@@ -103,8 +111,9 @@ function splitAttributes(head) {
   const attrs = [];
   let h = head.trim();
   for (;;) {
-    if (h[0] === '[') {
-      let depth = 0, i = 0, q = '';
+    const at = /^#!?(?=\[)/.exec(h)?.[0].length || 0; // #[...] in Rust
+    if (h[at] === '[') {
+      let depth = 0, i = at, q = '';
       for (; i < h.length; i += 1) {
         const c = h[i];
         if (q) { if (c === '\\') i += 1; else if (c === q) q = ''; continue; }
@@ -113,7 +122,7 @@ function splitAttributes(head) {
         else if (c === ']' || c === ')') { depth -= 1; if (!depth) break; }
       }
       if (i >= h.length) return { attrs, sig: h };
-      attrs.push(h.slice(1, i));
+      attrs.push(h.slice(at + 1, i));
       h = h.slice(i + 1).trim();
     } else {
       const m = /^@(?!interface)[\w.]+(?:\s*\((?:[^()]|\([^()]*\))*\))?\s*/.exec(h);
@@ -156,7 +165,7 @@ export function extractBraces(text, ext) {
   const rules = RULES[lang];
   const hashLine = lang === 'cs' || lang === 'c';
   const out = [];
-  const stack = []; // { sym, open } where open means that members are listed
+  const stack = []; // { sym, owner, open }: what ends here, whose the declarations inside are, and whether they are listed
   let line = 1, last = 1; // last: the line of the last sign that was no comment
   let headStart = 0;
   let headLine = 0;
@@ -164,7 +173,7 @@ export function extractBraces(text, ext) {
   let paren = 0;
   const n = text.length;
 
-  const scope = () => (stack.length ? stack[stack.length - 1] : { open: true, sym: null });
+  const scope = () => (stack.length ? stack[stack.length - 1] : { open: true, owner: null });
   const reset = (i) => { headStart = i; headLine = 0; cuts = []; };
   const header = (end) => {
     let s = '', p = headStart;
@@ -179,7 +188,7 @@ export function extractBraces(text, ext) {
     reset(i + 1);
   }
   function classify(end, terminator) {
-    const { open, sym } = scope();
+    const { open, owner: sym } = scope();
     if (!open) return null;
     const { attrs, sig } = splitAttributes(header(end));
     if (!sig || sig[0] === '=' || sig[0] === ')' || sig.length > 4000) return null;
@@ -214,7 +223,7 @@ export function extractBraces(text, ext) {
   for (let i = 0; i < n; i += 1) {
     const c = text.charCodeAt(i);
     if (c === 10) {
-      if (LINE_ENDS[lang] && headLine && paren === 0 && scope().open && !stack.at(-1)?.inline && LINE_ENDS[lang](header(i), text.slice(i + 1, i + 160), scope().sym && scope().sym.kind !== 'namespace')) finish(i);
+      if (LINE_ENDS[lang] && headLine && paren === 0 && scope().open && !stack.at(-1)?.inline && LINE_ENDS[lang](header(i), text.slice(i + 1, i + 160), scope().owner && scope().owner.kind !== 'namespace')) finish(i);
       line += 1; continue;
     }
     if (c <= 32) continue;
@@ -274,7 +283,8 @@ export function extractBraces(text, ext) {
       const hit = paren === 0 ? classify(i, '{') : null;
       const inline = !hit && (paren > 0 || stack.at(-1)?.inline || (scope().open && assignAt(header(i)) >= 0));
       if (hit) out.push(hit.s);
-      stack.push({ sym: hit?.s ?? null, open: !!hit?.opens, inline, paren });
+      const clear = !hit && !inline && scope().open && THROUGH[lang]?.test(splitAttributes(header(i)).sig);
+      stack.push({ sym: hit?.s ?? null, owner: clear ? scope().owner : hit?.s, open: clear || !!hit?.opens, inline, paren });
       paren = 0;
       if (!inline) reset(i + 1);
       continue;
@@ -289,7 +299,7 @@ export function extractBraces(text, ext) {
       const hit = classify(i, ';');
       if (hit) {
         hit.s.end = line; out.push(hit.s);
-        if (hit.s.kind === 'namespace' && lang === 'cs') stack.push({ sym: hit.s, open: true, paren: 0 }); // file-scoped namespace
+        if (hit.s.kind === 'namespace' && lang === 'cs') stack.push({ sym: hit.s, owner: hit.s, open: true, paren: 0 }); // file-scoped namespace
       }
       reset(i + 1);
     }
