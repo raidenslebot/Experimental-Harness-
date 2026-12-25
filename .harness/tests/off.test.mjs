@@ -36,3 +36,9 @@ test('only these words switch it, and they are neither recorded nor reviewed', (
   assert.equal(p.hook('UserPromptSubmit', { session_id: 's', prompt: 'harness working?' }), null);
   assert.match(said(p, 'harness working?').reason, /own records/);
 });
+test('off or taken out, the work in the background stays undone and leaves nothing behind', (t) => {
+  const p = project(t, {}); p.h(['repair']); p.h(['background']);
+  assert.deepEqual(fs.existsSync(p.at('.harness/state/background')) ? fs.readdirSync(p.at('.harness/state/background')) : [], [], 'no mark left');
+  p.run('node', ['.harness/off.mjs', 'off']); fs.rmSync(p.at('.harness/state/index'), { recursive: true, force: true }); const before = fs.readdirSync(p.at('.harness/state')).sort();
+  p.h(['background']); assert.deepEqual(fs.readdirSync(p.at('.harness/state')).sort(), before);
+});
