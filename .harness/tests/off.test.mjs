@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { project } from './helper.mjs';
+import { project, refusal } from './helper.mjs';
 
 const settings = (p) => JSON.parse(p.read('.claude/settings.json')), hooks = (p) => JSON.stringify(settings(p).hooks);
 const said = (p, prompt, extra = {}) => { const r = spawnSync('node', [p.at('.harness/off.mjs'), 'said'], { cwd: p.dir, input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', session_id: 's', prompt, ...extra }), encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr); return r.stdout ? JSON.parse(r.stdout) : null; };
@@ -32,6 +32,7 @@ test('only these words switch it, and they are neither recorded nor reviewed', (
   const p = project(t, {}); p.h(['repair']);
   for (const w of ['turn the harness off when you are done', 'harness', 'harness off and go on', 'is the harness working?', '/goal clear']) assert.equal(said(p, w), null, w);
   assert.equal(said(p, 'harness off', { agent_id: 'a1' }), null, 'only the human');
+  for (const command of ['node .harness/off.mjs', 'cmd /c .harness\\off.cmd', 'cat x; node .harness/off.mjs on']) assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command } })), /belongs to the human/, command);
   assert.equal(p.hook('UserPromptSubmit', { session_id: 's', prompt: 'harness working?' }), null);
   assert.match(said(p, 'harness working?').reason, /own records/);
 });
