@@ -22,6 +22,9 @@ export const DEFAULTS = {
       '.claude/agents/{manager,worker,scout,artist,judge,dreamer}.md', '.claude/skills/{solve,lead,improve,tailor,harness-*}/**', '.claude/output-styles/harness.md'],
   },
   adapters: [],
+  // Whether one conversation leads and every other one in this folder only works behind the guards. The score it starts with.
+  oneLeader: false,
+  scoreStart: null,
   // Commands that count as checking the work, as regular expressions.
   verify: ['\\b(test|tests|check|verify|lint|build|compile|pytest|jest|vitest|msbuild|dotnet|cargo|tsc|make|gradle|mvn|go (test|vet|build))\\b'],
   guard: {

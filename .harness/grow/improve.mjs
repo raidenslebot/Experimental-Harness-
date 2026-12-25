@@ -41,7 +41,7 @@ export function targets() {
   const r = rates(0), h = happened();
   add('Measured on this project\'s transcripts:', r.calls ? Object.entries(r).map(([k, v]) => `${k}: ${v}`) : []);
   const least = value('repeat.times');
-  add('Command sequences typed out again and again. A script does each in one step:', least === null ? [] : repeats().filter((x) => x.n >= least).slice(0, 5).map((x) => `${x.n} times by ${plural(x.agents, 'mind')}: ${x.key}`));
+  add('Command sequences typed out again and again. A script does each in one step:', least === null ? [] : repeats().filter((x) => x.n >= least).slice(0, 5).map((x) => `${x.n} times by ${plural(x.by, 'mind')}: ${x.key}`));
   add('Accepted changes that promised a signal which has not appeared since:', done.filter((c) => c.state === 'accepted' && c.signal && !happened(Date.parse(c.acceptedAt))[c.signal]).map((c) => `${c.id} ${c.weak}: no "${c.signal}" yet. If it had its chance, it does nothing: take it out`));
   const used = Object.keys(h).filter((k) => k.startsWith('h ')).map((k) => k.slice(2));
   if (used.length) add('Commands nobody has used. Each one that stays must earn its place:', [[...commands()].filter((c) => !used.includes(c)).join(', ')].filter(Boolean));

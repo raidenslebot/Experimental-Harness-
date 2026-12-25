@@ -2,6 +2,7 @@
 //   node .harness/off.mjs            off: from the next step on the app asks the harness nothing, in open conversations too
 //   node .harness/off.mjs on         on again
 //   node .harness/off.mjs working    whether it really works, read from the app's own records
+//   harness lead                     written in a chat: that chat leads the project, where only one does (lead/leader.mjs)
 //   node .harness/off.mjs said       a hook: the human writes "harness off", "harness on" or "harness working" in the chat
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -44,14 +45,22 @@ export function working() {
   const rank = Object.keys(SIGN).reverse();
   return [VERDICT[p.verdict] || p.verdict, '', ...[...p.checks].sort((a, b) => rank.indexOf(a.state) - rank.indexOf(b.state)).map((c) => `${SIGN[c.state] || c.state} ${c.title}: ${c.line}`), '', 'Read from the app\'s own records, not from what the harness says about itself.'].join('\n');
 }
-const ASKED = /^\s*harness\s*[,:]?\s*(on|off|working)\s*[?!.]*\s*$/i;
+const ASKED = /^\s*harness\s*[,:]?\s*(on|off|working|lead)\s*[?!.]*\s*$/i;
 export const asked = (text) => ASKED.exec(text || '')?.[1].toLowerCase() || '';
-const DO = { off, on, working };
+// The conversation in which the human writes this leads from now on. The others keep working, behind the guards alone.
+export function lead(session) {
+  if (!session) return 'Write it in the chat that should lead.';
+  const f = path.join(STATE, 'leader.json'), mark = path.join(STATE, 'conversations', `${session}.json`);
+  if (json(f).session === session) return 'This chat leads already.';
+  put(f, { session, at: new Date().toISOString() }); if (fs.existsSync(mark) && json(mark).how === 'guest') fs.rmSync(mark);
+  return 'This chat leads the project from your next message on. Every other chat of this folder works as usual, behind the same guards.';
+}
+const DO = { off, on, working, lead };
 if (process.argv[1] && path.resolve(process.argv[1]) === import.meta.filename) {
   const what = process.argv[2] || 'off';
   if (what === 'said') {
-    let word = ''; try { const i = JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '') || '{}'); if (!i.agent_id) word = asked(i.prompt); } catch { /* not for us */ }
-    let answer = ''; if (word) try { answer = DO[word](); } catch (e) { answer = e.message; }
+    let word = '', who = ''; try { const i = JSON.parse(fs.readFileSync(0, 'utf8').replace(/^\uFEFF/, '') || '{}'); if (!i.agent_id) { word = asked(i.prompt); who = i.session_id; } } catch { /* not for us */ }
+    let answer = ''; if (word) try { answer = DO[word](who); } catch (e) { answer = e.message; }
     // The message ends here: the answer costs nothing and nobody has to act on it.
     if (answer) process.stdout.write(JSON.stringify({ decision: 'block', reason: answer }));
   } else if (DO[what]) { try { console.log(DO[what]()); } catch (e) { console.log(e.message); process.exitCode = 1; } } else { console.log('node .harness/off.mjs [off | on | working]'); process.exitCode = 1; }
