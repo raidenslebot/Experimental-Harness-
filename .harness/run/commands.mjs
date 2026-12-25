@@ -18,6 +18,8 @@ const act = (a, actions, use) => { const f = actions[a._[0]]; if (!f) throw new 
 const tier1 = () => { if (caller().id) throw new Problem('Only tier 1 does that. Tell your lead what you found.'); };
 
 export const commands = {
+  // Many steps in one, and only the result comes back
+  do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(given(), a) },
   // Finding things without guessing or reading whole files
   find: { use: 'find <name>  declarations: Owner.Name, the start of a name, or words. --in <folder> --kind class,method', run: async (a) => (await part('search')).find(said(a), a) },
   show: { use: 'show <Owner.Name | file:line | file:10-40 | file#Name>  just that code. --all --pick <n>', flags: ['all'], run: async (a) => (await part('search')).show(said(a), a) },
@@ -103,7 +105,7 @@ export async function extra() {
 }
 export async function help(name) {
   const more = await extra().catch(() => new Map()), c = name && (commands[name] || more.get(name));
-  if (c) return `h ${c.use}`;
+  if (c) return `h ${c.use}${c.about ? `\n${await c.about()}` : ''}`;
   return `${[...Object.values(commands), ...more.values()].filter((c) => !c.hidden).map((c) => c.use).join('\n')}\nEvery answer keeps to the size tier 1 decided; --budget <tokens> changes that for one call.`;
 }
 async function mine(query, a) {
@@ -188,7 +190,7 @@ export async function run(argv) {
     return { ok: false, text: `The harness itself failed in "h ${name}": ${e?.message || e}. Logged at ${now()} in ${rel(path.join(STATE, 'errors.log'))}.` };
   }
 }
-const child = (argv) => new Promise((done) => { const w = caller(), c = execFile(process.execPath, [path.join(HOME, 'h.mjs'), ...argv], { cwd: ROOT, windowsHide: true, maxBuffer: 2 ** 26, env: { ...process.env, HARNESS_CALLER: JSON.stringify({ id: w.id, role: w.role, session: w.session, transcript: w.transcript }) } }, (e, out, err) => done({ ok: !e, text: (e ? `${err || out || e.message}` : out).trim() })); c.stdin.end(w.text || ''); });
+const child = (argv) => new Promise((done) => { const w = caller(), c = execFile(process.execPath, [path.join(HOME, 'h.mjs'), ...argv], { cwd: ROOT, windowsHide: true, maxBuffer: 2 ** 26, env: { ...process.env, HARNESS_CALLER: JSON.stringify({ id: w.id, role: w.role, session: w.session, transcript: w.transcript, look: true }) } }, (e, out, err) => done({ ok: !e, text: (e ? `${err || out || e.message}` : out).trim() })); c.stdin.end(w.text || ''); });
 // Several commands in one call: each line is one. Its answers come in the same order, within one limit for all.
 export async function lines(q, text, who = {}) {
   const all = String(q || '').split('\n').map((l) => l.trim().replace(/^h\s+/, '')).filter(Boolean), most = value('answer.batch'), out = []; let bad = false, used = 0;

@@ -11,6 +11,14 @@
   "what": "Longest line shown in a list, in characters.",
   "judge": "A normal line of this project's code should fit; generated or packed lines should not."
  },
+ "ask.size": {
+  "what": "Tokens of text one reader gets. A longer text goes to several at once.",
+  "judge": "Well below the reader's window and below a price step of its seat; shorter texts are read more closely, longer ones need fewer calls."
+ },
+ "ask.atonce": {
+  "what": "Readers that work at the same moment for one program.",
+  "judge": "More answer sooner. Stay below what the plan's limits and the machine take."
+ },
  "read.outline": {
   "what": "A file that costs more than this to take in whole is first answered with its outline. The same call again brings all of it.",
   "judge": "Below it, reading everything is cheaper than one more step."
@@ -126,6 +134,18 @@
   ],
   "app": true
  },
+ "seat.reader": {
+  "what": "Who answers one question about one text inside a program, in a single call without any history.",
+  "judge": "The cheapest seat whose answers hold: every quote is looked up in the text, and state/readers.jsonl shows how often it had to be asked twice.",
+  "kind": "word",
+  "options": [
+   "haiku",
+   "sonnet",
+   "opus",
+   "fable",
+   "inherit"
+  ]
+ },
  "seat.artist": {
   "what": "Who sits in the artist's chair.",
   "judge": "The human's own order if they gave one. Eyes and taste matter more than price here.",
@@ -190,6 +210,18 @@
    "max"
   ],
   "app": true
+ },
+ "effort.reader": {
+  "what": "How long a reader thinks about its one question.",
+  "judge": "Low finds what stands in a text. Raise it when questions ask for a judgement.",
+  "kind": "word",
+  "options": [
+   "low",
+   "medium",
+   "high",
+   "xhigh",
+   "max"
+  ]
  },
  "effort.artist": {
   "what": "How long the artist thinks before each step.",

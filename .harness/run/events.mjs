@@ -13,7 +13,7 @@ import { met } from './open.mjs';
 const ORDER = {
   SessionStart: ['human.start', 'minds.start', 'work.start'],
   UserPromptSubmit: ['takeover.said', 'human.said', 'minds.said', 'pace.said'],
-  PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
+  PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first', 'programs.before'],
   PostToolUse: ['work.after', 'human.after', 'pace.after'],
   PostToolUseFailure: ['work.failed'],
   SubagentStart: ['minds.born'],
@@ -30,7 +30,7 @@ const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await i
 
 // The steps that keep damage away. When one of them fails, whatever could change something waits; looking around goes on, and
 // so do the harness's own commands, which say what is wrong and mend it.
-const PACING = /^(?:human|pace|minds|reads)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
+const PACING = /^(?:human|pace|minds|reads|programs)\./, guards = (step, e) => !PACING.test(step) || (step === 'minds.before' && e.tool === 'Agent');
 // What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
 const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
 const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });
@@ -46,7 +46,8 @@ export async function handle(input) {
     // Before anything else: how this conversation can be reached from now on.
     if (e.main && /^(?:SessionStart|UserPromptSubmit)$/.test(e.name)) try { if (met(e)) (await import('../grow/host.mjs')).generate(); } catch (error) { logError(error, 'open conversations'); }
     let result = null, system_ = '';
-    const steps = ORDER[e.name].filter((s) => !guest || !PACING.test(s)).map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
+    // What a program reads never reaches the mind, so nothing has to be kept short there.
+    const steps = ORDER[e.name].filter((s) => (!guest || !PACING.test(s)) && !(e.program && s === 'reads.before')).map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
     if (OWN[e.name]) try { for (const a of await adapters()) if (a.events?.[OWN[e.name]]) steps.push({ step: `${a.name}.${OWN[e.name]}`, file: a.name, run: () => a.events[OWN[e.name]](e) }); } catch (error) { logError(error, `${e.name} adapters`); if (!e.own && acts(e)) return answer(e, { deny: unchecked('the adapters', error) }); }
     for (const { step, file, run } of steps) {
       try {

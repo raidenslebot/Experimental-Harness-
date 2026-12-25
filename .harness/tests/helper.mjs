@@ -10,7 +10,7 @@ import { copyHarness, node } from '../grow/gate.mjs';
 const SOURCE = path.resolve(import.meta.dirname, '..');
 // Only for the tests. In real use tier 1 decides these.
 const DECIDED = {
-  'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000,
+  'answer.size': 1500, 'answer.batch': 6000, 'answer.line': 200, 'ask.size': 60000, 'ask.atonce': 4, 'read.outline': 300, 'output.keep': 400, 'outputs.megabytes': 20, 'index.file': 2000,
   'match.path': 0.6, 'match.sure': 0.95, 'match.lesson': 0.4, 'match.same': 0.5, 'lessons.size': 300, 'lessons.trust': 2, 'pack.size': 200,
   'attempt.gain': 5, 'attempt.stepBack': 3, 'errors.repeat': 3, 'steps.single': 20, 'report.returns': 1, 'hands.steps': 100,
   'budget.manager': 0, 'budget.worker': 1000, 'budget.artist': 0, 'budget.dreamer': 0, 'budget.warn': 0.8,
