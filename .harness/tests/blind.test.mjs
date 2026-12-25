@@ -15,7 +15,8 @@ test('blind: the tools that only look stay open', () => {
     assert.equal(acts(pre(tool)), false, tool);
 });
 
-test('blind: a Bash command that runs the harness itself is refused too, as the living guard refuses it', () => {
+test('blind: the harness itself, its own commands, go through, as the living guard lets them, so a fault cannot lock everybody out', () => {
   const own = { hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: 'node .harness/h.mjs doctor' } };
-  assert.equal(acts(own), true);
+  assert.equal(acts(own), false);
+  assert.equal(acts({ ...own, tool_input: { command: 'node other.mjs' } }), true);
 });
