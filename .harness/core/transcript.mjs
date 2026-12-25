@@ -124,8 +124,9 @@ function take(f, e) {
   const content = e.message?.content, at = Date.parse(e.timestamp) || 0;
   if (e.type === 'system' && e.subtype === 'compact_boundary') f.compactions += 1;
   if (e.type === 'user' && !e.isMeta && !(f.slim && f.prompt)) { const t = textOf(content); if (t && !e.isCompactSummary && !(Array.isArray(content) && content.some((b) => b.type === 'tool_result'))) { if (!f.prompt) f.prompt = t; else f.heard.push({ at, text: t }); } }
-  // A message that reached somebody in the middle of their work.
-  if (!f.slim && e.type === 'attachment' && e.attachment?.type === 'queued_command' && e.attachment.commandMode !== 'task-notification') { const t = textOf(e.attachment.prompt); if (t) f.heard.push({ at, text: t }); }
+  // A message that reached somebody in the middle of their work. What the app copies over from the lead's own conversation at every
+  // wake-up was never said to them: it is marked forwardedIntent, and each condensing brought all of those copies back.
+  if (!f.slim && e.type === 'attachment' && e.attachment?.type === 'queued_command' && e.attachment.commandMode !== 'task-notification') { const t = textOf(e.attachment.prompt); if (t && !e.attachment.forwardedIntent) f.heard.push({ at, text: t }); }
   if (!f.slim && e.type === 'assistant') { const t = (Array.isArray(content) ? content : []).filter((b) => b.type === 'text').map((b) => b.text).join('\n').trim(); if (t) f.said = t; }
   if (e.type === 'assistant' && e.message?.usage) {
     const s = f.steps.get(e.message.id) || { id: e.message.id, model: e.message.model, input: 0, read: 0, write: 0, hour: 0, output: 0, at, calls: 0 };

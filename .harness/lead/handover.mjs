@@ -10,6 +10,10 @@ import { byId, mind, named, working } from './bank.mjs';
 const EDITS = /^(?:Edit|Write|NotebookEdit)$/, SHELL = /^(?:Bash|PowerShell)$/, HURTS = /error|exception|fail|cannot|not found|denied|panic|assert/i;
 const target = (c) => { const i = c.input || {}, f = i.file_path || i.notebook_path; return f ? rel(f) : String(i.command || i.q || i.query || i.url || i.pattern || i.description || i.to || '').trim(); };
 const one = (t, width) => { const l = String(t || '').trim().split('\n')[0].trim(); return l.length > width ? `${l.slice(0, width)}...` : l; };
+// Written by another mind, not by those above: a letter, or a report that somebody handed in. Its gist is its first line with content.
+const LETTER = /<agent-message from="([^"]+)"|^(?:Report of|Message from) "([^"]+)"/, SUMMARY = /^(?:<[^>]*\/>\s*)?(?:The summarized conversation|This session is being continued)/;
+const FRAME = /^(?:<\/?[a-z][^>]*>|This agent read |\[Subagent hand-back\]|Another Claude session|That "other Claude session"|(?:Report of|Message from) ")/;
+const gist = (t) => { const l = t.split('\n').map((x) => x.trim()).filter((x) => x && !FRAME.test(x)); return l.find((x) => /^\W*(?:DONE|PARTIAL|BLOCKED|UNKNOWN)\b/.test(x)) || l[0] || ''; };
 const clock = (ms) => (ms ? new Date(ms).toISOString().slice(0, 16).replace('T', ' ') : '');
 
 export function sheet(file, { budget } = {}) {
@@ -17,7 +21,11 @@ export function sheet(file, { budget } = {}) {
   if (!f.prompt) return '';
   // The task and what was said later come whole, whatever they cost: that is what must not be lost.
   const out = [`The task, word for word:\n${f.prompt.trim()}`];
-  if (f.heard.length) out.push(`Said to them since, word for word:\n${f.heard.map((m) => `- ${clock(m.at)}: ${m.text.trim()}`).join('\n')}`);
+  // What those above them said comes whole. The reports of their own people and the letters of others come as one line each: what they
+  // brought went into the work already, and whole they would fill the memory again and bring on the next condensing at once.
+  const orders = new Map(), letters = [];
+  for (const m of f.heard) { const t = m.text.trim(), by = LETTER.exec(t); if (SUMMARY.test(t)) continue; if (by) letters.push(`${clock(m.at)} ${by[1] || by[2]}: ${one(gist(t), width)}`); else { orders.delete(t); orders.set(t, m.at); } }
+  if (orders.size) out.push(`Said to them since, word for word:\n${[...orders].map(([t, at]) => `- ${clock(at)}: ${t}`).join('\n')}`);
   const changed = new Map(), ran = new Map(), read = new Map();
   for (const c of f.calls) {
     if (EDITS.test(c.name) && c.ok) changed.set(target(c), (changed.get(target(c)) || 0) + 1);
@@ -28,6 +36,7 @@ export function sheet(file, { budget } = {}) {
   const list = (title, rows, sep = '\n- ') => { const shown = []; for (const r of rows) { const n = cost(r) + 1; if (n > left) break; left -= n; shown.push(r); } if (shown.length) out.push(`${title}${sep === '\n- ' ? '\n- ' : ' '}${shown.join(sep)}${shown.length < rows.length ? `${sep}and ${rows.length - shown.length} more before` : ''}`); };
   // A step without an answer: nobody can say whether it still went through.
   const open = f.calls.filter((c) => c.ok === null);
+  list('Reports and letters they had, the newest first (h recall me "<words>" finds the whole text):', letters.reverse());
   list('Under way when the record ends, so look whether it went through:', open.map((c) => `${c.name} ${one(target(c), width)}`));
   list(`Changed (${plural(changed.size, 'file')}):`, [...changed].reverse().map(([p, n]) => (n > 1 ? `${p} (${n} times)` : p)), ', ');
   const last = [...ran.values()].reverse(), bad = last.filter((c) => !c.ok);
