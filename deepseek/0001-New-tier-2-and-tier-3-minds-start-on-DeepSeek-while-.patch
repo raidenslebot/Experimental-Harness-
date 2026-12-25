@@ -1,6 +1,6 @@
-From 27f531525b4919300b4c65badff6418ca3fe0f23 Mon Sep 17 00:00:00 2001
+From 9896e607deccab818ad291546eefc6d8cf13417d Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 04:37:18 +0000
+Date: Fri, 25 Dec 2026 04:45:57 +0000
 Subject: [PATCH 1/2] New tier 2 and tier 3 minds start on DeepSeek while the
  plan runs low
 
@@ -16,7 +16,7 @@ The key comes from the user variable DEEPSEEK_API_KEY at the moment of a start a
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .harness/core/config.mjs              |   1 +
- .harness/core/seats.mjs               |  55 +++++++++
+ .harness/core/seats.mjs               |  57 +++++++++
  .harness/core/store.mjs               |   2 +-
  .harness/core/transcript.mjs          |   7 +-
  .harness/core/values.def.json         |  38 +++++-
@@ -33,7 +33,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .harness/lead/meter.mjs               |  13 +-
  .harness/lead/minds.mjs               |   9 +-
  .harness/lead/panel.mjs               |  10 +-
- .harness/lead/seats.mjs               | 109 +++++++++++++++++
+ .harness/lead/seats.mjs               | 110 +++++++++++++++++
  .harness/lead/usage.mjs               |   4 +-
  .harness/off.mjs                      |   2 +
  .harness/run/commands.mjs             |  10 +-
@@ -42,8 +42,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .harness/run/main.mjs                 |   5 +-
  .harness/run/parts.mjs                |   2 +-
  .harness/run/passes.mjs               |   5 +-
- .harness/run/relay.mjs                |  82 +++++++++++++
- .harness/run/seat.mjs                 | 166 ++++++++++++++++++++++++++
+ .harness/run/relay.mjs                |  84 +++++++++++++
+ .harness/run/seat.mjs                 | 167 ++++++++++++++++++++++++++
  .harness/run/serve.mjs                |   3 +-
  .harness/run/systems/minds.mjs        |  25 +++-
  .harness/run/systems/pace.mjs         |   6 +-
@@ -53,8 +53,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .harness/tests/deepseek.test.mjs      |  91 ++++++++++++++
  .harness/tests/elsewhere.mjs          |  81 +++++++++++++
  .harness/tests/helper.mjs             |   4 +-
+ .harness/tests/relay.test.mjs         |  72 +++++++++++
+ .harness/tests/seats.test.mjs         | 133 ++++++++++++++++++++
  .harness/tests/share.test.mjs         |   2 +-
- 39 files changed, 905 insertions(+), 61 deletions(-)
+ 41 files changed, 1116 insertions(+), 61 deletions(-)
  create mode 100644 .harness/core/seats.mjs
  create mode 100644 .harness/lead/deepseek.json
  create mode 100644 .harness/lead/deepseek.mjs
@@ -64,6 +66,8 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  create mode 100644 .harness/run/systems/seats.mjs
  create mode 100644 .harness/tests/deepseek.test.mjs
  create mode 100644 .harness/tests/elsewhere.mjs
+ create mode 100644 .harness/tests/relay.test.mjs
+ create mode 100644 .harness/tests/seats.test.mjs
 
 diff --git a/.harness/core/config.mjs b/.harness/core/config.mjs
 index ded8da0..0537762 100644
@@ -79,17 +83,17 @@ index ded8da0..0537762 100644
      // Files that Edit and Write may touch only under conditions: { match: glob, except?: glob, roles?: [...], and one of deny, ask or note }.
 diff --git a/.harness/core/seats.mjs b/.harness/core/seats.mjs
 new file mode 100644
-index 0000000..7d40a3e
+index 0000000..b607d2c
 --- /dev/null
 +++ b/.harness/core/seats.mjs
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,57 @@
 +// Minds that work in a process of their own, because DeepSeek answers them. The app sends whatever belongs to a conversation to
 +// one address, so whoever is answered from another one can't live inside it. To the harness they are minds like all others:
 +// this file knows who they are, where their record lies, and turns what their own process reports into the events of a mind.
 +import fs from 'node:fs';
 +import path from 'node:path';
 +import { STATE } from './places.mjs';
-+import { appendLine, keptJson, readJson, readLines, withLock, write, writeJson } from './store.mjs';
++import { alive, appendLine, keptJson, readJson, readLines, withLock, write, writeJson } from './store.mjs';
 +import { sha } from './text.mjs';
 +
 +const DIR = path.join(STATE, 'seats'), LETTERS = path.join(STATE, 'letters.jsonl'), ID = /^ds[0-9a-f]{12}$/;
@@ -104,6 +108,8 @@ index 0000000..7d40a3e
 +export const isSeat = (id) => !!seat(id);
 +export const seats = () => { let all = []; try { all = fs.readdirSync(DIR); } catch { /* nobody yet */ } return all.filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).filter((id) => ID.test(id)).map(seat).filter(Boolean); };
 +export const AT_WORK = ['starts', 'works'];
++// At work, or done with it while the report is still on its way: whoever waits for it must not leave in between.
++export const owes = (s) => AT_WORK.includes(s.state) || (!!s.owes && alive(s.owes));
 +export function change(id, fn) { return withLock(id, () => { const s = readJson(file(id), null), next = fn(s); if (next) writeJson(file(id), next); return next || s; }); }
 +// Whose record this is, if it is one of theirs.
 +export const seatOfRecord = (f) => { const m = /([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$/.exec(f); return m && isSeat(idOf(m[1])) ? idOf(m[1]) : ''; };
@@ -403,7 +409,7 @@ index 0000000..f3957f4
 +}
 diff --git a/.harness/lead/deepseek.mjs b/.harness/lead/deepseek.mjs
 new file mode 100644
-index 0000000..c5669fb
+index 0000000..f30c0d4
 --- /dev/null
 +++ b/.harness/lead/deepseek.mjs
 @@ -0,0 +1,122 @@
@@ -481,7 +487,7 @@ index 0000000..c5669fb
 +export async function ready(at = Date.now()) {
 +  const most = value('deepseek.dollars'), k = key(), bad = (kind, why, mend) => { const r = { ok: false, kind, why, mend }; writeJson(LOOKED, { at, ...r }); return r; };
 +  if (!k) return bad('key', 'no key for DeepSeek is set on this computer', `The human sets it as their user variable ${KEY}; it never goes into this chat`);
-+  if (most && spentSince(at - DAY) >= most) return bad('dollars', `DeepSeek has cost $${spentSince(at - DAY).toFixed(2)} in the last 24 hours, and $${most} is the most it may (deepseek.dollars)`, 'It goes on by itself once the day has moved on, or with a higher value');
++  if (most && spentSince(at - DAY) >= most) return bad('dollars', `DeepSeek has cost ${money(spentSince(at - DAY))} in the last 24 hours, and $${most} is the most it may (deepseek.dollars)`, 'It goes on by itself once the day has moved on, or with a higher value');
 +  const was = readJson(LOOKED, null); if (was?.ok && at - was.at >= 0 && at - was.at < MIN) return was;
 +  let r; try { r = await fetch(`${address()}/user/balance`, { headers: { authorization: `Bearer ${k}`, accept: 'application/json' }, signal: AbortSignal.timeout(8000) }); } catch (e) { return bad('away', `DeepSeek can't be reached (${e?.cause?.code || e?.name || 'no answer'})`, 'Try again in a few minutes'); }
 +  if (r.status === 401 || r.status === 403) return bad('refused', 'DeepSeek refuses the key', `The human makes a new one and sets it as their user variable ${KEY}; it never goes into this chat`);
@@ -516,7 +522,7 @@ index 0000000..c5669fb
 +  write(COSTS, [...days.values(), ...young].map((r) => `${JSON.stringify(r)}\n`).join('')); return days.size;
 +}));
 +export const total = (from = 0) => sum(readLines(COSTS).filter((r) => r.t >= from));
-+const money = (n) => `$${n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
++export const money = (n) => `$${n.toFixed(n < 0.01 ? 4 : n < 1 ? 3 : 2)}`;
 +export const shownCost = (s) => `${money(s.dollars)} for ${plural(s.steps, 'step')} (${short(s.input)} new, ${short(s.read)} known already, ${short(s.output)} written)`;
 +// Everything about it in a few lines, for the human and for tier 1.
 +export function report(people = []) {
@@ -711,20 +717,20 @@ index 52bb79c..77e59d6 100644
  }
 diff --git a/.harness/lead/seats.mjs b/.harness/lead/seats.mjs
 new file mode 100644
-index 0000000..56418e6
+index 0000000..2cd699f
 --- /dev/null
 +++ b/.harness/lead/seats.mjs
-@@ -0,0 +1,109 @@
+@@ -0,0 +1,110 @@
 +// Starting, waking, holding and hearing the minds that DeepSeek answers. What runs them is run/seat.mjs, a process beside the
 +// conversation; here is what the harness decides about them, and what everybody else sees of them.
 +import crypto from 'node:crypto';
 +import fs from 'node:fs';
 +import path from 'node:path';
 +import { alive } from '../core/store.mjs';
-+import { AT_WORK, change, forget, forgetSteps, idOf, letters, mark, seat, seats, send, waiting } from '../core/seats.mjs';
++import { AT_WORK, change, forget, forgetSteps, idOf, letters, mark, owes, seat, seats, send, waiting } from '../core/seats.mjs';
 +import { appendLine, ROOT, short, STATE } from '../core/util.mjs';
 +import * as bank from './bank.mjs';
-+import { each, fold, ready, seatFor, standing } from './deepseek.mjs';
++import { each, fold, money, ready, seatFor, standing } from './deepseek.mjs';
 +import { spent } from './meter.mjs';
 +import { noteAgent } from './minds.mjs';
 +import * as places from './places.mjs';
@@ -779,7 +785,7 @@ index 0000000..56418e6
 +    if (next.state === 'cut') over(next, 'CUT OFF');
 +  }
 +}
-+export const busy = (session, lead = null) => { mend(session); return seats().filter((s) => AT_WORK.includes(s.state) && s.session === session && (lead === null || s.parent === lead)); };
++export const busy = (session, lead = null) => { mend(session); return seats().filter((s) => owes(s) && s.session === session && (lead === null || s.parent === lead)); };
 +// The human's stop, or their switch: everybody ends the step they are in, and keeps everything.
 +export function hold(session, why) {
 +  const all = seats().filter((s) => AT_WORK.includes(s.state) && (!session || s.session === session));
@@ -810,14 +816,15 @@ index 0000000..56418e6
 +  const me = seat(e.seat), text = typeof e.args.message === 'string' ? e.args.message : JSON.stringify(e.args.message ?? ''), key = String(e.args.to || '').trim().toLowerCase(), from = bank.byId(e.agent_id)?.name || e.agent_id;
 +  const own = places.everyone().get(to.to); if (own?.transcript === me.record && to.to !== me.id && !['main', 'tier 1'].includes(key)) return null;
 +  if (to.to === me.id && e.agent_id !== me.id) return null;
-+  if (seat(to.to) && to.to !== me.id) return () => tell(e, to.to, `From ${from}: ${text}`);
++  // Nobody in there holds the key, so they reach whoever is at work, and wake nobody.
++  if (seat(to.to) && to.to !== me.id) return () => (AT_WORK.includes(seat(to.to).state) ? tell(e, to.to, `From ${from}: ${text}`) : `${said(seat(to.to))} is not at work, and only tier 1 can call them from here. Write to "main" what they should do, or go on without it.`);
 +  const lead = ['main', 'tier 1'].includes(key) ? '' : own && to.to !== me.id ? to.to : null;
 +  if (lead === null) return () => `Nobody you can reach is called "${e.args.to}". Your lead hears you as "${me.parent || 'main'}".`;
 +  return () => { send(lead, me.session, `${from} (${e.role} on DeepSeek) says: ${text}\nAn answer reaches them as "${me.id}".`); return 'This is no error: it is on its way to them. Go on with whatever doesn\'t depend on the answer; if nothing is left, end your turn with a report that repeats the question.'; };
 +}
-+export const tellLead = (s, text) => send(s.parent, s.session, text);
++export const tellLead = (s, text) => { send(s.parent, s.session, text); change(s.id, (x) => (x.owes === process.pid ? { ...x, owes: 0 } : null)); };
 +// One line for each of them.
-+export const lines = () => { mend(); const cost = each(); return seats().sort((a, b) => b.at - a.at).slice(0, 20).map((s) => `${s.role} ${said(s)}${s.about ? ` "${s.about}"` : ''}: ${{ starts: 'begins', works: 'at work', rests: 'rests with all they know', held: `held (${s.why})`, cut: `cut off (${s.why})`, waits: `waits (${s.why})` }[s.state]}, ${short(spent(s.record, s.id).used)}, $${(cost.get(s.id) || 0).toFixed(3)}`); };
++export const lines = () => { mend(); const cost = each(); return seats().sort((a, b) => b.at - a.at).slice(0, 20).map((s) => `${s.role} ${said(s)}${s.about ? ` "${s.about}"` : ''}: ${{ starts: 'begins', works: 'at work', rests: 'rests with all they know', held: `held (${s.why})`, cut: `cut off (${s.why})`, waits: `waits (${s.why})` }[s.state]}, ${short(spent(s.record, s.id).used)}, ${money(cost.get(s.id) || 0)}`); };
 +// Whoever has no record any more and is in nobody's bank is of no use to anyone. A brief that waits is kept for a month.
 +const DAY = 864e5;
 +export function tidy(at = Date.now()) {
@@ -1042,10 +1049,10 @@ index e8174d7..0e7786b 100644
  // The same for a call through the tool, where the event before it went to another process than the call itself.
 diff --git a/.harness/run/relay.mjs b/.harness/run/relay.mjs
 new file mode 100644
-index 0000000..d5320c0
+index 0000000..cd53da7
 --- /dev/null
 +++ b/.harness/run/relay.mjs
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,84 @@
 +// The small door between a mind's own process and DeepSeek. It listens on this computer only, for this one process, and lives
 +// as long as the process that opened it: once that is gone, nobody can spend anything any more. The key stays on this side of
 +// it, so neither the mind nor anything it runs ever holds it. What each step took is counted here, from DeepSeek's own answers.
@@ -1057,6 +1064,8 @@ index 0000000..d5320c0
 +const LEFT_OUT = ['context_management', 'metadata'];
 +const FATAL = { 401: 'DeepSeek refuses the key', 403: 'DeepSeek refuses the key', 402: 'the balance at DeepSeek is used up' };
 +const TYPES = { 400: 'invalid_request_error', 401: 'authentication_error', 402: 'billing_error', 403: 'permission_error', 404: 'not_found_error', 413: 'request_too_large', 422: 'invalid_request_error', 429: 'rate_limit_error', 503: 'overloaded_error', 529: 'overloaded_error' };
++// Two of these can be compared whatever somebody sent, and the time it takes tells nothing.
++const mark = (t) => crypto.createHash('sha256').update(String(t)).digest();
 +const parse = (t) => { try { return JSON.parse(t); } catch { return null; } };
 +// The four numbers of one answer, however often and in however many parts they are said.
 +const add = (sum, u) => { if (u) for (const [k, from] of [['input', 'input_tokens'], ['read', 'cache_read_input_tokens'], ['write', 'cache_creation_input_tokens'], ['output', 'output_tokens']]) sum[k] = Math.max(sum[k], Number(u[from]) || 0); };
@@ -1076,7 +1085,7 @@ index 0000000..d5320c0
 +    const count = () => { if (!told && (sum.input || sum.read || sum.output)) { told = true; used({ who, seat: name, ...sum }); } };
 +    const out = over.request({ agent: line, method: 'POST', protocol: way.protocol, hostname: way.hostname, port: way.port || undefined, path: '/anthropic/v1/messages', headers: { 'content-type': 'application/json', 'content-length': body.length, 'x-api-key': key, 'anthropic-version': req.headers['anthropic-version'] || '2023-06-01', accept: req.headers.accept || '*/*' } });
 +    going.add(out); out.on('close', () => going.delete(out)); out.setNoDelay(true);
-+    res.on('close', () => { if (!whole) { out.destroy(); count(); } });
++    res.on('close', () => { if (whole) return; whole = true; out.destroy(); count(); });
 +    out.on('error', (e) => { if (res.destroyed || whole) return; count(); if (shut) { say(res, 402, shut, true); return; } fail(res, 502, `DeepSeek can't be reached (${e.code || e.message})`); });
 +    out.on('response', (r) => {
 +      const { statusCode: status } = r;
@@ -1115,7 +1124,7 @@ index 0000000..d5320c0
 +    const parts = []; req.on('data', (d) => parts.push(d)); req.on('error', () => {});
 +    req.on('end', () => {
 +      const raw = Buffer.concat(parts), given = req.headers.authorization?.replace(/^Bearer /, '') || req.headers['x-api-key'] || '';
-+      if (given.length !== token.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(token))) { say(res, 401, 'This door is for one process alone.', true); return; }
++      if (!crypto.timingSafeEqual(mark(given), mark(token))) { say(res, 401, 'This door is for one process alone.', true); return; }
 +      // DeepSeek counts nothing in advance, so that is guessed here.
 +      if (/\/count_tokens/.test(req.url)) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ input_tokens: Math.ceil(raw.length / 4) })); return; }
 +      if (req.method === 'POST' && /\/messages(?:\?|$)/.test(req.url)) pass(req, res, raw); else { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); }
@@ -1130,10 +1139,10 @@ index 0000000..d5320c0
 +}
 diff --git a/.harness/run/seat.mjs b/.harness/run/seat.mjs
 new file mode 100644
-index 0000000..1b23b41
+index 0000000..b56f623
 --- /dev/null
 +++ b/.harness/run/seat.mjs
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,167 @@
 +// Runs one mind that DeepSeek answers: the app itself, in a process beside the conversation, with the role, the tools, the
 +// guards and the record of a mind like any other. The app starts this next to the step that asked for the mind, and ends it
 +// with the conversation. The harness decided before, in lead/seats.mjs; here is only what has to run.
@@ -1141,12 +1150,12 @@ index 0000000..1b23b41
 +import fs from 'node:fs';
 +import path from 'node:path';
 +import { config } from '../core/config.mjs';
-+import { AT_WORK, change, HERE, letters as take, marked, seat as known, seats, waiting } from '../core/seats.mjs';
++import { AT_WORK, change, HERE, letters as take, marked, owes, seat as known, seats, waiting } from '../core/seats.mjs';
 +import { alive } from '../core/store.mjs';
 +import { isInside, read, readJson, ROOT, STATE, writeJson } from '../core/util.mjs';
 +import { value } from '../core/values.mjs';
 +import { halted } from '../lead/bank.mjs';
-+import { address, costs, doubt, key, paid, ready, seatFor, spentSince, standing } from '../lead/deepseek.mjs';
++import { address, costs, doubt, key, money, paid, ready, seatFor, spentSince, standing } from '../lead/deepseek.mjs';
 +import { noteAgent } from '../lead/minds.mjs';
 +import { hold, over, said, tellLead } from '../lead/seats.mjs';
 +import { isOff } from '../off.mjs';
@@ -1257,7 +1266,7 @@ index 0000000..1b23b41
 +      pause = 0;
 +      // Somebody they started is still at work, and will wake them.
 +      if (below.length) continue;
-+      let more = false; change(id, (x) => { more = x.next.length > 0; return more ? null : { ...x, state: 'rests', pid: 0, why: '' }; });
++      let more = false; change(id, (x) => { more = x.next.length > 0; return more ? null : { ...x, state: 'rests', pid: 0, why: '', owes: process.pid }; });
 +      if (more) { noteAgent('start', { agent_id: id, agent_type: s.role, session_id: s.session, transcript_path: s.record }, { use: s.use, task: s.about }); hand(); continue; }
 +      child.stdin.end(); await Promise.race([ended, wait(10000)]); if (!gone) await quit();
 +      report(s, r); relay.close(); return;
@@ -1269,7 +1278,7 @@ index 0000000..1b23b41
 +}
 +// Not at work any more, and no report: whoever leads them hears why, unless it was the human who ended it.
 +function end(id, state, why, tell = false) {
-+  const s = change(id, (x) => (x.pid === process.pid || AT_WORK.includes(x.state) ? { ...x, state, why, pid: 0, hold: '', told: tell } : null)); over(s, state === 'held' ? 'HELD' : 'CUT OFF');
++  const s = change(id, (x) => (x.pid === process.pid || AT_WORK.includes(x.state) ? { ...x, state, why, pid: 0, hold: '', told: tell, owes: tell ? process.pid : 0 } : null)); over(s, state === 'held' ? 'HELD' : 'CUT OFF');
 +  if (tell) tellLead(s, `${said(s)}, ${s.role} on DeepSeek, could not go on: ${why}. Nothing is lost: they keep everything they know and did, and the plan was not used instead. Once that is mended, a message to them goes on where they were.`);
 +}
 +function report(s, r) {
@@ -1279,7 +1288,7 @@ index 0000000..1b23b41
 +    if (!git('status', '--porcelain') && git('rev-parse', 'HEAD') === spawnSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8', windowsHide: true }).stdout?.trim()) { spawnSync('git', ['worktree', 'remove', s.copy], { cwd: ROOT, windowsHide: true }); spawnSync('git', ['branch', '-D', `worktree-${s.id}`], { cwd: ROOT, windowsHide: true }); } else copy = `\nTheir copy: ${s.copy} (branch worktree-${s.id})`;
 +  }
 +  over(s, /\b(DONE|PARTIAL|BLOCKED|UNKNOWN)\b/.exec(r.result || '')?.[1]);
-+  tellLead(s, `The report of ${said(s)}, ${s.role} on DeepSeek${s.about ? `, "${s.about}"` : ''} ($${spentSince(0, s.id).toFixed(3)} so far):\n${String(r.result || '').trim() || '(no words)'}${copy}`);
++  tellLead(s, `The report of ${said(s)}, ${s.role} on DeepSeek${s.about ? `, "${s.about}"` : ''} (${money(spentSince(0, s.id))} so far):\n${String(r.result || '').trim() || '(no words)'}${copy}`);
 +}
 +
 +// Runs from the moment tier 1 rests. When somebody on DeepSeek has something to say, it says so and ends, and that wakes tier 1.
@@ -1288,12 +1297,13 @@ index 0000000..1b23b41
 +  listen();
 +  if (HERE() || i.agent_id || !i.session_id || isOff()) return leave(0);
 +  const { session_id: session } = i, file = path.join(STATE, 'seats', `waits-${session.replace(/[^\w-]/g, '_')}`), paused = () => !!readJson(path.join(STATE, 'paused.json'), {})[session];
-+  const there = () => seats().some((s) => s.session === session && AT_WORK.includes(s.state));
++  const there = () => seats().some((s) => s.session === session && owes(s));
 +  if (!there() && !waiting('', session)) return leave(0);
 +  writeJson(file, { pid: process.pid });
 +  for (;; await wait(LOOK)) {
 +    if (orphan() || isOff() || readJson(file, null)?.pid !== process.pid) return leave(0);
-+    if (!waiting('', session)) { if (there()) continue; return leave(0); }
++    // First whether somebody is still there, then whether a letter is: the other way round one could come in between.
++    const more = there(); if (!waiting('', session)) { if (more) continue; return leave(0); }
 +    if (paused()) continue;
 +    // Several who are done at almost the same time are told at once.
 +    await wait(LOOK); const all = take('', session); if (!all.length) continue;
@@ -1695,6 +1705,223 @@ index a4893e5..6fac3e8 100644
  };
  // A value that was defined later still gets one, so that no part of the harness is switched off without anyone noticing.
  const defined = JSON.parse(fs.readFileSync(path.join(SOURCE, 'core', 'values.def.json'), 'utf8'));
+diff --git a/.harness/tests/relay.test.mjs b/.harness/tests/relay.test.mjs
+new file mode 100644
+index 0000000..1718a9f
+--- /dev/null
++++ b/.harness/tests/relay.test.mjs
+@@ -0,0 +1,72 @@
++// The door between a mind's own process and DeepSeek: what goes through, what stays out, and what is counted.
++import assert from 'node:assert/strict';
++import http from 'node:http';
++import { test } from 'node:test';
++import { open } from '../run/relay.mjs';
++
++const KEY = 'sk-the-real-one', wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
++// answer(req, res, body) plays DeepSeek. Everything the relay told is in used and trouble.
++async function door(t, answer, more = {}) {
++  const heard = [], used = [], trouble = [];
++  const s = http.createServer((req, res) => { const p = []; req.on('data', (d) => p.push(d)); req.on('end', () => { const body = JSON.parse(Buffer.concat(p).toString()); heard.push({ url: req.url, headers: req.headers, body }); answer(req, res, body, heard.length); }); });
++  await new Promise((ok) => { s.listen(0, '127.0.0.1', ok); });
++  const d = await open({ key: KEY, address: `http://127.0.0.1:${s.address().port}`, seats: { own: 'deepseek-v4-pro', below: 'deepseek-flash' }, used: (u) => used.push(u), trouble: (x) => trouble.push(x), ...more });
++  t.after(() => { d.close(); s.closeAllConnections(); s.close(); });
++  const ask = (body = {}, headers = {}, path = '/v1/messages?beta=true') => fetch(`${d.url}${path}`, { method: 'POST', headers: { authorization: `Bearer ${d.token}`, 'content-type': 'application/json', ...headers }, body: JSON.stringify({ model: 'x[1m]', messages: [{ role: 'user', content: 'Hi' }], ...body }) });
++  return { ...d, ask, heard, used, trouble, server: s };
++}
++const whole = (res, usage = { input_tokens: 10, cache_read_input_tokens: 5, output_tokens: 3 }) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ type: 'message', id: 'm', role: 'assistant', model: 'whoever', content: [{ type: 'text', text: 'Hello' }], usage })); };
++const sse = (res) => res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' }), ev = (name, d) => `event: ${name}\ndata: ${JSON.stringify({ type: name, ...d })}\n\n`;
++const START = ev('message_start', { message: { id: 'm', model: 'whoever', usage: { input_tokens: 100, cache_read_input_tokens: 900, output_tokens: 1 } } }), DELTA = ev('message_delta', { delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 42 } }), STOP = ev('message_stop', {});
++
++test('the key is put on here, the names are DeepSeek\'s, and what tells who sits here stays out', async (t) => {
++  const d = await door(t, (q, r) => whole(r)), r = await d.ask({ metadata: { user_id: 'account-and-computer' }, context_management: { edits: [] }, max_tokens: 9, tools: [{ name: 'Read' }] }, { 'x-claude-code-agent-id': '', 'anthropic-beta': 'a,b', 'user-agent': 'somebody' });
++  assert.equal(r.status, 200); const [h] = d.heard; assert.equal(h.url, '/anthropic/v1/messages'); assert.equal(h.headers['x-api-key'], KEY); assert.equal(h.headers.authorization, undefined);
++  assert.deepEqual(h.body, { model: 'deepseek-v4-pro', messages: [{ role: 'user', content: 'Hi' }], max_tokens: 9, tools: [{ name: 'Read' }] }); assert.doesNotMatch(JSON.stringify(h), /account-and-computer|somebody/);
++  assert.doesNotMatch(JSON.stringify(h.headers), new RegExp(d.token)); assert.equal((await r.json()).model, 'deepseek-v4-pro');
++  await d.ask({}, { 'x-claude-code-agent-id': 'w1' }); assert.equal(d.heard[1].body.model, 'deepseek-flash'); assert.deepEqual(d.used, [{ who: '', seat: 'deepseek-v4-pro', input: 10, read: 5, write: 0, output: 3 }, { who: 'w1', seat: 'deepseek-flash', input: 10, read: 5, write: 0, output: 3 }]);
++});
++test('nobody else on this computer gets through', async (t) => {
++  const d = await door(t, (q, r) => whole(r));
++  for (const authorization of ['', 'Bearer ', 'Bearer x', `Bearer ${'0'.repeat(48)}`, `Bearer ${KEY}`, `Bearer ${'ü'.repeat(48)}`.normalize('NFC').replace(/ü/g, '\u00fc')]) { const r = await d.ask({}, { authorization }); assert.equal(r.status, 401, authorization); assert.equal(r.headers.get('x-should-retry'), 'false'); }
++  assert.equal((await fetch(d.url)).status, 401); assert.equal(d.heard.length, 0); assert.equal(d.url.startsWith('http://127.0.0.1:'), true);
++  assert.equal((await d.ask({}, { authorization: '', 'x-api-key': d.token })).status, 200, 'the app may send it either way');
++});
++test('an answer comes through piece by piece as it is written, letters cut in half included', async (t) => {
++  const text = 'Grüße, 世界', cut = Buffer.from(ev('content_block_delta', { index: 0, delta: { type: 'text_delta', text } })), at = cut.indexOf(Buffer.from('世')) + 1; let go;
++  const d = await door(t, async (q, r) => { sse(r); r.write(': keep-alive\n\n'); r.write(START); await new Promise((ok) => { go = ok; }); r.write(cut.subarray(0, at)); await wait(20); r.write(cut.subarray(at)); r.write(DELTA); r.end(STOP); });
++  const r = await d.ask({ stream: true }), read = r.body.getReader(); let got = ''; const dec = new TextDecoder();
++  while (!/message_start/.test(got)) got += dec.decode((await read.read()).value, { stream: true });
++  assert.match(got, /: keep-alive/); assert.match(got, /"model":"deepseek-v4-pro"/, 'the first piece is there while the rest is not written yet'); assert.equal(d.used.length, 0); go();
++  for (let x = await read.read(); !x.done; x = await read.read()) got += dec.decode(x.value, { stream: true });
++  assert.match(got, new RegExp(text)); assert.match(got, /message_stop/); assert.deepEqual(d.used, [{ who: '', seat: 'deepseek-v4-pro', input: 100, read: 900, write: 0, output: 42 }]); assert.deepEqual(d.trouble, []);
++});
++test('what is refused for good is told once and in our own words, and what passes is tried again', async (t) => {
++  let status = 401; const d = await door(t, (q, r) => { r.writeHead(status, { 'content-type': 'application/json', ...(status === 429 ? { 'retry-after': '7' } : {}) }); r.end(JSON.stringify({ error: { message: `Your key ${KEY} says no` } })); });
++  const ask = async (s) => { status = s; const r = await d.ask(); return { status: r.status, retry: r.headers.get('x-should-retry'), after: r.headers.get('retry-after'), text: await r.text() }; };
++  for (const [s, why] of [[401, 'DeepSeek refuses the key'], [403, 'DeepSeek refuses the key'], [402, 'the balance at DeepSeek is used up']]) { const r = await ask(s); assert.equal(r.status, s); assert.equal(r.retry, 'false'); assert.match(r.text, new RegExp(why)); assert.doesNotMatch(r.text, /sk-the/); }
++  const busy = await ask(429); assert.equal(busy.retry, 'true'); assert.equal(busy.after, '7'); assert.match(busy.text, /rate_limit_error.*DeepSeek answered 429: Your key \*\*\* says no/); assert.match((await ask(503)).text, /overloaded_error/); assert.match((await ask(400)).text, /invalid_request_error/); assert.match((await ask(500)).text, /api_error/);
++  assert.deepEqual(d.trouble.map((x) => [x.status, x.fatal]), [[401, true], [403, true], [402, true], [429, false], [503, false], [400, false], [500, false]]); assert.doesNotMatch(JSON.stringify(d.trouble), /sk-the/); assert.equal(d.used.length, 0);
++});
++test('an answer that breaks off, comes as nonsense or never comes is no answer, and what it took is counted all the same', async (t) => {
++  let how = ''; const d = await door(t, (q, r) => {
++    if (how === 'cut') { sse(r); r.write(START); setTimeout(() => r.destroy(), 20); } else if (how === 'short') { sse(r); r.end(START); } else if (how === 'inside') { sse(r); r.end(`${START}data: {"error":{"message":"Internal"}}\n\n`); } else if (how === 'nonsense') { r.writeHead(200, { 'content-type': 'text/html' }); r.end('<html>'); } else r.destroy();
++  });
++  const ask = async (h) => { how = h; const r = await d.ask({ stream: true }); return { status: r.status, text: await r.text().catch((e) => `broken: ${e.message}`) }; };
++  assert.match((await ask('cut')).text, /broken/); assert.match((await ask('short')).text, /broken/); assert.match((await ask('inside')).text, /event: error\ndata: \{"type":"error","error":\{"type":"api_error","message":"Internal"\}\}/); assert.equal((await ask('nonsense')).status, 502); const gone = await ask('gone'); assert.equal(gone.status, 502); assert.match(gone.text, /can't be reached/);
++  assert.equal(d.used.length, 3); assert.deepEqual(d.used.map((u) => u.read), [900, 900, 900]); assert.equal(d.trouble.length, 5); assert.ok(d.trouble.every((x) => !x.fatal));
++});
++test('once it is shut nothing goes through any more, and what is under way ends', async (t) => {
++  let ended = 0; const d = await door(t, (q, r) => { sse(r); r.write(START); r.on('close', () => { ended += 1; }); }), r = await d.ask({ stream: true }), read = r.body.getReader(); await read.read();
++  d.shut('the human said stop'); await assert.rejects(async () => { for (;;) if ((await read.read()).done) return; }); for (let n = 0; n < 50 && !ended; n += 1) await wait(10); assert.equal(ended, 1, 'DeepSeek writes for nobody any more');
++  const after = await d.ask(); assert.equal(after.status, 402); assert.equal(after.headers.get('x-should-retry'), 'false'); assert.match(await after.text(), /the human said stop/); assert.equal(d.heard.length, 1); assert.equal(d.used.length, 1);
++});
++test('whoever hangs up is not answered on, and a limit of the harness holds before the step', async (t) => {
++  let ended = 0, no = ''; const d = await door(t, (q, r) => { sse(r); r.write(START); r.on('close', () => { ended += 1; }); }, { allowed: () => no }), c = new AbortController();
++  const r = await fetch(`${d.url}/v1/messages`, { method: 'POST', signal: c.signal, headers: { authorization: `Bearer ${d.token}` }, body: '{"messages":[]}' }); await r.body.getReader().read(); c.abort(); for (let n = 0; n < 50 && !ended; n += 1) await wait(10); assert.equal(ended, 1); assert.equal(d.used.length, 1);
++  no = 'the day has cost enough'; const x = await d.ask(); assert.equal(x.status, 402); assert.match(await x.text(), /the day has cost enough/); assert.equal(d.heard.length, 1); assert.deepEqual(d.trouble.map((y) => y.fatal), [true]);
++});
++test('what DeepSeek has no answer for is answered here', async (t) => {
++  const d = await door(t, (q, r) => whole(r)); const n = await (await d.ask({}, {}, '/v1/messages/count_tokens')).json(); assert.ok(n.input_tokens > 5 && n.input_tokens < 100); assert.equal((await d.ask({}, {}, '/api/event_logging')).status, 200); assert.equal(d.heard.length, 0);
++  const r = await fetch(`${d.url}/v1/messages`, { method: 'POST', headers: { authorization: `Bearer ${d.token}` }, body: 'no json' }); assert.equal(r.status, 400); assert.equal(d.heard.length, 0);
++});
+diff --git a/.harness/tests/seats.test.mjs b/.harness/tests/seats.test.mjs
+new file mode 100644
+index 0000000..af69c7a
+--- /dev/null
++++ b/.harness/tests/seats.test.mjs
+@@ -0,0 +1,133 @@
++// The whole life of a mind that DeepSeek answers: it starts, works, asks, reports, rests, goes on, is held, fails and comes back,
++// and for everybody else it is a mind like any other. The app and DeepSeek are played by tests/elsewhere.mjs.
++import assert from 'node:assert/strict';
++import { spawn } from 'node:child_process';
++import fs from 'node:fs';
++import path from 'node:path';
++import { test } from 'node:test';
++import { around, may, program } from '../run/seat.mjs';
++import { beside, deepseek, until } from './elsewhere.mjs';
++import { context, project, refusal } from './helper.mjs';
++
++const ID = /ds[0-9a-f]{12}/, DONE = 'DONE. Looked at `a.js:1`.';
++const decide = (p, ...all) => { for (const x of all) assert.equal(p.ask('values set', `${x} | test`).code, 0, x); };
++const ready = async (t, tasks, { name = 'h-seat-', git = false, session = '' } = {}) => { const p = project(t, { 'a.js': 'export const a = 1;\n' }, { name, git }), d = await deepseek(t, p, tasks); if (session !== 'auto') p.hook('UserPromptSubmit', { prompt: 'deepseek on' }); return { p, d }; };
++// The step of whoever starts or calls somebody, and what runs beside it.
++let n = 0; const call = (tool_name, tool_input, by = {}) => { n += 1; return { hook_event_name: 'PreToolUse', tool_name, tool_use_id: `toolu_x${n}`, tool_input, permission_mode: 'default', ...by }; };
++const begin = (p, prompt, { role = 'worker', about = 'look', by, more = {}, chat = p } = {}) => { const e = call('Agent', { subagent_type: role, description: about, prompt: `${prompt}\nChanges: nothing`, ...more }, by), said = refusal(chat.hook('PreToolUse', e)), id = ID.exec(said)?.[0] || ''; return { said, id, e, run: () => beside(p, 'seat', { ...e, session_id: chat.session, transcript_path: chat.transcript }) }; };
++const write = (p, to, message, { by, chat = p } = {}) => { const e = call('SendMessage', { to, message, summary: 'x' }, by), said = refusal(chat.hook('PreToolUse', e)); return { said, run: () => beside(p, 'seat', { ...e, session_id: chat.session, transcript_path: chat.transcript }) }; };
++const hear = async (p, chat = p) => (await beside(p, 'letters', { hook_event_name: 'Stop', session_id: chat.session, transcript_path: chat.transcript }).over), seat = (p, id) => JSON.parse(p.read(`.harness/state/seats/${id}.json`)), who = (p) => String(p.ask('deepseek')), slots = (p) => String(p.ask('minds'));
++// The human writes, and tier 1 reviews it as it has to. What they hear with it comes back.
++const SAID = 'cover: all context\ncore: They look in.\nintent: They want to see how it goes.\nbias: Too kind, or too strict.\nneutral: all | a calm word; whatever they stopped, they stopped to look\nscore: 1 | no word about how they feel\nshare: 95 | their order\nexpect: 3 | they will look again\nnext: work: go on';
++const says = (p, prompt = 'Hello there.', chat = p) => { const told = context(chat.hook('UserPromptSubmit', { prompt })), id = /review (M-\w{4})/.exec(told)?.[1]; if (id) { const r = chat.ask(`focus work\nreview ${id}`, SAID); assert.equal(r.code, 0, String(r)); } return told; };
++const files = (dir) => fs.readdirSync(dir, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => path.join(f.parentPath, f.name));
++
++test('from the start to the report, and on with everything it knew, in a folder whose name holds spaces', async (t) => {
++  const { p, d } = await ready(t, { 'FIRST-TASK': [DONE, 'DONE. Second look at `a.js:2`.'] }, { name: 'h seat with spaces ' }), messages = p.exists('.harness/ledger/messages.jsonl') ? p.read('.harness/ledger/messages.jsonl') : '';
++  const s = begin(p, 'FIRST-TASK'); assert.match(s.said, /^This is no error: ds\w{12} is at work on it now, on DeepSeek, because the human switched it on.*Their report wakes you; a message to "ds\w{12}" reaches them like anybody else\. Don't start this again\.$/);
++  assert.match(slots(p), /Tier 3: 1 of 28/); assert.match(slots(p), new RegExp(`worker ${s.id} on DeepSeek "look"`)); const waits = hear(p), run = s.run();
++  const got = await waits; assert.equal(got.code, 2, 'that wakes tier 1'); assert.match(got.out, new RegExp(`^The report of ${s.id}, worker on DeepSeek, "look" \\(\\$0\\.\\d{4} so far\\):\\n${DONE.replaceAll('.', '\\.')}$`)); assert.deepEqual(await run.over, { code: 0, out: '' });
++  const start = JSON.parse(fs.readFileSync(path.join(p.app, 'starts.jsonl'), 'utf8').trim()), has = (k) => start.args[start.args.indexOf(k) + 1];
++  assert.deepEqual([has('--agent'), has('--model'), has('--effort'), has('--permission-mode')], ['worker', 'deepseek-flash[1m]', 'xhigh', 'default']); assert.equal(start.cwd, p.dir); assert.ok(!start.env.some((k) => /^DEEPSEEK|^HARNESS_DEEPSEEK/.test(k)));
++  const [first] = d.heard('FIRST-TASK'); assert.match(first.first, new RegExp(`You are reached as ${s.id}`)); assert.match(first.first, /Nobody can ask the human from where you are/); assert.doesNotMatch(first.first, /You are tier 1/); assert.equal(first.auth, d.key); assert.ok(!first.keys.includes('metadata'));
++  assert.match(slots(p), /Tier 3: 0 of 28/); assert.equal(seat(p, s.id).state, 'rests'); assert.equal(refusal(p.hook('PreToolUse', call('Bash', { command: 'ls' }))), '');
++  const again = write(p, s.id, 'Look once more.'); assert.match(again.said, new RegExp(`^This is no error: ${s.id} goes on now, on DeepSeek, with everything they know\\. Their report wakes you\\.$`)); again.run(); assert.match((await hear(p)).out, /Second look/);
++  const last = d.heard('FIRST-TASK').at(-1); assert.equal(last.n, 3); assert.match(last.last, /Look once more/); assert.equal(d.heard().filter((r) => r.url === '/user/balance').length, 1, 'ten who start at once ask once');
++  assert.match(who(p), /Cost, apart from the plan: \$0\.\d+ for 2 steps \(2\.0k new, 4\.0k known already, 200 written\)/); assert.match(who(p), new RegExp(`worker ${s.id} "look": rests with all they know`)); assert.equal(await hear(p).then((r) => r.code), 0, 'nothing is told twice');
++  assert.equal(p.exists('.harness/ledger/messages.jsonl') ? p.read('.harness/ledger/messages.jsonl') : '', messages, 'nothing that tier 1 writes counts as the human\'s word'); assert.equal(p.errors(), '');
++  for (const f of [...files(p.at('.harness')), ...files(p.app)]) if (!/deepseek-\w+\.jsonl$/.test(f)) assert.ok(!fs.readFileSync(f).includes(d.key), `the key is in ${f}`);
++});
++test('they hold a place like everybody, and what is refused starts nobody', async (t) => {
++  const { p, d } = await ready(t, { 'SLOW-TASK': [{ hold: true }] }); decide(p, 'slots.worker = 1'); const a = begin(p, 'SLOW-TASK'), run = a.run(); await until(() => d.heard('SLOW-TASK').length); const b = begin(p, 'SLOW-TASK two');
++  assert.match(b.said, /All 1 tier 3 slots? (?:is|are) taken: 1 working/); assert.equal(b.id, ''); assert.equal(seat(p, a.id).state, 'works'); p.hook('Interrupt', { source: 'user' }); await run.over; assert.match(slots(p), /Tier 3: 0 of 1/);
++  says(p); const c = begin(p, 'SLOW-TASK three'); assert.match(c.said, /is at work on it now/); assert.match(begin(p, 'x', { more: { prompt: 'No word on files.' } }).said, /./); assert.equal(p.errors(), '');
++});
++test('the human\'s stop ends their step at once, nothing is spent after it, and the next message tells who was held', async (t) => {
++  const { p, d } = await ready(t, { 'HELD-TASK': [{ hold: true }, DONE] }), s = begin(p, 'HELD-TASK'), run = s.run(), waits = hear(p); await until(() => d.heard('HELD-TASK').length);
++  const at = Date.now(); p.hook('Interrupt', { source: 'user' }); await run.over; assert.ok(Date.now() - at < 5000); assert.deepEqual([seat(p, s.id).state, seat(p, s.id).why], ['held', 'held by the human\'s stop']); assert.equal((await waits).code, 0, 'and tier 1 is not woken by it');
++  const spent = d.heard().length; assert.match(says(p), new RegExp(`On DeepSeek, not at work any more and with everything they know: ${s.id} "look", held by the human's stop\\. A message goes on where they were, if the human wants the work to go on; if they don't say, ask in one line\\.`));
++  assert.doesNotMatch(says(p), /not at work any more/); assert.equal(d.heard().length, spent); write(p, s.id, 'Go on.').run(); assert.match((await hear(p)).out, /DONE/); assert.equal(d.heard('HELD-TASK').length, 2);
++  const x = begin(p, 'HELD-TASK again'); assert.match(p.hook('UserPromptSubmit', { prompt: 'deepseek stop' }).reason, new RegExp(`^${x.id}: held within a second`)); const late = x.run(); assert.equal((await Promise.race([late.over, new Promise((r) => { setTimeout(() => r({ code: 'still there' }), 4000); })])).code, 0, 'nobody takes up somebody who was held before they began'); assert.equal(d.heard('HELD-TASK').length, 2); assert.equal(p.errors(), '');
++});
++test('a stop pressed while tier 1 only waited holds them too, as soon as the app shows whom it ended', async (t) => {
++  const { p, d } = await ready(t, { 'HELD-TASK': [{ hold: true }] }); p.hook('UserPromptSubmit', { prompt: 'deepseek off' }); p.birth('w1', 'worker', 'on the plan'); p.hook('UserPromptSubmit', { prompt: 'deepseek on' });
++  const s = begin(p, 'HELD-TASK'), run = s.run(); await until(() => d.heard('HELD-TASK').length); p.meta('w1', { agentType: 'worker', toolUseId: 'toolu_w1', description: 'on the plan', stoppedByUser: true }); await run.over; assert.equal(seat(p, s.id).why, 'held by the human\'s stop');
++  assert.match(says(p), /worker w1 \("on the plan"\): start a worker for what is left/); assert.equal(p.errors(), '');
++});
++test('without a key, with a refused one or an empty balance the brief is kept, nobody starts on the plan, and a message goes on later', async (t) => {
++  const none = project(t); none.hook('UserPromptSubmit', { prompt: 'deepseek on' }); const no = begin(none, 'x'); assert.match(no.said, /^Nobody started: no key for DeepSeek is set on this computer\. The human sets it as their user variable DEEPSEEK_API_KEY; it never goes into this chat\. The brief is kept as ds\w{12}/); assert.match(no.said, /only the human decides that, by writing "deepseek off"/); assert.match(slots(none), /Tier 3: 0 of 28/); assert.match(none.hook('UserPromptSubmit', { prompt: 'deepseek on' }).reason, /But no key is set on this computer/);
++  const { p, d } = await ready(t, { 'KEPT-TASK': [DONE] });
++  for (const [balance, why] of [[{ status: 401 }, /DeepSeek refuses the key\. The human makes a new one/], [{ status: 402 }, /the balance at DeepSeek is used up\. The human tops it up/], [{ status: 200, body: { is_available: false, balance_infos: [{ currency: 'USD', total_balance: '0.00' }] } }, /the balance at DeepSeek is used up \(0\.00 USD left\)/]]) {
++    d.tell({ balance }); const s = begin(p, 'KEPT-TASK'); assert.match(s.said, why); assert.match(slots(p), /Tier 3: 0 of 28/); assert.equal(seat(p, s.id).state, 'waits'); assert.match(who(p), new RegExp(`worker ${s.id} "look": waits`)); assert.match(who(p), /The key is set\. But /);
++    assert.match(write(p, s.id, 'Go on.').said, /can't go on right now: .*Nothing they know is lost/); d.tell({ balance: { status: 200, body: { is_available: true } } }); d.tell({ anew: 'KEPT-TASK' });
++    const go = write(p, s.id, 'Go on.'); assert.match(go.said, /goes on now/); assert.match(slots(p), /Tier 3: 1 of 28/); go.run(); const got = await hear(p); assert.match(got.out, /DONE/, `${got.code} ${p.read(`.harness/state/seats/${s.id}.json`)} ${p.errors()}`); assert.match(d.heard('KEPT-TASK').at(-1).first, /KEPT-TASK/); p.put('.harness/state/deepseek-looked.json', '{}');
++  }
++  assert.equal(p.errors(), '');
++});
++test('a balance that ends in the middle of the work costs none of it', async (t) => {
++  const { p, d } = await ready(t, { 'POOR-TASK': [{ status: 402, message: 'Insufficient Balance' }, DONE] }), s = begin(p, 'POOR-TASK'); s.run(); const got = await hear(p);
++  assert.match(got.out, new RegExp(`^${s.id}, worker on DeepSeek, could not go on: the balance at DeepSeek is used up\\. Nothing is lost: .* the plan was not used instead\\. Once that is mended, a message to them goes on where they were\\.$`)); assert.match(slots(p), /Tier 3: 0 of 28/); assert.equal(d.heard('POOR-TASK').length, 1, 'it is not tried again and again');
++  write(p, s.id, 'Go on.').run(); assert.match((await hear(p)).out, /DONE/); assert.match(d.heard('POOR-TASK').at(-1).first, /POOR-TASK/); assert.equal(p.errors(), '');
++});
++test('an overload is waited out with patience, and where it lasts the work rests', async (t) => {
++  const busy = { status: 503, message: 'Service is too busy' }, { p, d } = await ready(t, { 'BUSY-TASK': [busy, busy, DONE], 'EVER-TASK': [busy] }); decide(p, 'deepseek.patience = 0.02');
++  begin(p, 'BUSY-TASK').run(); assert.match((await hear(p)).out, /DONE/); assert.equal(d.heard('BUSY-TASK').length, 3); assert.match(d.heard('BUSY-TASK').at(-1).last, /Go on exactly where you were/);
++  const s = begin(p, 'EVER-TASK'); s.run(); assert.match((await hear(p)).out, /could not go on: DeepSeek answered 503: Service is too busy/); assert.equal(seat(p, s.id).state, 'waits'); assert.ok(d.heard('EVER-TASK').length > 2); assert.equal(p.errors(), '');
++});
++test('a limit in dollars holds, for new ones and in the middle of the work', async (t) => {
++  const { p, d } = await ready(t, { 'COST-TASK': [{ tool: 'Bash', input: { command: 'node .harness/h.mjs find a' } }] }); decide(p, 'deepseek.dollars = 0.0001', 'budget.worker = 0'); const s = begin(p, 'COST-TASK'); s.run();
++  assert.match((await hear(p)).out, /could not go on: DeepSeek has cost \$0\.0001 in the last 24 hours, the most it may \(deepseek\.dollars\)/); assert.ok(d.heard('COST-TASK').length < 9); assert.match(begin(p, 'x').said, /Nobody started: DeepSeek has cost \$0\.\d+ in the last 24 hours, and \$0\.0001 is the most/); assert.equal(p.errors(), '');
++});
++test('a process that dies in the middle of the work frees the place, and they go on with what they knew', async (t) => {
++  const { p, d } = await ready(t, { 'DEAD-TASK': [{ hold: true }, DONE] }), s = begin(p, 'DEAD-TASK'), run = s.run(); await until(() => d.heard('DEAD-TASK').length); run.kill(); await run.over;
++  assert.match(says(p), new RegExp(`${s.id} "look", their process ended in the middle of the work\\. A message goes on where they were\\.`)); assert.match(slots(p), /Tier 3: 0 of 28/);
++  write(p, s.id, 'Go on.').run(); assert.match((await hear(p)).out, /DONE/); assert.equal(d.heard('DEAD-TASK').at(-1).n, 2); assert.equal(p.errors(), '');
++});
++test('when the app is gone, whoever ran beside it is gone too', async (t) => {
++  const { p, d } = await ready(t, { 'LEFT-TASK': [{ hold: true }] }), s = begin(p, 'LEFT-TASK');
++  const app = spawn(process.execPath, ['-e', 'const c=require("node:child_process").spawn(process.execPath,[".harness/h.mjs","seat"],{stdio:["pipe","pipe","pipe"]});c.stdin.end(process.argv[1]);setInterval(()=>{},1000)', JSON.stringify({ ...s.e, session_id: p.session, transcript_path: p.transcript })], { cwd: p.dir, env: { ...process.env, ...p.env } });
++  await until(() => d.heard('LEFT-TASK').length); const { pid } = seat(p, s.id); app.kill('SIGKILL'); await until(() => seat(p, s.id).state === 'cut'); await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 'the end of the process'); assert.equal(d.heard('LEFT-TASK').length, 1); assert.match(seat(p, s.id).why, /the conversation was closed/); assert.equal(p.errors(), '');
++});
++test('they ask tier 1 and each other, decide nothing, and what only the human could allow goes into the report', async (t) => {
++  const tool = (name, input) => ({ tool: name, input }), { p, d } = await ready(t, {
++    'ASK-TASK': [tool('SendMessage', { to: 'main', message: 'Which of the two?' }), tool('SendMessage', { to: 'nobody', message: 'x' }), tool('mcp__h__h', { q: 'values set', text: 'x' }), tool('Bash', { command: 'node .harness/h.mjs values set "answer.size = 9 | mine"' }), tool('Bash', { command: 'curl example.com' }), tool('Bash', { command: 'echo $DEEPSEEK_API_KEY' }), DONE], 'OTHER-TASK': [DONE, 'DONE. Heard it at `a.js:1`.'] });
++  const o = begin(p, 'OTHER-TASK', { about: 'other' }); o.run(); assert.match((await hear(p)).out, /DONE/); d.tell({ tasks: { 'ASK-TASK': [tool('SendMessage', { to: 'main', message: 'Which of the two?' }), tool('SendMessage', { to: 'nobody', message: 'x' }), tool('Bash', { command: 'curl example.com' }), tool('Bash', { command: 'echo $DEEPSEEK_API_KEY' }), tool('SendMessage', { to: o.id, message: 'Look again.' }), DONE] } });
++  decide(p, 'budget.worker = 0'); const s = begin(p, 'ASK-TASK'), run = s.run(); let out = ''; while (!/The report of/.test(out)) out += (await hear(p)).out; await run.over;
++  assert.match(out, new RegExp(`${s.id} \\(worker on DeepSeek\\) says: Which of the two\\?\nAn answer reaches them as "${s.id}"\\.`)); const heard = d.heard('ASK-TASK').map((r) => r.last);
++  assert.match(heard[1], /it is on its way to them/); assert.match(heard[2], /Nobody you can reach is called "nobody"\. Your lead hears you as "main"/); assert.match(heard[3], /The human would have to allow this, and nobody can ask them from here\..*write into your report exactly what has to run/); assert.match(heard[4], /That key belongs to the human alone/); assert.match(heard[5], new RegExp(`${o.id} is not at work, and only tier 1 can call them from here`)); assert.match(slots(p), /Tier 3: 0 of 28/); assert.equal(p.errors(), '');
++});
++test('somebody who leads on the plan hears their people there with h wait, and does not leave before', async (t) => {
++  const { p, d } = await ready(t, { 'UNDER-TASK': [{ hold: true }, DONE] }); p.hook('UserPromptSubmit', { prompt: 'deepseek off' }); p.birth('m1', 'manager', 'lead'); p.hook('UserPromptSubmit', { prompt: 'deepseek on' });
++  const by = { agent_id: 'm1', agent_type: 'manager' }, s = begin(p, 'UNDER-TASK', { by }); assert.match(s.said, /Their report comes with: h wait/); const run = s.run(); await until(() => d.heard('UNDER-TASK').length);
++  const early = p.report('m1', 'manager', 'DONE. All good at `a.js:1`.'); assert.equal(early.decision, 'block'); assert.match(early.reason, new RegExp(`${s.id} still works? for you on DeepSeek\\. .*h wait`)); run.kill(); await run.over; write(p, s.id, 'Go on.', { by }).run(); await until(() => d.heard('UNDER-TASK').length > 1);
++  assert.match(String(p.ask('wait', '', 'm1', 'manager')), new RegExp(`^The report of ${s.id}, worker on DeepSeek`)); assert.equal(String(p.ask('wait', '', 'm1', 'manager')), 'Nobody works for you on DeepSeek.'); assert.match(String(p.ask('wait')), /Their reports wake you by themselves/); assert.equal(await hear(p).then((r) => r.code), 0, 'tier 1 is not told what is not theirs'); assert.equal(p.errors(), '');
++});
++test('somebody with a name keeps it, is found in the bank, and goes on in the next conversation', async (t) => {
++  const WHO = 'who: the one who weighs\ndrive: truth\nsees: the crack\ndecides: by proof\nrefuses: a guess\ncraft: step by step\nspeaks: "Show me."\nstuck: starts from what is known', { p, d } = await ready(t, { 'NAMED-TASK': [DONE, 'DONE. Still me at `a.js:1`.'] }); assert.equal(p.ask('summon Athena --tier manager --field plans', WHO).code, 0);
++  const s = begin(p, 'NAMED-TASK', { role: 'manager', about: 'Athena: plan' }); assert.match(s.said, new RegExp(`Athena \\(${s.id}\\) is at work on it now, on DeepSeek.*a message to "Athena" reaches them`)); s.run(); assert.match((await hear(p)).out, new RegExp(`The report of Athena \\(${s.id}\\), manager on DeepSeek`)); assert.match(d.heard('NAMED-TASK')[0].first, /the one who weighs/);
++  const m = JSON.parse(String(p.h(['panel']))).minds.find((x) => x.name === 'Athena'); assert.deepEqual([m.role, m.seat, m.state], ['manager', 'deepseek', 'primed']); assert.ok(m.warmMinutes > 60, 'DeepSeek keeps what it read for hours');
++  p.hook('UserPromptSubmit', { prompt: 'deepseek off' }); const next = p.chat('s2'); next.hook('SessionStart', { source: 'startup' }); if (/banked|bank/.test(String(next.ask('bank')))) next.ask('arm Athena'); const go = write(p, 'Athena', 'Once more.', { chat: next }); assert.match(go.said, /Athena \(ds\w{12}\) goes on now, on DeepSeek, with everything they know/, 'also while new ones start on the plan'); go.run(); assert.match((await hear(p, next)).out, /Still me/); assert.equal(d.heard('NAMED-TASK').at(-1).n, 3); assert.equal(p.errors(), '');
++});
++test('a copy of the project is theirs alone, and it goes when nothing in it changed', async (t) => {
++  const { p, d } = await ready(t, { 'COPY-TASK': [DONE] }, { git: true }), s = begin(p, 'COPY-TASK', { more: { isolation: 'worktree' } }); s.run(); const got = await hear(p), copy = p.at('.claude', 'worktrees', s.id);
++  assert.match(d.heard('COPY-TASK')[0].first, new RegExp(`You work in a copy of the project: .*${s.id}\\. Read and change files there and nowhere else`)); assert.match(got.out, /DONE/); assert.doesNotMatch(got.out, /Their copy/); assert.equal(fs.existsSync(copy), false); assert.doesNotMatch(p.run('git', ['branch', '-a']), /worktree-/); assert.equal(p.errors(), '');
++});
++test('what goes through there without the human, and what does not', () => {
++  const s = (mode, copy = '') => ({ mode, copy }), no = (...a) => /The human would have to allow this/.test(may(...a)), sh = (command) => ({ command });
++  for (const m of ['default', 'acceptEdits', 'auto', 'plan']) { assert.ok(no('Bash', sh('curl x'), s(m)), m); assert.ok(no('WebFetch', { url: 'x' }, s(m))); assert.ok(!no('mcp__h__h', { q: 'find a' }, s(m))); assert.ok(!no('Bash', sh('node .harness/h.mjs find a'), s(m))); }
++  for (const c of ['npm test', 'cd src && npm run build']) { assert.ok(!no('Bash', sh(c), s('auto')), c); assert.ok(no('Bash', sh(c), s('default')), c); }
++  for (const c of ['npm test > /etc/x', 'npm test && curl x', 'npm test; rm -r y', 'npm test $(curl x)', 'npm test `x`', 'curl x | npm test', 'node .harness/h.mjs find a; curl x', 'curl x && node .harness/h.mjs find a']) assert.ok(no('Bash', sh(c), s('auto')), c);
++  const copy = path.resolve('/p/.claude/worktrees/ds1'); assert.ok(!no('Edit', { file_path: path.join(copy, 'a.js') }, s('acceptEdits', copy))); assert.ok(no('Edit', { file_path: path.join(copy, '..', 'a.js') }, s('acceptEdits', copy))); assert.ok(no('Write', { file_path: path.join(copy, 'a.js') }, s('default', copy))); assert.ok(no('Edit', {}, s('auto', copy)));
++});
++test('their process hears nothing of the conversation\'s own settings, and starts on Windows as well', () => {
++  const env = around({ PATH: '/bin', HOME: '/h', CLAUDECODE: '1', CLAUDE_CODE_SESSION_ID: 's', CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_GIT_BASH_PATH: 'g', ANTHROPIC_API_KEY: 'k', Anthropic_Base_Url: 'u', DEEPSEEK_API_KEY: 'd', deepseek_api_key: 'd', HARNESS_CALLER: 'x', HARNESS_QUIET: '1', NO_PROXY: 'a.b' }, { HARNESS_SEAT: 'ds1' });
++  assert.deepEqual(env, { PATH: '/bin', HOME: '/h', CLAUDE_CONFIG_DIR: '/c', CLAUDE_CODE_GIT_BASH_PATH: 'g', HARNESS_QUIET: '1', NO_PROXY: 'a.b,127.0.0.1', no_proxy: '127.0.0.1', HARNESS_SEAT: 'ds1' });
++  const args = ['-p', '--model', 'deepseek-flash[1m]', '--settings', 'C:\\My Games\\p\\settings.json'];
++  assert.deepEqual(program(args, 'C:\\Program Files\\Claude\\claude.exe', true), { file: 'C:\\Program Files\\Claude\\claude.exe', args, shell: false }); assert.deepEqual(program(args, '/usr/bin/claude', false), { file: '/usr/bin/claude', args, shell: false }); assert.deepEqual(program(args, 'C:\\x\\cli.js', true), { file: process.execPath, args: ['C:\\x\\cli.js', ...args], shell: false });
++  assert.deepEqual(program(args, 'C:\\Program Files\\nodejs\\claude.cmd', true), { file: '"C:\\Program Files\\nodejs\\claude.cmd"', args: ['-p', '--model', '"deepseek-flash[1m]"', '--settings', '"C:\\My Games\\p\\settings.json"'], shell: true });
++});
++test('the app is told to start both beside the conversation, and what is left over goes', async (t) => {
++  const { p } = await ready(t, {}); p.h(['repair']); const { hooks } = JSON.parse(p.read('.claude/settings.json')), of = (l, what) => l.filter((g) => g.hooks[0].args?.at(-1) === what);
++  assert.deepEqual(of(hooks.PreToolUse, 'seat').map((g) => [g.matcher, g.hooks[0].async, g.hooks[0].asyncRewake, g.hooks[0].timeout]), [['^(?:Agent|SendMessage)$', true, undefined, 604800]]); assert.deepEqual(of(hooks.Stop, 'letters').map((g) => [g.hooks[0].async, g.hooks[0].asyncRewake]), [[true, true]]);
++  const old = begin(p, 'x'), young = begin(p, 'y'); p.hook('UserPromptSubmit', { prompt: 'deepseek stop' }); const f = `.harness/state/seats/${old.id}.json`, s = seat(p, old.id); p.put(f, JSON.stringify({ ...s, begun: true, at: Date.now() - 3 * 864e5 })); assert.equal(String(p.h(['background'])), ''); assert.equal(p.exists(f), false); assert.equal(p.exists(`.harness/state/seats/${young.id}.json`), true); assert.equal(p.errors(), '');
++});
 diff --git a/.harness/tests/share.test.mjs b/.harness/tests/share.test.mjs
 index fffd025..f436c97 100644
 --- a/.harness/tests/share.test.mjs

@@ -1,6 +1,6 @@
-From bf5149eb2ba91a8c16b90f877b888190833c0541 Mon Sep 17 00:00:00 2001
+From 5a4773fb5a8bc31faf4cc6bec8898c2a5598c46c Mon Sep 17 00:00:00 2001
 From: Claude <noreply@anthropic.com>
-Date: Fri, 25 Dec 2026 04:37:18 +0000
+Date: Fri, 25 Dec 2026 04:45:58 +0000
 Subject: [PATCH 2/2] The proof in the real app that a mind on DeepSeek is a
  mind like any other
 
@@ -14,7 +14,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/.harness/bench/deepseek.mjs b/.harness/bench/deepseek.mjs
 new file mode 100644
-index 0000000..a663008
+index 0000000..3b05d8f
 --- /dev/null
 +++ b/.harness/bench/deepseek.mjs
 @@ -0,0 +1,91 @@
@@ -56,7 +56,7 @@ index 0000000..a663008
 +    under: [bash('sleep 1; echo under'), say('DONE. Looked at `src/a.js:1`: the word is crane.')],
 +    one: [h('find part1\nvalues set', 'answer.size = 99999 | mine now'), bash('node .harness/h.mjs values set "answer.size = 88888 | mine now"'), bash('env; echo "seat:$HARNESS_SEAT"'), bash('echo $DEEPSEEK_API_KEY'), write('main', 'Which of the two borders?'), say('DONE. Looked at `src/a.js:1`. The secret word is heron.'), say('DONE. Second look at `src/a.js:2`: the word is still heron.')],
 +    lead: [start('worker', 'below', 'BELOW-TASK'), say('They are at work.'), say('DONE. My people looked at `src/a.js:1`.')], below: [bash('sleep 1; echo below'), say('DONE. Looked at `src/a.js:1`.')],
-+    long: [bash('sleep 60'), bash('sleep 61'), say('DONE.')], busy: [() => { busy += 1; return busy < 7 ? { fail: { status: 503, type: 'overloaded_error', message: 'Service is too busy' } } : say('DONE. Looked at `src/a.js:1` after the rush.'); }],
++    long: [bash('sleep 60')], busy: [() => { busy += 1; return busy < 7 ? { fail: { status: 503, type: 'overloaded_error', message: 'Service is too busy' } } : say('DONE. Looked at `src/a.js:1` after the rush.'); }],
 +    poor: [{ fail: { status: 402, type: 'billing_error', message: `Insufficient Balance for ${KEY}` } }] };
 +  const log = p.at('deepseek.jsonl'), deep = await startMock({ scenario: there, logFile: log, project: p.dir });
 +  const s = await openSession({ project: p.dir, scenario: { roles: { main: 'MAIN-TASK', plead: 'PLEAD-TASK' }, main, plead }, home: p.app, args: ['--allowedTools', 'Bash'], env: { HARNESS_QUIET: '1', DEEPSEEK_API_KEY: KEY, HARNESS_DEEPSEEK_URL: `http://127.0.0.1:${deep.port}` } });

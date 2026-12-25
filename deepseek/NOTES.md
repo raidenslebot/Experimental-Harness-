@@ -89,5 +89,26 @@ next `h sync`, like every other part. Then the key, as above. Nothing else is in
 
 ## State now
 
-2026-12-25 04:40 UTC: first version, 189 old tests and 12 new ones pass, the proof in the real app held 21 of 21. Open: `tests/relay.test.mjs` and
-`tests/seats.test.mjs` are not written yet.
+2026-12-25 04:48 UTC. Finished and saved: two patches, `0001` (everything with its tests) and `0002` (the proof in the real app).
+They apply with `git am -3` on `bdc9625` plus the 23 patches of the merge page; checked on a fresh copy.
+
+- All tests on Linux: 226 of 226 (189 from before, 37 new: 12 in `deepseek`, 8 in `relay`, 17 in `seats`).
+- Real app 2.1.358 on Linux: `bench/deepseek.mjs` 21 of 21, `bench/app.mjs` 17 of 17.
+
+Faults that the new tests found, all mended: a report that got lost when it was written just as the waiting hook looked for the
+last time; a call with odd letters in place of the password that ended the relay; an answer that the app itself hung up on
+counted as trouble; a mind on DeepSeek that called a resting one there and was told that no key is set.
+
+## What is open, with the next step
+
+1. Windows. Next step: run the whole suite there, above all `seats.test.mjs` (its first test uses a folder with spaces).
+2. The real DeepSeek. Next step: the key as above, `deepseek on`, one small worker, then `deepseek`. Look at three things: whether
+   the role's tools work, whether "known already" grows with each step (its cache), and whether the cost fits DeepSeek's own page.
+3. Claude Desktop. Next step: the same worker, and look whether its report wakes the chat by itself.
+4. Nobody but the one who wrote it has read the code. Next step: one independent review, first of `run/seat.mjs` and `run/relay.mjs`.
+5. Pressing Stop while tier 1 only waits sends no event in the app. If it ended somebody on the plan, those on DeepSeek are held
+   too. If only minds on DeepSeek were at work, nothing shows it: then the word is `deepseek stop`.
+6. The live view and the panel get `seat: "deepseek"` for each mind and a block `deepseek` (on, why, until when, cost). Drawing it
+   is the panel's part and is not done.
+7. A mind on DeepSeek can write to others there only while they are at work. Resting ones are woken by tier 1 alone.
+8. The guide in the repository's root doesn't mention DeepSeek yet; the skill `lead` and `h help` do.
