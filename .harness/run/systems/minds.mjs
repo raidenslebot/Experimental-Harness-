@@ -290,7 +290,8 @@ export async function report(e) {
 // Ended by the app in the middle, by a limit or an error. No report comes, but the place is free, and what they knew is kept.
 export async function cutOff(e) {
   if (e.main || !e.agent_id) return null;
-  noteAgent('trouble', e, { text: `ended by the app: ${String(e.last_assistant_message || e.error || '').split('\n')[0].slice(0, 200)}` });
+  // A mind the app ended on an error is a fault that is mendable now: its work is unfinished and what it knew is kept for whoever takes it up.
+  noteAgent('trouble', e, { text: `ended by the app: ${String(e.last_assistant_message || e.error || '').split('\n')[0].slice(0, 200)}`, mend: Boolean(e.error) });
   stopped(e, 'CUT OFF');
   const m = bank.byId(e.agent_id); if (m) await quiet('keep', () => bank.keep(m.name, e.transcript_path, e.agent_id));
   bank.clearRest(e.agent_id);

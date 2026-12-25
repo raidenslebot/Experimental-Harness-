@@ -8,6 +8,7 @@ import { appendLine, plural, Problem, readJson, readLines, rel, sleep, STATE } f
 import { estimate, line, plan, showTime } from './usage.mjs';
 import { need, value } from '../core/values.mjs';
 import { isSeat } from '../core/seats.mjs';
+import { config } from '../core/config.mjs';
 import { byId } from './bank.mjs';
 import { ALIVE, everyone } from './places.mjs';
 import { freeGB, fresh, thresholds, watchStep } from './watchman.mjs';
@@ -16,6 +17,23 @@ const LOG = ALIVE;
 // The hooks note when an agent starts, when it stops, and what went wrong on the way.
 export const noteAgent = (what, i, extra = {}) => appendLine(LOG, { t: Date.now(), what, id: i.agent_id, role: i.agent_type, session: i.session_id, transcript: i.transcript_path, ...extra });
 const nameOf = (id) => byId(id)?.name || '';
+// The project's standing lines of work: config "standing", a list of names. Nothing declared means nothing is watched.
+export const standingLines = () => (Array.isArray(config().standing) ? config().standing.map(String).filter(Boolean) : []);
+// What has nobody on it: a standing line that no live mind's task names, and each fault noted as mendable now whose mind has
+// stopped. Faults come oldest first; the standing lines keep the order the project declared them in.
+export function staffing(rows, standing = []) {
+  const live = rows.filter((a) => !a.stopped);
+  const open = standing.filter((l) => !live.some((a) => String(a.task || '').toLowerCase().includes(l.toLowerCase())));
+  // A fault leaves when somebody is on it: a live mind under the same name as the stopped one (its kept knowledge goes on there).
+  const faults = rows.filter((a) => a.stopped && !(a.name && live.some((x) => x.name === a.name))).flatMap((a) => a.trouble.filter((t) => t.mend).map((t) => ({ id: a.id, t: t.t, text: t.text }))).sort((x, y) => x.t - y.t);
+  return { open, faults };
+}
+// The same lines the watch says, for a message that has to show them: each one a status, never an instruction.
+// Stopped minds are needed too: a fault belongs to the mind that stopped on it.
+export function gapLines(rows = look({ all: true }), standing = standingLines()) {
+  const gaps = staffing(rows, standing);
+  return [...gaps.faults.map((f) => `Mend now, nobody on it: ${f.text}`), ...gaps.open.map((l) => `Line of work with nobody on it: ${l}`)];
+}
 
 function known(session) {
   const all = new Map();
@@ -23,7 +41,7 @@ function known(session) {
     if (session && e.session !== session) continue;
     const a = all.get(e.id) || { id: e.id, role: e.role, session: e.session, transcript: e.transcript, started: e.t, trouble: [] };
     if (e.what === 'cut') { all.delete(e.id); continue; }
-    if (e.what === 'start') Object.assign(a, { stopped: 0, started: e.t, role: e.role }); else if (e.what === 'stop') Object.assign(a, { stopped: e.t, status: e.status }); else a.trouble.push({ t: e.t, text: e.text });
+    if (e.what === 'start') Object.assign(a, { stopped: 0, started: e.t, role: e.role }); else if (e.what === 'stop') Object.assign(a, { stopped: e.t, status: e.status }); else a.trouble.push({ t: e.t, text: e.text, mend: e.mend === true });
     all.set(e.id, a);
   }
   const now = everyone(); for (const a of all.values()) a.parent = now.get(a.id)?.parent || '';
@@ -84,6 +102,11 @@ export function watch(print) {
       for (const t of a.trouble) tell(`${a.id} ${t.t}`, `${who}: ${t.text}`);
       if (a.quiet) tell(`${a.id} quiet ${a.step.at}`, `${who}: ${a.quiet}, last: ${a.step.text}`);
     }
+    // The faults belong to stopped minds, so they are read from every mind; the open lines from the live ones.
+    const gaps = staffing(look(), standingLines()), faults = staffing(look({ all: true }), []).faults;
+    for (const f of faults) tell(`mend ${f.id} ${f.t}`, `Mend now, nobody on it: ${f.text}`);
+    // A standing line is said once for each time it has nobody on it, and is said again only after somebody has taken it up.
+    for (const l of standingLines()) { if (gaps.open.includes(l)) tell(`open ${l}`, `Line of work with nobody on it: ${l}`); else told.delete(`open ${l}`); }
     estimate();
     const p = plan();
     for (const t of watchStep(st, { now: Date.now(), rows, free: freeGB(), reset: !!(p.known && p.fresh) }, thresholds())) print(t);
