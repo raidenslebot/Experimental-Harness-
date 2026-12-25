@@ -1,6 +1,6 @@
 // Where each part of the harness lives. Everything outside a part asks for it by name, so any part can be swapped.
 const AT = {
-  config: 'core/config', values: 'core/values', transcript: 'core/transcript', git: 'core/git', util: 'core/util',
+  eyes: 'human/eyes', config: 'core/config', values: 'core/values', transcript: 'core/transcript', git: 'core/git', util: 'core/util',
   index: 'know/index', search: 'know/search', trim: 'know/trim', notes: 'know/notes', library: 'know/library',
   check: 'prove/check', guard: 'prove/guard', away: 'prove/away', ledger: 'prove/ledger', lessons: 'prove/lessons', dream: 'prove/dream', gold: 'prove/gold',
   record: 'human/record', said: 'human/said', review: 'human/review', score: 'human/score', knowing: 'human/knowing', voice: 'human/voice', takeover: 'human/takeover',

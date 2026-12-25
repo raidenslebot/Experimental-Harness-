@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { caller, within } from '../core/call.mjs';
 import { count } from '../lead/meter.mjs';
-import { abs, cost, HOME, now, parseArgs, plural, Problem, read, readJson, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
+import { abs, cost, HOME, now, parseArgs, list, plural, Problem, read, readJson, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { isOff } from '../off.mjs';
 import { logError } from './memo.mjs';
@@ -49,6 +49,7 @@ export const commands = {
   back: { use: 'back <id>  puts what was moved away where it came from', run: async (a) => (await part('away')).back(a._[0]) },
   now: { use: 'now  what the next conversation starts from; with text it is replaced', run: async (a) => { const l = await part('ledger'), t = said(a) || given(); return t.trim() ? l.setNow(t) : l.resume(a.budget ? Number(a.budget) : undefined) || 'Nothing recorded yet.'; } },
   // Learning
+  eyes: { use: 'eyes mark <picture> <0-10> [--note "..."] | eyes marks | eyes ask --new <state>=<picture> (repeat) --of <file> (repeat)', run: async (a) => { const m = await part('eyes'); const [c, ...rest] = a._; if (c === 'marks') return m.marks().map((x) => `${x.score} ${x.file}`).join('\n') || 'No marks yet.'; if (c === 'mark') { tier1(); return m.mark(rest[0], rest[1], a.note || ''); } if (c === 'ask') { const news = Object.fromEntries(list(a.new).map((x) => x.split('=')).map(([s, ...p]) => [s, p.join('=')])), r = m.ask(news, list(a.of)); if (r.refuse) throw new Problem(r.refuse); return r.brief; } throw new Problem('eyes mark | eyes marks | eyes ask'); } },
   learn: { use: 'learn "<rule in one sentence>" --id <short-name> --when "<situation>" --proof "<evidence>" [--scope agnostic|user] [--files a,b] [--body "..."] [--expires 2027-01-31]', flags: ['force'], run: async (a) => { const r = (await part('lessons')).add(said(a), a); return `Recorded as "${r.id}" (${r.status}, ${r.scope}).${r.scope === 'agnostic' ? ' The Agnostic Harness gets it with the next exchange.' : ''}`; } },
   lessons: { use: 'lessons [words] | helped <id> | wrong <id> "<why>" | trust <id> | retire <id>', run: async (a) => { const l = await part('lessons'), id = a._[1]; const f = { helped: () => l.helped(id), wrong: () => l.wrong(id, said(a, 2)), trust: () => { tier1(); return l.trust(id); }, retire: () => l.retire(id) }[a._[0]]; return f && id ? f() : l.listing(said(a)); } },
   gold: { use: 'gold [words]  why minds end up doing what they do, what controls it and why that works | gold add <id>, with end, why, control, works, proof, grade as lines of text', run: async (a) => { const g = await part('gold'); return a._[0] === 'add' ? g.add(a._[1], given()) : g.gold(said(a)); } },

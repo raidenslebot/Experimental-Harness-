@@ -13,12 +13,12 @@ import { met } from './open.mjs';
 
 const ORDER = {
   SessionStart: ['human.start', 'minds.start', 'work.start'],
-  UserPromptSubmit: ['pause.said', 'takeover.said', 'human.said', 'minds.said', 'pace.said'],
-  PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first', 'programs.before'],
+  UserPromptSubmit: ['pause.said', 'takeover.said', 'human.said', 'eyes.said', 'minds.said', 'pace.said'],
+  PreToolUse: ['human.first', 'force.before', 'eyes.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first', 'programs.before'],
   PostToolUse: ['minds.after', 'work.after', 'human.after', 'pace.after'],
   PostToolUseFailure: ['minds.failed', 'work.failed'],
   SubagentStart: ['minds.born'],
-  SubagentStop: ['minds.genuine', 'human.judged', 'minds.report'],
+  SubagentStop: ['minds.genuine', 'eyes.judged', 'human.judged', 'minds.report'],
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
   Interrupt: ['human.interrupt', 'pause.interrupt'],
   StopFailure: ['pace.limit', 'minds.cutOff'],
