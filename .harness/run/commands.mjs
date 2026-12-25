@@ -134,7 +134,7 @@ export async function help(name) {
 }
 async function mine(query, a) {
   const w = caller(), { agentFile } = await part('transcript');
-  if (!w.transcript) throw new Problem('This looks through the conversation that asks, and this call came from outside of one.');
+  if (!w.transcript) throw new Problem('This looks through the conversation that asks, and nobody can say which conversation this is. The same command in a shell of that conversation works: node .harness/h.mjs recall me "<words>"');
   if (!query) throw new Problem('Write: h recall me "<words>"');
   return (await part('recall')).look([w.id ? agentFile(w.transcript, w.id) : w.transcript], query, a);
 }

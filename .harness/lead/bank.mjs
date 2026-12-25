@@ -201,7 +201,7 @@ export const arm = (name, { light } = {}, who = {}) => alone(() => {
   if (!what) throw new Problem(`The record of ${m.name} is missing in ${vault(m.name)}. Go on light: h arm ${m.name} --light`);
   if (what.meta.stoppedByUser) note(m.name, 'light');
   if (what.meta.stoppedByUser) return `The human stopped ${m.name} by their own hand, so nobody just wakes them. If the human has asked to go on since: start a ${m.tier} with the description "${m.name}: <task>"; the character comes along, and h recall ${m.name} "<words>" finds everything they knew.`;
-  if (!who.transcript) throw new Problem('Arming puts the record into the conversation that asks, and this call came from outside of one.');
+  if (!who.transcript) throw new Problem(`Arming puts the record into the conversation that asks, and nobody can say which conversation this is. The same command in a shell of that conversation works: node .harness/h.mjs arm ${m.name}`);
   const own = seat(what.meta.id), id = plant(what, who.transcript, !own && fs.existsSync(agentFile(who.transcript, what.meta.id)) ? freshId() : what.meta.id, who.session);
   note(m.name, 'arm', { id, session: who.session, transcript: own?.record || who.transcript });
   return `${m.name} is awake with everything they knew (${short(m.size || 0)} tokens to take in once, because it went cold). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;

@@ -5,7 +5,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { seat } from '../core/seats.mjs';
-import { readJson, sha, STATE, writeJson } from '../core/util.mjs';
+import { agentMeta, follow } from '../core/transcript.mjs';
+import { readJson, readLines, ROOT, sha, STATE, writeJson } from '../core/util.mjs';
 import { isOff } from '../off.mjs';
 import { calls } from '../prove/shell.mjs';
 import { known } from './open.mjs';
@@ -37,5 +38,31 @@ export function asker(argv, env = process.env) {
   if (!env.HARNESS_SEAT && (!session || isOff() || !known(session))) return {};
   return redeem(within(folder(session), (f) => f.startsWith(`${words(argv)}.`))) || { session, unsure: true };
 }
+// Conversations the SessionStart hook has written down. The newest line of a session names its record.
+const conversations = () => { const all = new Map(); for (const r of readLines(path.join(STATE, 'transcripts.jsonl'))) if (r.session && r.dir) all.set(r.session, r); return [...all.values()]; };
+const ofSession = (session) => { const r = conversations().find((x) => x.session === session); return r ? path.join(r.dir, `${r.session}.jsonl`) : ''; };
+// The step is in the record of exactly one running conversation, of tier 1 or of one mind.
+function recorded(use) {
+  if (!use) return null;
+  const hits = [];
+  for (const r of conversations()) {
+    const transcript = path.join(r.dir, `${r.session}.jsonl`);
+    if (follow(transcript).byCall.has(use)) hits.push({ id: '', role: '', session: r.session, transcript, cwd: ROOT });
+    const dir = path.join(transcript.replace(/\.jsonl$/, ''), 'subagents'); let files = []; try { files = fs.readdirSync(dir); } catch { /* nobody yet */ }
+    for (const f of files) { const id = /^agent-(.+)\.jsonl$/.exec(f)?.[1]; if (id && follow(path.join(dir, f)).byCall.has(use)) hits.push({ id, role: agentMeta(transcript, id)?.agentType || '', session: r.session, transcript, cwd: ROOT }); }
+  }
+  return hits.length === 1 ? hits[0] : null;
+}
 // The same for a call through the tool, where the event before it went to another process than the call itself.
-export const asking = (use) => (isOff() ? {} : redeem(within(DIR, () => true).flatMap((d) => within(d, (f) => f === `step.${sha(use)}`))) || { unsure: true });
+// After a condensing or a restart that event may be gone: then the hooks' record of the running conversation still names who asked.
+export function asking(use, had = {}) {
+  if (had.transcript) return had;
+  if (!isOff() && use) {
+    const pass = redeem(within(DIR, () => true).flatMap((d) => within(d, (f) => f === `step.${sha(use)}`)));
+    if (pass?.transcript) return pass;
+    const found = recorded(use); if (found) return found;
+    if (pass) had = { ...had, ...pass };
+  }
+  const session = had.session || '', transcript = session ? ofSession(session) : '';
+  return transcript ? { id: had.id || '', role: had.role || '', session, transcript, cwd: had.cwd || '' } : {};
+}

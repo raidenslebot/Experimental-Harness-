@@ -109,7 +109,7 @@ async function answer(m) {
       if (a.tool_name === 'mcp__h__h' && a.tool_use_id) { callers.set(a.tool_use_id, { id: a.agent_id || '', role: a.agent_type || '', session: a.session_id || '', transcript: a.transcript_path || '', cwd: a.cwd || '' }); if (callers.size > 500) callers.delete(callers.keys().next().value); }
       const r = await ask('event', a); return { content: [{ type: 'text', text: r.text }] };
     }
-    if (params.name === 'h') { const id = params._meta?.['claudecode/toolUseId'], who = callers.get(id) || (id ? asking(id) : {}); callers.delete(id); const r = await ask('ask', { q: a.q, text: a.text, who }); return { content: [{ type: 'text', text: r.text }], ...(r.ok ? {} : { isError: true }) }; }
+    if (params.name === 'h') { const id = params._meta?.['claudecode/toolUseId']; let who = (id && callers.get(id)) || {}; callers.delete(id); if (!who.transcript) who = asking(id, who); const r = await ask('ask', { q: a.q, text: a.text, who }); return { content: [{ type: 'text', text: r.text }], ...(r.ok ? {} : { isError: true }) }; }
   }
   return null;
 }
