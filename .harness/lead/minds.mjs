@@ -35,7 +35,7 @@ export function gapLines(rows = look({ all: true }), standing = standingLines())
   return [...gaps.faults.map((f) => `Mend now, nobody on it: ${f.text}`), ...gaps.open.map((l) => `Line of work with nobody on it: ${l}`)];
 }
 
-function known(session) {
+export function known(session) {
   const all = new Map();
   for (const e of readLines(LOG)) {
     if (session && e.session !== session) continue;
