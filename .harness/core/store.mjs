@@ -2,7 +2,7 @@
 // file has changed, so a process that keeps running answers from memory and is never out of date.
 import fs from 'node:fs';
 import path from 'node:path';
-import { rel, STATE } from './places.mjs';
+import { isInside, rel, STATE } from './places.mjs';
 import { Problem } from './text.mjs';
 
 const stat = (file) => { try { return fs.statSync(file); } catch { return null; } };
@@ -13,8 +13,17 @@ export function read(file, fallback = null) {
   try { return fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''); } catch { return fallback; }
 }
 function parse(file, text) { try { return JSON.parse(text); } catch (e) { throw new Problem(`${rel(file)} is not valid JSON: ${e.message}`); } }
-// A fresh object every time, for callers that change it.
-export function readJson(file, fallback = null) { const text = read(file); return text === null ? fallback : parse(file, text); }
+// A fresh object every time, for callers that change it. A damaged file of the state, which a power cut can leave behind, is
+// set aside and reported, and the work goes on without it. Anywhere else it is a mistake that somebody has to see.
+export function readJson(file, fallback = null) {
+  const text = read(file);
+  if (text === null) return fallback;
+  try { return parse(file, text); } catch (e) {
+    if (!isInside(file, STATE)) throw e;
+    try { fs.renameSync(file, `${file}.damaged`); fs.appendFileSync(path.join(STATE, 'errors.log'), `${new Date().toISOString().slice(0, 19)}Z state: ${e.message} It is set aside as ${rel(file)}.damaged\n`); } catch { /* somebody else was faster */ }
+    return fallback;
+  }
+}
 
 const memory = new Map();
 // What make() found out from these files, kept until one of them changes. Everyone gets the same object: don't change it.
@@ -60,9 +69,15 @@ export function readLines(file) {
   return all(l);
 }
 const all = (l) => (l.last ? [...l.rows, l.last] : l.rows.slice());
+// After a line that was cut off in the middle the next one starts on a line of its own, or both would be lost.
 export function appendLine(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.appendFileSync(file, `${JSON.stringify(value)}\n`);
+  const fd = fs.openSync(file, 'a+');
+  try {
+    const { size } = fs.fstatSync(fd), last = Buffer.alloc(1);
+    const cut = size > 0 && fs.readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+    fs.appendFileSync(fd, `${cut ? '\n' : ''}${JSON.stringify(value)}\n`);
+  } finally { fs.closeSync(fd); }
 }
 
 export function sleep(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
