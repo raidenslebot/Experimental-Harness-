@@ -5,7 +5,7 @@ import { context, project, VALUES } from './helper.mjs';
 
 test('undecided values say what they mean, and what needs them stays quiet until then', (t) => {
   const p = project(t, {}, { values: {} }), all = `${p.ask('values')}`;
-  assert.match(all, /budget\.worker UNDECIDED\. Tokens one worker may use/); assert.match(all, /seat\.worker UNDECIDED.*One of: haiku, sonnet, opus/);
+  assert.match(all, /budget\.artist UNDECIDED\. Tokens one artist may use/); assert.match(all, /seat\.worker UNDECIDED.*One of: haiku, sonnet, opus/);
   assert.match(all, /slots\.manager = 7  \(baseline, from the human's order\)/, 'what the human ordered holds until tier 1 has a better reason');
   assert.match(context(p.hook('SessionStart', { source: 'startup' })), /\d+ values undecided/);
   const r = p.ask('find something'); assert.equal(r.code, 1); assert.match(`${r}`, /answer\.size is undecided: .* Tier 1 decides it/);

@@ -90,7 +90,8 @@
  },
  "budget.worker": {
   "what": "Tokens one worker may use. What it reads again from the cache doesn't count.",
-  "judge": "One well-cut task should fit. If many workers reach it, cut the tasks smaller before you raise it.", "app": true
+  "judge": "Measured over one three-hour night at list prices: workers 4.09 dollars in all, managers 15.80, the lead 17.94. A worker that finishes its task whole costs about 4 cents; a handover of its half-finished task costs about 40 cents. So a worker that is cut short and handed over costs more than one that finishes, and a larger budget lets it finish. Raise it when workers that reach it still finish whole; lower it when handovers grow.", "app": true,
+  "baseline": 500000
  },
  "budget.artist": {
   "what": "Tokens one artist may use. What it reads again from the cache doesn't count.",
