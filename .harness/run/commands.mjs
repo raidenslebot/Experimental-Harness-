@@ -9,6 +9,7 @@ import { value } from '../core/values.mjs';
 import { isOff } from '../off.mjs';
 import { logError } from './memo.mjs';
 import { part } from './parts.mjs';
+import { task } from './task.mjs';
 import { adapters } from '../know/index.mjs';
 
 const said = (a, from = 0) => a._.slice(from).join(' ').trim();
@@ -65,7 +66,7 @@ export const commands = {
   library: { use: 'library <words>  searches collected skills, roles and commands | library use <skill>  copies one into this project', run: async (a) => { const l = await part('library'); return a._[0] === 'use' ? l.use(a._[1]) : l.library(said(a), a); } },
   harvest: { use: 'harvest  hands over what an older conversation learned: lines fact, trap, rule, decision, open, next as the text', run: async () => (await part('takeover')).harvest(await given(), caller()) },
   // Listening
-  review: { use: 'review <M-id>  prints a message and the review form; with the review as the text, checks and stores it', run: async (a) => { tier1(); return (await part('review')).review(a._[0], await given()); } },
+  review: { use: 'review <M-id>  prints a message and the review form; with the review as the text, checks and stores it', run: async (a) => { tier1(); return task('review', a._[0], await given()); } },
   human: { use: 'human  what they praise, complain about, asked for and decided, how well they are foreseen, how the score moved | human facts <M-id> | human import <file>', run: async (a) => { const k = await part('knowing'); return a._[0] === 'facts' ? k.facts(a._[1]) : a._[0] === 'import' ? (await part('record')).importMessages(abs(a._[1] || '')) : k.profile(); } },
   said: { use: 'said "<words>"  everything the human ever said about it, word for word, newest first | said <M-id>  one message whole | said  the newest', run: async (a) => (await part('said')).said(said(a), a) },
   asks: { use: 'asks  open requests | asks done <A-id> "<proof>" | asks dropped <A-id> "<their words>"', run: async (a) => { const s = await part('score'); if (a._[0]) { tier1(); return s.settle(a._[1], a._[0] === 'done' ? 'done' : 'dropped', said(a, 2)); } return s.openAsks().map((x) => `${x.id} ${x.text} ("${x.quote}")`).join('\n') || 'No open requests.'; } },
@@ -142,7 +143,7 @@ async function attempt(a) {
 }
 async function values(a) {
   const v = await part('values');
-  if (a._[0] !== 'set') return `${v.listing(await evidence(), said(a))}\nDecide with: h values set, and lines "name = number | why" as the text`;
+  if (a._[0] !== 'set') return `${v.listing(await (caller().valuesEvidence?.() || task('evidence')), said(a))}\nDecide with: h values set, and lines "name = number | why" as the text`;
   tier1();
   const lines = said(a, 1) || await given();
   if (!lines.trim()) throw new Problem('Give lines of the form: name = number | why');
@@ -152,10 +153,11 @@ async function values(a) {
   return [`Decided: ${out.join(', ')}.`, written, left.length ? `Still undecided: ${left.join(', ')}` : 'Everything is decided. Decide again whenever the evidence changes.'].filter(Boolean).join('\n');
 }
 // What this project's own record says about a value, next to each one that is to be decided or judged again.
-async function evidence() {
+export async function evidence() {
   const out = {}, { measure, happened } = await part('meter'), m = measure(), h = happened(), n = (x) => h[x]?.n || 0;
   const contexts = (who) => { const all = [...m.groups].filter(([k]) => k.startsWith(who)).flatMap(([, g]) => g.context).sort((x, y) => x - y); return all.length ? `carried per step here: median ${all[Math.floor(all.length / 2)]}, highest ${all.at(-1)}, ${all.length} steps` : ''; };
-  out['compact.main'] = contexts('tier 1'); for (const r of ['worker', 'manager', 'artist']) out[`compact.${r}`] = contexts('others');
+  const others = contexts('others');
+  out['compact.main'] = contexts('tier 1'); for (const r of ['worker', 'manager', 'artist']) out[`compact.${r}`] = others;
   if (n('trim')) out['output.keep'] = `${n('trim')} outputs shortened so far, ${h.trim.saved} tokens saved`;
   if (n('outline')) out['read.outline'] = `${n('outline')} outlines shown, ${h.outline.saved} tokens saved`;
   if (n('report-checked')) out['report.returns'] = `${n('report-returned')} of ${n('report-checked')} reports sent back, ${n('report-unfixed')} still wrong afterwards`;
@@ -219,8 +221,10 @@ const child = (argv) => new Promise((done) => { const w = caller(), c = execFile
 export async function lines(q, text, who = {}) {
   const all = String(q || '').split('\n').map((l) => l.trim().replace(/^h\s+/, '')).filter(Boolean), most = value('answer.batch'), out = []; let bad = false, used = 0;
   if (!all.length) return { ok: true, text: await help() };
+  let evidence;
+  const valuesEvidence = () => evidence ||= task('evidence').catch((e) => { evidence = undefined; throw e; });
   for (const [i, l] of all.entries()) {
-    const r = await within({ ...caller(), ...who, text: i === all.length - 1 || all.length === 1 ? text || '' : '', resident: true }, () => run(splitLine(l)));
+    const r = await within({ ...caller(), ...who, text: i === all.length - 1 || all.length === 1 ? text || '' : '', resident: true, valuesEvidence }, () => run(splitLine(l)));
     bad ||= !r.ok; used += cost(r.text);
     if (most !== null && used > most && out.length) { out.push(`## ${l}\nINCOMPLETE: ${i} of ${all.length} commands answered, the limit for one call is reached. Ask the rest again.`); break; }
     out.push(all.length === 1 ? r.text : `## ${l}\n${r.text}`);

@@ -2,9 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { problem as brace } from '../syntax.mjs';
+import { agentFile, follow, isAgentFile } from '../../core/transcript.mjs';
 import { cost, isInside, plural, read, rel, ROOT, sha, STATE, appendLine, readLines, abs } from '../../core/util.mjs';
 import { undecided, value } from '../../core/values.mjs';
-import { openIndex, updateFiles } from '../../know/index.mjs';
+import { openIndex } from '../../know/index.mjs';
 import { pathHint } from '../../know/search.mjs';
 import { trim } from '../../know/trim.mjs';
 import { step, told } from '../../lead/ground.mjs';
@@ -17,7 +18,8 @@ import { checkCommand, checkDoor, checkPath, touch } from '../../prove/guard.mjs
 import { resume } from '../../prove/ledger.mjs';
 import { lastSync } from '../../grow/sync.mjs';
 import { background } from '../background.mjs';
-import { ERRORS, once, post, quiet, times } from '../memo.mjs';
+import { ERRORS, once, post, quiet, repeated, times } from '../memo.mjs';
+import { task } from '../task.mjs';
 
 // Other servers bring tools of their own that change files.
 const EDITS = /^(?:Edit|Write|NotebookEdit)$/, FOREIGN = /^mcp__.*(?:write|edit|create|update|append|replace|move|rename|copy|delete|remove)/i, PLACES = ['file_path', 'path', 'filename', 'filePath', 'destination', 'source', 'new_path', 'old_path'], READS = path.join(STATE, 'reads.jsonl');
@@ -49,9 +51,14 @@ export async function before(e) {
   return null;
 }
 const seenFile = (e, f, wrote) => { try { if (isInside(abs(f), ROOT)) appendLine(READS, { t: Date.now(), who: e.who, name: e.role, f: rel(f), h: sha(read(abs(f)) || ''), ...(wrote ? { w: 1 } : {}) }); } catch { /* gone again */ } };
+let indexing = Promise.resolve();
 export async function after(e) {
   const a = e.args, res = e.result;
-  const changed = (list) => quiet('index', async () => { touch('edited'); await updateFiles(list); });
+  const changed = (list) => {
+    // Each update has its own transaction. Keep writers in order while hooks can answer between them.
+    indexing = indexing.then(() => quiet('index', async () => { touch('edited'); await task('index', list); }));
+    return indexing;
+  };
   if (e.tool === 'Read' && a.file_path) seenFile(e, a.file_path);
   if (EDITS.test(e.tool)) {
     const f = a.file_path || a.notebook_path;
@@ -88,12 +95,25 @@ async function drift(e, f, res) {
     if (once(e.session_id, `ground both ${[e.agent_id, x.who.id].sort()} ${on}`)) post(`${me} and ${x.who.name || x.who.id} are both changing ${on}, each in a copy. Decide whose change comes first: the other one takes it in and tests again before it is merged.`);
   }
 }
+const orderedInput = (input) => JSON.stringify(input, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
+function failureStep(e) {
+  const file = e.transcript_path;
+  if (!e.tool_use_id || !(e.agent_transcript_path || file)) return '';
+  const own = e.agent_transcript_path || (file && e.agent_id && !isAgentFile(file) ? agentFile(file, e.agent_id) : file);
+  const record = own && fs.existsSync(own) ? own : file;
+  return record ? follow(record).byCall.get(e.tool_use_id)?.step : '';
+}
 export async function failed(e) {
   const error = String(e.error || '');
   if (e.interrupted) return null;
-  const lines = error.split('\n').filter((l) => l.trim() && !/^Exit code \d+$/.test(l.trim())), head = (lines.find((l) => /error|exception|cannot|not found|denied|fail/i.test(l)) || lines[0] || '').trim();
-  const most = value('errors.repeat'), n = head ? times(e.who, `${e.tool} ${head.replace(/\d+/g, '#')}`) : 0;
-  if (most !== null && n >= most) { count('same-error'); if (!e.main) noteAgent('trouble', e, { text: `the same error ${n} times: ${head}` }); e.notes.push(`The same error, ${n} times now. Repeating the method will not change it: look at what it assumes, read the source or the documentation of what fails, and try a different way${e.main ? ', and log the attempts (h try)' : ', or report BLOCKED with what you know'}.`); }
+  const lines = error.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !/^Exit code \d+$/.test(l));
+  const head = lines.find((l) => /error|exception|cannot|not found|denied|fail/i.test(l)) || lines[0], step = head && failureStep(e);
+  if (step) {
+    const keys = ['words ' + sha(lines.join('\n'), 32)];
+    if (e.tool_input != null) keys.push('call ' + sha(JSON.stringify([e.tool, orderedInput(e.args)]), 32));
+    const n = repeated(sha(JSON.stringify([e.session_id, e.agent_id]), 32), step, keys, value('errors.repeat'));
+    if (n) { count('same-error'); if (!e.main) noteAgent('trouble', e, { text: `the same error ${n} times: ${head}` }); e.notes.push(`The same error, ${n} times now. Repeating the method will not change it: look at what it assumes, read the source or the documentation of what fails, and try a different way${e.main ? ', and log the attempts (h try)' : ', or report BLOCKED with what you know'}.`); }
+  }
   if (/does not exist|no such file|cannot find|could not find|not found/i.test(error)) {
     const db = await openIndex();
     if (db) try {

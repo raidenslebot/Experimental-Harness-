@@ -82,7 +82,11 @@ export function readLines(file) {
   for (let size = PIECE; ; l.end += stop) {
     part = readPart(file, l.end, Math.min(s.size, l.end + size)); stop = part.lastIndexOf(10) + 1; const ends = l.end + part.length >= s.size;
     if (!stop && !ends) { size *= 2; continue; }
-    for (const line of part.subarray(0, stop).toString('utf8').replace(/^\uFEFF/, '').split('\n')) if (line.trim()) for (const o of objects(line)) l.rows.push(o);
+    let rows = 0;
+    for (const line of part.subarray(0, stop).toString('utf8').replace(/^\uFEFF/, '').split('\n')) {
+      if (rows++ % 256 === 0) beat();
+      if (line.trim()) for (const o of objects(line)) l.rows.push(o);
+    }
     if (ends) break;
     size = PIECE;
   }

@@ -64,8 +64,8 @@ function calm(message) {
 // What tier 1 sees with a new message. The form comes once per conversation, because it stays there.
 export function sheet({ message, measured: m }, { full = true } = {}) {
   const ch = charter(), last = lastReview(), s = score();
-  const history = messages().filter((x) => x.id !== message.id && x.at <= message.at).map((x) => x.signals);
-  const ranked = compare(m.signals, history).filter((x) => x.value || (x.rank !== null && x.rank < 0.5));
+  const history = messages().filter((x) => x.id !== message.id && x.at <= message.at);
+  const ranked = compare(m.signals, history.map((x) => x.signals)).filter((x) => x.value || (x.rank !== null && x.rank < 0.5));
   const odd = (x) => (x.rank === null ? 0 : Math.abs(x.rank - 0.5));
   const warn = ranked.filter((x) => WARNINGS.includes(x.id) && x.value && x.quotes.length);
   const other = ranked.filter((x) => !warn.includes(x) && odd(x) > 0).sort((a, b) => odd(b) - odd(a)), twice = [...doubts(message, m)];
@@ -81,11 +81,11 @@ export function sheet({ message, measured: m }, { full = true } = {}) {
   if (message.context.interrupts?.length) out.push(`They stopped the work ${plural(message.context.interrupts.length, 'time')} before this message (${message.context.interrupts.map((i) => i.reason).join(', ')}). If that is no complaint, the neutral line says why they stopped it.`);
   out.push(`Statements: ${m.statements.map((t, i) => `${i + 1} "${t.split(/\s+/).slice(0, 4).join(' ')}"`).join(' ')}${m.unsureFrom ? ` (from ${m.unsureFrom} on it may be pasted: the review says who wrote it)` : ''}${m.pasted.length ? ' (marked pastes are not numbered)' : ''}`);
   const rows = [];
-  const words_ = dictionary(message.text), rel = related(message, m.own), oa = openAsks();
+  const words_ = dictionary(message.text), rel = related(message, m.own, history), oa = openAsks(), tune = inTune();
   if (words_.length) rows.push('Their words, as worked out before:', ...words_);
   if (rel.length) rows.push('Sounds like something said before:', ...rel);
   if (oa.length) rows.push('Still open:', ...oa.map((a) => `${a.id} ${a.text}`));
-  if (inTune()) rows.push(inTune());
+  if (tune) rows.push(tune);
   if (warn.length) rows.push(`These need a "signal", "complaint" or "repeat" line: ${warn.map(say).join('; ')}`);
   if (other.length) rows.push('Unusual for them:', ...other.map(say));
   let used = 0;

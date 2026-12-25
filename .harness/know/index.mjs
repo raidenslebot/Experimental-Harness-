@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { config } from '../core/config.mjs';
 import { tryGit } from '../core/git.mjs';
+import { beat } from '../core/pulse.mjs';
 import { value } from '../core/values.mjs';
 import { abs, CODE, globRe, HOME, isInside, lock, now, Problem, rel, ROOT, STATE, words } from '../core/util.mjs';
 import { logError } from '../run/memo.mjs';
@@ -289,10 +290,12 @@ export async function updateFiles(list) {
     db = await openIndex({ write: true });
     for (const a of plugs) await a.prepare?.({ root: ROOT, config: config(), light: true });
     const w = writer(db, plugs);
+    const before = db.prepare('SELECT id FROM files WHERE path=?');
     db.exec('BEGIN IMMEDIATE');
     for (const f of todo) {
+      beat();
       const p = rel(f);
-      const old = db.prepare('SELECT id FROM files WHERE path=?').get(p);
+      const old = before.get(p);
       const hidden = (hides(skip, p) && ![...tracked(path.dirname(f), ['--', `:(literal)${path.basename(f)}`])].length) || plugs.some((a) => a.skip?.(p));
       const st = hidden ? null : fs.statSync(f, { throwIfNoEntry: false }), there = st?.isFile();
       if (old) w.drop(old.id, !there);

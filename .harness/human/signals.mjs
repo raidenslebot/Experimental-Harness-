@@ -2,6 +2,7 @@
 // surrounded the message, and compared with how this person usually writes. The code only measures and quotes.
 // Tier 1 decides what a signal means, and first looks at the claim and the intent (see "read" below).
 import { words } from '../core/util.mjs';
+import { beat } from '../core/pulse.mjs';
 
 const W = (list) => new RegExp(`(?<![\\w'])(?:${list})(?![\\w'])`, 'gi');
 export const LEX = {
@@ -172,12 +173,19 @@ export function measure(raw, context = {}) {
 
 // Where each value stands among this person's earlier messages: 0 is the lowest they ever were, 1 the highest, 0.5 is usual.
 export function compare(signals, history) {
-  return signals.map((s) => {
-    const past = history.map((h) => h[s.id]).filter((x) => x !== undefined);
-    if (!past.length) return { ...s, rank: null, seen: 0 };
-    const below = past.filter((x) => x < s.value).length, same = past.filter((x) => x === s.value).length;
-    return { ...s, rank: (below + same / 2) / past.length, seen: past.length };
-  });
+  const ranks = signals.map((signal) => ({ signal, below: 0, same: 0, seen: 0 }));
+  let rows = 0;
+  for (const past of history) {
+    if (rows++ % 256 === 0) beat();
+    for (const row of ranks) {
+      const x = past[row.signal.id];
+      if (x === undefined) continue;
+      row.seen += 1;
+      if (x < row.signal.value) row.below += 1;
+      else if (x === row.signal.value) row.same += 1;
+    }
+  }
+  return ranks.map(({ signal, below, same, seen }) => ({ ...signal, rank: seen ? (below + same / 2) / seen : null, seen }));
 }
 
 // What each signal can mean, for the review sheet. 
