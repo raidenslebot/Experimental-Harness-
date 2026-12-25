@@ -1,6 +1,6 @@
 ---
 name: manager
-description: Leads one goal to the end with workers of its own. For everything larger than a single task. Start it with the description "<Name>: <task>".
+description: 'Leads one goal to the end with workers of its own. For everything larger than a single task. Start it with the description "<Name>: <task>".'
 model: sonnet
 effort: high
 tools: Agent, SendMessage, Read, Write, mcp__h__h

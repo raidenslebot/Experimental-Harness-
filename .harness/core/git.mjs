@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { Problem } from './text.mjs';
 
 const options = (cwd, extra) => ({ cwd, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, maxBuffer: Infinity, ...extra });
 export const git = (cwd, args, extra) => execFileSync('git', args, options(cwd, extra)).trim();
@@ -38,8 +39,11 @@ export function commitFiles(root, parent, files, message) {
     return git(root, ['-c', 'user.name=harness', '-c', 'user.email=harness@localhost', 'commit-tree', tree, '-p', parent, '-m', message]);
   });
 }
-// Moves the accepted version forward, and the working files with it when nobody has changed them.
+// Moves the accepted version forward, and the working files with it when nobody has changed them. It only ever moves on from
+// what is accepted now, so an improvement that came in from somewhere else meanwhile is never pushed aside.
 export function accept(root, commit) {
-  git(root, ['update-ref', ACCEPTED, commit]);
+  const before = tryGit(root, ['rev-parse', '--verify', '-q', ACCEPTED]);
+  if (before && tryGit(root, ['merge-base', '--is-ancestor', before, commit]) === null) throw new Problem(`The accepted version has moved on meanwhile. Bring it in and try again: git merge ${ACCEPTED}`);
+  git(root, ['update-ref', ACCEPTED, commit, before || '0'.repeat(commit.length)]);
   return tryGit(root, ['merge', '--ff-only', '-q', commit]) !== null;
 }

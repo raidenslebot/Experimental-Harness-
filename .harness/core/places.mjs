@@ -12,12 +12,14 @@ export const STATE = process.env.HARNESS_STATE ? path.resolve(process.env.HARNES
 export const APP = path.join(ROOT, '.claude');
 
 const WINDOWS = process.platform === 'win32';
+// Git Bash on Windows writes C:\\x as /c/x.
+const native = (p) => (WINDOWS ? String(p).replace(/^\/([a-z])(?=\/|$)/i, '$1:') : String(p));
 export const slash = (p) => String(p).replaceAll('\\', '/');
-export const abs = (p) => path.resolve(ROOT, p);
+export const abs = (p) => path.resolve(ROOT, native(p));
 export const samePath = (a, b) => (WINDOWS ? slash(a).toLowerCase() === slash(b).toLowerCase() : slash(a) === slash(b));
 export const isInside = (child, parent) => { const r = path.relative(parent, child); return r === '' || (!r.startsWith('..') && !path.isAbsolute(r)); };
 // Project-relative with forward slashes when inside the project, otherwise absolute with forward slashes.
 export function rel(p) {
-  const full = path.resolve(ROOT, p), r = path.relative(ROOT, full);
+  const full = abs(p), r = path.relative(ROOT, full);
   return r === '' ? '.' : r.startsWith('..') || path.isAbsolute(r) ? slash(full) : slash(r);
 }

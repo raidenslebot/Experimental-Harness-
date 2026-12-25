@@ -1,6 +1,6 @@
 ---
 name: worker
-description: Does one well-cut task completely and proves it. Give it goal, files, limits and measure. Start it with the description "<Name>: <task>" if it has a name.
+description: 'Does one well-cut task completely and proves it. Give it goal, files, limits and measure. Start it with the description "<Name>: <task>" if it has a name.'
 model: haiku
 effort: xhigh
 omitClaudeMd: true

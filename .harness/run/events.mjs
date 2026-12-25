@@ -2,40 +2,47 @@
 // up. A mistake in here is logged and shown once, and the event goes on, except in the force, which then refuses.
 import { count } from '../lead/meter.mjs';
 import { within } from '../core/call.mjs';
+import { adapters } from '../know/index.mjs';
 import { answer, understand } from './host.mjs';
 import { logError, once } from './memo.mjs';
 
 const ORDER = {
   SessionStart: ['human.start', 'minds.start', 'work.start'],
-  UserPromptSubmit: ['takeover.said', 'human.said', 'minds.said', 'power.said'],
-  PreToolUse: ['human.first', 'force.before', 'power.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
-  PostToolUse: ['work.after', 'human.after', 'power.after'],
+  UserPromptSubmit: ['takeover.said', 'human.said', 'minds.said', 'pace.said'],
+  PreToolUse: ['human.first', 'force.before', 'pace.before', 'minds.before', 'reads.before', 'work.before', 'minds.first'],
+  PostToolUse: ['work.after', 'human.after', 'pace.after'],
   PostToolUseFailure: ['work.failed'],
   SubagentStart: ['minds.born'],
   SubagentStop: ['human.judged', 'minds.report'],
   Stop: ['takeover.stop', 'human.stop', 'work.stop', 'force.stop', 'human.answered'],
   Interrupt: ['human.interrupt'],
-  StopFailure: ['power.limit'],
+  StopFailure: ['pace.limit'],
   PreCompact: ['minds.condense', 'work.condense'],
 };
 const loaded = new Map();
+// The project's own part in an event comes after the harness's, by the same rules.
+const OWN = { SessionStart: 'start', UserPromptSubmit: 'said', PreToolUse: 'before', PostToolUse: 'after', Stop: 'stop' };
 const system = async (name) => { if (!loaded.has(name)) loaded.set(name, await import(`./systems/${name}.mjs`)); return loaded.get(name); };
 
+// What was stopped, asked or sent back, by whom and why, written down where it happens: the panel and h improve read it.
+const line = (t) => String(t || '').split('\n').find((l) => l.trim())?.slice(0, 300) || '';
+const evidence = (e, step, r) => ({ by: step, event: e.name, session: e.session_id, who: e.agent_id || 'tier 1', role: e.role || 'tier 1', tool: e.tool, on: line(e.args.file_path || e.args.command || e.args.q || e.args.to || e.args.description || e.args.task_id || ''), why: line(r.deny || r.block || r.ask) });
 export async function handle(input) {
   const e = understand(input);
   // "plain" minds run without the harness, so that both ways can be compared in one conversation.
   if (e.role === 'plain' || process.env.HARNESS_OFF || !ORDER[e.name]) return null;
   return within(e.caller, async () => {
     let result = null, system_ = '';
-    for (const step of ORDER[e.name]) {
-      const [file, fn] = step.split('.');
+    const steps = ORDER[e.name].map((s) => { const [file, fn] = s.split('.'); return { step: s, file, run: async () => (await system(file))[fn](e) }; });
+    if (OWN[e.name]) try { for (const a of await adapters()) if (a.events?.[OWN[e.name]]) steps.push({ step: `${a.name}.${OWN[e.name]}`, file: a.name, run: () => a.events[OWN[e.name]](e) }); } catch (error) { logError(error, `${e.name} adapters`); }
+    for (const { step, file, run } of steps) {
       try {
-        const r = await (await system(file))[fn](e);
+        const r = await run();
         if (!r) continue;
         if (r.note) e.notes.push(r.note);
         if (r.system) system_ = system_ ? `${system_}\n${r.system}` : r.system;
-        if (r.deny || r.block) { count(r.kind || 'denied'); result = r; break; }
-        if (r.ask && !result?.ask) { count('asked'); result = { ...result, ...r }; }
+        if (r.deny || r.block) { count(r.kind || 'denied', evidence(e, step, r)); result = r; break; }
+        if (r.ask && !result?.ask) { count('asked', evidence(e, step, r)); result = { ...result, ...r }; }
         if (r.input || r.output) result = { ...result, ...r };
         if (r.end) break;
       } catch (error) {

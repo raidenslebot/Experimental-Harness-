@@ -6,7 +6,7 @@ import { config } from '../core/config.mjs';
 import { abs, cost, escapeRe, kept, LESSONS, list as toList, Problem, read, rel, sha, signature, today, withLock, words, write } from '../core/util.mjs';
 import { need, value } from '../core/values.mjs';
 
-const FIELDS = ['title', 'when', 'scope', 'status', 'proof', 'files', 'date', 'expires', 'helped', 'wrong', 'source'];
+const FIELDS = ['title', 'when', 'scope', 'status', 'proof', 'files', 'date', 'touched', 'expires', 'helped', 'wrong', 'source'];
 const STOP = new Set('the and for with from that this when then than into onto over under have has had not but are was were will would should could can may use used using make made does did its your you they them their there here what which who how why one two all any each every some more most less only also about after before while where must need needs file files code'.split(' '));
 
 export function parse(text, file) {
@@ -37,13 +37,15 @@ export function stale(l) {
   return '';
 }
 
-// Words, names and paths that would tie a text to one project or one person.
-export function privateIn(text) {
+// Words, names and paths that would tie a text to one project or one person. common: a text of the shared harness as it was
+// accepted before. A name that stands there already, such as "Clock", is an ordinary word and gives nothing away.
+export function privateIn(text, common = '') {
   const c = config();
   const root = path.resolve(abs('.'));
-  const terms = [...c.privateTerms, c.human, c.name, c.harness !== 'Agnostic Harness' ? c.harness : '', root, root.replaceAll('\\', '/'), process.env.USERNAME || '', process.env.USER || ''].filter((t) => t && t.length > 2 && !['root', 'claude', 'user', 'admin', 'administrator'].includes(t.toLowerCase()));
-  const low = text.toLowerCase();
-  const hits = terms.filter((t) => new RegExp(`(?<![a-z0-9])${escapeRe(t.toLowerCase())}(?![a-z0-9])`).test(low));
+  const has = (t, where) => new RegExp(`(?<![a-z0-9])${escapeRe(t.toLowerCase())}(?![a-z0-9])`).test(where);
+  const terms = [...c.privateTerms, c.human, c.name, c.harness, root, root.replaceAll('\\', '/'), process.env.USERNAME || '', process.env.USER || ''].filter((t) => t && t.length > 2 && !['root', 'claude', 'user', 'admin', 'administrator', 'agnostic harness'].includes(t.toLowerCase()));
+  const low = text.toLowerCase(), before = common.toLowerCase();
+  const hits = terms.filter((t) => has(t, low) && !(before && has(t, before)));
   if (/\b[\w.+-]+@(?!example\.)[\w-]+\.[a-z]{2,}\b/i.test(text)) hits.push('an e-mail address');
   if (/\b(?:sk-[\w-]{16,}|gh[pousr]_\w{20,}|AKIA[0-9A-Z]{16}|xox[bp]-[\w-]{10,}|eyJ[\w-]{20,}\.)/.test(text)) hits.push('a secret key');
   if (/\b[A-Za-z]:[\\/]+(?:Users|Games|Projects)[\\/]|(?<![\w.])\/(?:home|Users)\/\w+/.test(text)) hits.push('a path on this computer');
@@ -79,7 +81,7 @@ export function add(title, o = {}) {
   if (scope === 'agnostic') { const p = privateIn(`${o.id} ${text} ${o.proof}`); if (p.length) throw new Problem(`This lesson names ${p.join(', ')}. Reword it so that it holds in any project, or use --scope project.`); }
   const twin = closest(text);
   if (twin && !o.force) throw new Problem(`Lesson "${twin.id}" already covers this: ${twin.title}. Improve that file, or add --force if this is really different.`);
-  const l = { title, when: o.when, scope, status: o.status || 'candidate', proof: o.proof, files: scope === 'project' ? evidence(toList(o.files).flatMap((f) => f.split(','))) : '', date: today(), expires: o.expires && o.expires !== true ? o.expires : '', helped: 0, wrong: 0, source: config().harness || config().name, body: o.body && o.body !== true ? o.body : '' };
+  const l = { title, when: o.when, scope, status: o.status || 'candidate', proof: o.proof, files: scope === 'project' ? evidence(toList(o.files).flatMap((f) => f.split(','))) : '', date: today(), touched: new Date().toISOString(), expires: o.expires && o.expires !== true ? o.expires : '', helped: 0, wrong: 0, source: scope === 'agnostic' ? '' : config().harness || config().name, body: o.body && o.body !== true ? o.body : '' };
   write(path.join(LESSONS, `${o.id}.md`), format(l));
   return { id: o.id, ...l };
 }
@@ -89,7 +91,7 @@ function change(id, fn) {
     const file = path.join(LESSONS, `${id}.md`);
     const l = parse(read(file), file);
     if (!l) throw new Problem(`No lesson "${id}".`);
-    const msg = fn(l);
+    const msg = fn(l); l.touched = new Date().toISOString();
     write(file, format(l));
     return msg;
   });
@@ -127,4 +129,18 @@ export function listing(query) {
   if (query) { const t = bag(query); rows = rows.filter((l) => [...bag(`${l.id} ${l.title} ${l.when} ${l.body}`)].some((w) => t.has(w))); }
   if (!rows.length) return query ? `No lesson matches "${query}".` : 'No lessons yet.';
   return rows.sort((a, b) => b.status.localeCompare(a.status) || a.id.localeCompare(b.id)).map((l) => { const o = stale(l); return `${l.id} [${l.status}, ${l.scope}${l.helped ? `, helped ${l.helped}` : ''}${l.wrong ? `, wrong ${l.wrong}` : ''}${o ? `, stale: ${o}` : ''}] ${l.title}`; }).join('\n');
+}
+// Lessons need no gate, because nothing runs them: they go from folder to folder. What holds anywhere and what is about the
+// human belongs everywhere; what is about one project stays there. The newer version of a lesson wins.
+export function carry(from, to) {
+  const out = [];
+  for (const l of all(from)) {
+    if (l.scope === 'agnostic') l.source = '';
+    if (!['agnostic', 'user'].includes(l.scope) || (l.scope === 'agnostic' && privateIn(format(l)).length)) continue;
+    const file = path.join(to, `${l.id}.md`), old = parse(read(file), file), when = (x) => x.touched || x.date || '';
+    if (old ? when(l) <= when(old) : l.status === 'retired' || closest(`${l.title} ${l.when} ${l.body}`, to)) continue;
+    write(file, format({ ...l, helped: Math.max(l.helped, old?.helped || 0), wrong: Math.max(l.wrong, old?.wrong || 0) }));
+    out.push(l.id);
+  }
+  return out;
 }

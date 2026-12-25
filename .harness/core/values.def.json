@@ -1,10 +1,10 @@
 {
  "answer.size": {
-  "what": "Most power one answer of the harness may cost when the caller names no --budget.",
+  "what": "Most tokens one answer of the harness may cost when the caller names no --budget.",
   "judge": "Large enough that the usual question is answered in one call, small enough that many answers don't crowd out the work."
  },
  "answer.batch": {
-  "what": "Most power all answers to one call may cost together, when a call carries several commands.",
+  "what": "Most tokens all answers to one call may cost together, when a call carries several commands.",
   "judge": "Several times answer.size, because one call with eight questions replaces eight steps, and each step takes in everything the mind already holds once more."
  },
  "answer.line": {
@@ -16,7 +16,7 @@
   "judge": "Below it, reading everything is cheaper than one more step."
  },
  "output.keep": {
-  "what": "Power that the output of one command may cost. The start, the end and every line that looks like an error or a result are kept; the rest goes to a file.",
+  "what": "Tokens that the output of one command may cost. The start, the end and every line that looks like an error or a result are kept; the rest goes to a file.",
   "judge": "Builds and tests of this project should show every error. If the full output keeps being opened, it is too low."
  },
  "outputs.megabytes": {
@@ -44,7 +44,7 @@
   "judge": "Too low merges different things, too high lets duplicates pile up."
  },
  "lessons.size": {
-  "what": "Most power the lessons handed to one mind may cost.",
+  "what": "Most tokens the lessons handed to one mind may cost.",
   "judge": "In published tests one well-chosen memory helped more than four. A wall of lessons is ignored."
  },
  "lessons.trust": {
@@ -52,7 +52,7 @@
   "judge": "Depends on how costly a wrong lesson is in this project."
  },
  "pack.size": {
-  "what": "Most power of facts from the index that a new mind is given along with its brief: where the things its task names are.",
+  "what": "Most tokens of facts from the index that a new mind is given along with its brief: where the things its task names are.",
   "judge": "Every step of that mind carries it. It pays when it replaces the first searches."
  },
  "attempt.gain": {
@@ -67,7 +67,8 @@
   "what": "How many times in a row somebody may meet the same error before being told to change the method.",
   "judge": "The second try can be a correction. After that it is usually repetition."
  },
- "steps.single": {
+ "skills.line": { "what": "Most characters that a skill from outside this project keeps in the list tier 1 carries. This project's own skills keep every word.", "judge": "What it is for must still be clear; all the rest is read when the skill is used. An app with a hundred skills carries their full texts in every step." },
+  "steps.single": {
   "what": "How many steps in a row may hold only one lookup before the harness points out that one call can hold many.",
   "judge": "Every step takes in everything the mind holds again. Low enough to save the next ones, high enough not to nag where each answer really decides the next question."
  },
@@ -80,19 +81,19 @@
   "judge": "Tier 1 carries the whole conversation in every step, so its hands are the most expensive ones here. Enough for a glance, too few for a task."
  },
  "budget.manager": {
-  "what": "Power one manager may use. What it reads again from the cache doesn't count.",
+  "what": "Tokens one manager may use. What it reads again from the cache doesn't count.",
   "judge": "Managers live long, because they brief and review. 0 means no limit."
  },
  "budget.worker": {
-  "what": "Power one worker may use. What it reads again from the cache doesn't count.",
+  "what": "Tokens one worker may use. What it reads again from the cache doesn't count.",
   "judge": "One well-cut task should fit. If many workers reach it, cut the tasks smaller before you raise it."
  },
  "budget.artist": {
-  "what": "Power one artist may use. What it reads again from the cache doesn't count.",
+  "what": "Tokens one artist may use. What it reads again from the cache doesn't count.",
   "judge": "Looking at pictures costs much. 0 means no limit."
  },
  "budget.dreamer": {
-  "what": "Power one dreamer may use. What it reads again from the cache doesn't count.",
+  "what": "Tokens one dreamer may use. What it reads again from the cache doesn't count.",
   "judge": "Dreaming is cheap and short. What costs is disproving, and that is a worker's task. 0 means no limit."
  },
  "budget.warn": {
@@ -260,7 +261,7 @@
   "app": true
  },
  "heat.gain": {
-  "what": "Power that asking a warm mind instead of starting a cold one must save before the harness insists on it.",
+  "what": "Tokens that asking a warm mind instead of starting a cold one must save before the harness insists on it.",
   "judge": "A new mind has fresh eyes; a warm one already knows the files. Small savings are not worth an old mind's habits."
  },
  "heat.full": {
@@ -298,7 +299,7 @@
   "app": true
  },
  "human.sheet": {
-  "what": "Power of facts shown with each message from the human: unusual signals, related earlier messages and open requests.",
+  "what": "Tokens of facts shown with each message from the human: unusual signals, related earlier messages and open requests.",
   "judge": "Every message pays for it. Enough to notice what the plain reading misses."
  },
  "human.audit": {
@@ -327,7 +328,7 @@
  },
  "watch.seconds": {
   "what": "Seconds between two looks of the watcher (h watch), which speaks up only when somebody is stuck or the pace leaves the plan.",
-  "judge": "It costs no power, only a little computing. Shorter catches trouble earlier."
+  "judge": "It costs no tokens, only a little computing. Shorter catches trouble earlier."
  },
  "watch.silent": {
   "what": "Minutes without a step after which somebody at work counts as stuck.",
@@ -399,7 +400,7 @@
   "baseline": 3
  },
  "persona.size": {
-  "what": "Least power the character of a named mind takes.",
+  "what": "Fewest tokens the character of a named mind takes.",
   "judge": "Eight parts that each say something only this one would say. Too short and it is a label, too long and every start pays for it."
  }
 }

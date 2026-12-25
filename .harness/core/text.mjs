@@ -3,7 +3,7 @@ import crypto from 'node:crypto';
 import { slash } from './places.mjs';
 
 export const sha = (v, n = 12) => crypto.createHash('sha256').update(v).digest('hex').slice(0, n);
-// About how much power it takes to take in a text: word parts, groups of up to three digits, single symbols, line ends.
+// About how many tokens a text takes: word parts, groups of up to three digits, single symbols, line ends.
 export function cost(text) { const m = String(text).match(/[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d{1,3}|[^\sA-Za-z\d]|\n+/g); return m ? m.length : 0; }
 export const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 export const short = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(n >= 1e7 ? 0 : 1)}m` : n >= 1000 ? `${(n / 1000).toFixed(n >= 1e4 ? 0 : 1)}k` : `${Math.round(n)}`);
@@ -14,17 +14,15 @@ const globs = new Map();
 // Glob to RegExp on forward-slash paths: ** any depth, * within a segment, ? one character, {a,b} alternatives.
 export function globRe(glob) {
   if (globs.has(glob)) return globs.get(glob);
-  let out = '';
+  let out = '', open = 0;
   const g = slash(glob);
   for (let i = 0; i < g.length; i += 1) {
     const c = g[i];
     if (c === '*') {
       if (g[i + 1] === '*') { i += 1; if (g[i + 1] === '/') { i += 1; out += '(?:.*/)?'; } else out += '.*'; } else out += '[^/]*';
     } else if (c === '?') out += '[^/]';
-    else if (c === '{') out += '(?:';
-    else if (c === '}') out += ')';
-    else if (c === ',') out += '|';
-    else out += c.replace(/[.+^$()|[\]\\]/g, '\\$&');
+    else if (c === '{' && g.includes('}', i)) { out += '(?:'; open += 1; } else if (c === '}' && open) { out += ')'; open -= 1; } else if (c === ',' && open) out += '|';
+    else out += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
   }
   const re = new RegExp(`^${out}$`, process.platform === 'win32' ? 'i' : '');
   globs.set(glob, re);
@@ -61,13 +59,14 @@ export function parseArgs(argv, flags = []) {
   return out;
 }
 export const list = (v) => (v === undefined || v === true ? [] : [].concat(v));
-// Cuts one line into arguments the way a shell does: spaces separate, quotes hold together, a backslash before a quote keeps it.
+// Cuts one line into arguments the way a shell does: spaces separate, quotes hold together, a backslash before a quote keeps
+// it, unless that quote is the last one and ends the word: "C:\Some Folder\" is a folder on Windows.
 export function splitLine(line) {
   const out = [];
   let cur = '', q = '', open = false;
   for (let i = 0; i < line.length; i += 1) {
     const c = line[i];
-    if (q) { if (c === '\\' && line[i + 1] === q) { cur += q; i += 1; } else if (c === q) q = ''; else cur += c; continue; }
+    if (q) { if (c === '\\' && line[i + 1] === q && !(/^(?:\s|$)/.test(line.slice(i + 2)) && !line.includes(q, i + 2))) { cur += q; i += 1; } else if (c === q) q = ''; else cur += c; continue; }
     if ((c === '"' || c === "'") && !(c === "'" && /[\p{L}\p{N}]/u.test(cur.at(-1) || ''))) { q = c; open = true; continue; }
     if (/\s/.test(c)) { if (cur || open) out.push(cur); cur = ''; open = false; continue; }
     cur += c;

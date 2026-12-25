@@ -4,16 +4,16 @@
   "parts": ["rule", "check", "value", "brief", "role", "skill", "index", "memory", "tool", "outside", "unclear"],
   "scoring": [
     "The score runs from 1 to 1000 and starts at 1. Every point is hard earned.",
-    "It rises only on proof that the user is happy with results, or on neutrality. Proof is their own words or actions, quoted.",
+    "It rises only on proof that the human is happy with results, or on neutrality. Proof is their own words or actions, quoted.",
     "Neutral is not bad. Without even a hint of a complaint and without a good word, the score slowly balances out around 500, from below and from above.",
     "1000 means perfect. 1 means nothing goes right. A vague or implied complaint is a complaint.",
     "A new request, a change of plan, strong words or emphasis are neutral by themselves. Pushback on something that was delivered, claimed or already asked for is a complaint.",
     "Judge the whole context and this message together, not the message alone. Never ask for praise or a rating, and never write to please the score."
   ],
   "share": [
-    { "from": 400, "to": 500, "words": "Below neutral the harness needs work: the lower the score, the more power goes to improving it." },
-    { "from": 200, "to": 400, "atLeast": 50, "words": "At least 50% of the whole project's power goes to improving the harness." },
+    { "from": 400, "to": 500, "words": "Below neutral the harness needs work: the lower the score, the more tokens go to improving it." },
+    { "from": 200, "to": 400, "atLeast": 50, "words": "At least 50% of the whole project's tokens go to improving the harness." },
     { "from": 1, "to": 200, "atLeast": 90, "words": "90% goes to improving the harness. The other 10% only tests the changes and earns points to get out." }
   ],
-  "order": "Improve the design of the Agnostic Harness first. Then adopt the change in this project, as tailored to it as possible. Try again and repeat until the harness has really evolved. Then resume the work the user wants."
+  "order": "Improve the design of the Agnostic Harness first. Then adopt the change in this project, as tailored to it as possible. Try again and repeat until the harness has really evolved. Then resume the work the human wants."
 }

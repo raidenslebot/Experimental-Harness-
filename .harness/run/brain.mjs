@@ -1,5 +1,7 @@
 // Does the thinking for the process that stays: one version of the harness, in a thread of its own, so that a better one
 // can take its place between two calls, and a mistake in here never takes the connection down.
+import fs from 'node:fs';
+import path from 'node:path';
 import { parentPort } from 'node:worker_threads';
 import { refresh } from '../lead/panel.mjs';
 import { lines } from './commands.mjs';
@@ -15,3 +17,5 @@ parentPort.on('message', async ({ id, kind, data }) => {
   setImmediate(() => { try { refresh(); } catch (e) { logError(e, 'panel'); } });
 });
 parentPort.postMessage({ ready: true });
+// Everything the first event would have to wait for is read while nobody waits yet.
+for (const f of fs.readdirSync(path.join(import.meta.dirname, 'systems'))) import(`./systems/${f}`).catch((e) => logError(e, `brain ${f}`));

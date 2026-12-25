@@ -1,0 +1,84 @@
+// The process that stays: whatever happens to the code behind it, every question on the line gets its answer.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { node } from '../grow/gate.mjs';
+import { project, refusal, VALUES } from './helper.mjs';
+
+// The line as the app uses it: many requests at once, each answer found by its number.
+function line(t, p, env = {}) {
+  const c = spawn(process.execPath, ['.harness/h.mjs', 'serve'], { cwd: p.dir, env: { ...process.env, ...p.env, ...env } }), open = new Map(); let n = 0, rest = '', err = '';
+  c.stdout.on('data', (d) => { rest += d; const all = rest.split('\n'); rest = all.pop(); for (const l of all) { const m = JSON.parse(l); open.get(m.id)(m.result ?? m.error); open.delete(m.id); } });
+  c.stderr.on('data', (d) => { err += d; });
+  const ended = new Promise((done) => { c.on('exit', (code) => done(code)); });
+  t.after(async () => { c.stdin.end(); await ended; });
+  const send = (method, params) => new Promise((done) => { n += 1; open.set(n, done); c.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id: n, method, params })}\n`); });
+  const event = async (hook_event_name, input) => JSON.parse((await send('tools/call', { name: 'event', arguments: { session_id: 's1', transcript_path: p.transcript, cwd: p.dir, hook_event_name, ...input } })).content[0].text);
+  // The app announces each call of the tool with an event, and that is how the harness knows who asks.
+  const ask = async (q, who = '') => { n += 1; const id = `toolu_${n}`; await event('PreToolUse', { tool_name: 'mcp__h__h', tool_use_id: id, tool_input: JSON.stringify({ q }), agent_id: who, agent_type: who ? 'worker' : '' }); const r = await send('tools/call', { name: 'h', arguments: { q }, _meta: { 'claudecode/toolUseId': id } }); return Object.assign(new String(r.content[0].text), { bad: !!r.isError }); };
+  return { c, send, event, ask, ended, open, err: () => err };
+}
+const change = (p, f, from, to) => { const text = p.read(f); assert.ok(text.includes(from), `${f} holds ${from}`); p.put(f, text.replace(from, to)); };
+// A thread that ends, hangs or answers on request, so that a test can break it on purpose.
+const TRAP = `import trapfs from 'node:fs';
+parentPort.on('message', ({ data }) => { const q = String(data?.q || ''); if (q === 'fall always') process.exit(0); if (q === 'fall once' && !trapfs.existsSync(process.env.HARNESS_HOME + '/state/fell')) { trapfs.writeFileSync(process.env.HARNESS_HOME + '/state/fell', ''); throw new Error('fell'); } if (q === 'hang') for (;;); if (q === 'print') console.log('{"jsonrpc":"2.0","id":1,"result":"in between"}'); });
+parentPort.on('message', async`;
+const trapped = (p) => change(p, '.harness/run/brain.mjs', "parentPort.on('message', async", TRAP);
+
+test('forty events and forty questions at once all come back, each to whoever asked', async (t) => {
+  const files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`src/place${i}/thing${i}.js`, `export function make${i}() {\n  return ${i};\n}\n`])), p = project(t, files);
+  p.h(['index', '--full']);
+  const l = line(t, p), all = await Promise.all([
+    ...Array.from({ length: 40 }, (_, i) => l.event('PreToolUse', { tool_name: 'Read', tool_use_id: `r${i}`, agent_id: i % 2 ? `a${i}` : '', agent_type: i % 2 ? 'worker' : '', tool_input: JSON.stringify({ file_path: path.join(p.dir, `src/thing${i}.js`) }) })),
+    ...Array.from({ length: 40 }, (_, i) => l.ask(i % 2 ? `find make${i}` : 'lessons trust none', i % 4 ? `a${i}` : '')),
+  ]);
+  all.slice(0, 40).forEach((r, i) => assert.equal(path.basename(r.hookSpecificOutput?.updatedInput?.file_path || refusal(r)), `thing${i}.js`, `event ${i}`));
+  all.slice(40).forEach((r, i) => assert.match(String(r), i % 2 ? new RegExp(`src/place${i}/thing${i}\\.js`) : i % 4 ? /Only tier 1 does that/ : /none/, `question ${i}`));
+  assert.equal(p.errors(), '');
+  const from = Date.now(); l.c.stdin.end(); await l.ended; assert.ok(Date.now() - from < 1000, 'it ends with the conversation');
+});
+
+test('a thread that falls is replaced, whoever waited is answered, and what it prints never gets between', async (t) => {
+  const p = project(t); trapped(p);
+  const l = line(t, p);
+  assert.match(String(await l.ask('fall once')), /There is no command "fall"/, 'asked again in a new thread');
+  const [bad, ...good] = await Promise.all([l.ask('fall always'), ...Array.from({ length: 10 }, () => l.ask('help'))]);
+  assert.match(String(bad), /Ask once more/); for (const g of good) assert.match(String(g), /find <name>/, 'the others are not lost with it');
+  assert.match(String(await l.ask('print')), /There is no command "print"/); assert.match(l.err(), /in between/);
+  assert.match(p.errors(), /fell/);
+});
+
+test('a thread that hangs costs one event its patience and nobody else anything', async (t) => {
+  const p = project(t, {}, { values: { ...VALUES, 'serve.patience': 1 } }); trapped(p);
+  const l = line(t, p); await l.ask('help');
+  const stuck = l.ask('hang'), from = Date.now();
+  assert.deepEqual(await l.event('PreToolUse', { tool_name: 'Read', tool_input: '{}' }), {}); assert.ok(Date.now() - from < 2500);
+  assert.match(String(await l.ask('help')), /find <name>/);
+  assert.match(p.errors(), /took longer than 1 s/); l.c.kill(); await l.ended; assert.ok(stuck);
+});
+
+test('files that changed run after the mark, a version that cannot start never does', async (t) => {
+  const p = project(t), l = line(t, p), renew = () => { const r = node(p.dir, ['--input-type=module', '-e', `(await import(${JSON.stringify(pathToFileURL(p.at('.harness/grow/live.mjs')).href)})).renewed(${JSON.stringify(p.at('.harness'))})`], { env: p.env }); assert.equal(r.status, 0, r.stderr); };
+  const said = async () => String(await l.ask('help')).split('\n').at(-1);
+  const first = await said(); change(p, '.harness/run/commands.mjs', 'Every answer keeps', 'Any answer keeps'); assert.equal(await said(), first);
+  renew(); const many = await Promise.all(Array.from({ length: 20 }, said)); assert.ok(many.every((x) => x.startsWith('Any answer keeps')), many[0]);
+  p.put('.harness/run/events.mjs', 'this is not code {'); renew(); assert.match(await said(), /^Any answer keeps/, 'the one before goes on'); assert.match(await said(), /^Any/);
+  assert.equal(p.errors().trim().split('\n').length, 1, 'said once');
+});
+
+test('a new published version takes over between two calls and loses no answer', async (t) => {
+  const p = project(t, {}, { git: true, own: { harness: 'Agnostic Harness', name: 'Agnostic Harness' } });
+  const publish = (what) => { p.run('git', ['add', '-A', '--', '.harness', ':!.harness/state']); p.run('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', what]); const r = node(p.dir, ['--input-type=module', '-e', `console.log((await import(${JSON.stringify(pathToFileURL(p.at('.harness/grow/live.mjs')).href)})).publish(process.cwd()))`], { env: p.env }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  const one = publish('one'), l = line(t, p), said = async () => String(await l.ask('help')).split('\n').at(-1), seen = [];
+  await said(); assert.match(p.read('.harness/state/serve.json'), new RegExp(one));
+  change(p, '.harness/run/commands.mjs', 'Every answer keeps', 'Any answer keeps'); let going = true;
+  const asking = (async () => { while (going) seen.push(...await Promise.all([said(), said(), said()])); })();
+  await new Promise((r) => { setTimeout(r, 50); }); const two = await new Promise((r) => { setTimeout(() => r(publish('two')), 0); }); await said(); going = false; await asking;
+  assert.notEqual(two, one); assert.match(await said(), /^Any answer keeps/); assert.ok(seen.length > 3 && seen.every((x) => /^(?:Every|Any) answer keeps/.test(x)));
+  // The published one is broken: the newest that still starts answers.
+  fs.writeFileSync(p.at('.harness/state/live', two, 'run', 'brain.mjs'), 'this is not code {'); const again = line(t, p);
+  assert.match(String(await again.ask('help')), /answer keeps/); assert.equal(p.errors().trim().split('\n').length, 1);
+});

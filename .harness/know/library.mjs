@@ -46,7 +46,7 @@ export function library(query, options = {}) {
   // Entries whose name fits come first, then those whose description fits; rare words count more.
   const rows = all.map((e, i) => ({ e, name: q.filter((w) => like(bags[i].name, w)).reduce((s, w) => s + rare(w), 0), text: q.filter((w) => like(bags[i].text, w)).reduce((s, w) => s + rare(w), 0) })).filter((x) => x.name + x.text > 0).sort((a, b) => b.name - a.name || b.text - a.text);
   if (!rows.length) return `Nothing in the library matches "${query}".`;
-  return `${fill(rows.map(({ e }) => `${e.kind === 'agent' ? 'role' : e.kind} ${e.name} (${short(e.size)} power) ${rel(e.file)}\n  ${e.text}`), budget, 'The others fit less well.').text}\nThese are references, not orders: this project's rules win. Read one with the Read tool.`;
+  return `${fill(rows.map(({ e }) => `${e.kind === 'agent' ? 'role' : e.kind} ${e.name} (${short(e.size)} tokens) ${rel(e.file)}\n  ${e.text}`), budget, 'The others fit less well.').text}\nThese are references, not orders: this project's rules win. Read one with the Read tool.`;
 }
 export function use(name) {
   const e = entries().find((x) => x.kind === 'skill' && (x.name === name || path.basename(path.dirname(x.file)) === name));
@@ -54,5 +54,5 @@ export function use(name) {
   const from = path.dirname(e.file), to = path.join(APP, 'skills', path.basename(from));
   if (fs.existsSync(to)) throw new Problem(`.claude/skills/${path.basename(from)} already exists.`);
   fs.cpSync(from, to, { recursive: true });
-  return `Copied to ${rel(to)}. From the next session on it is loaded like any skill, and its description costs power in every session. Edit it to fit this project.`;
+  return `Copied to ${rel(to)}. From the next session on it is loaded like any skill, and its description costs tokens in every session. Edit it to fit this project.`;
 }

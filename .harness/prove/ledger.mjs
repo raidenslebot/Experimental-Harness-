@@ -225,7 +225,7 @@ export function resume(budget = value('answer.size') ?? Infinity) {
   ];
   const out = [];
   let used = 0;
-  for (const r of rows) { used += cost(r); if (out.length && used > budget) { out.push(`INCOMPLETE: ${out.length} of ${rows.length} shown. All: h now --budget <power>`); break; } out.push(r); }
+  for (const r of rows) { used += cost(r); if (out.length && used > budget) { out.push(`INCOMPLETE: ${out.length} of ${rows.length} shown. All: h now --budget <tokens>`); break; } out.push(r); }
   return out.join('\n');
 }
 export function setNow(text) { write(NOW, `${text.trim()}\n`); return `Saved. Every new session starts from this, and every mind whose memory was condensed.`; }

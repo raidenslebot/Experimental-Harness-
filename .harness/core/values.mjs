@@ -45,6 +45,19 @@ export function decide(name, raw, why, by = 'tier 1', extra = {}) {
   withLock('values', () => appendLine(FILE, { at: now(), name, value: v, why, by, ...extra }));
   return `${name} = ${shown(v)}`;
 }
+// A new project starts with what the Agnostic Harness decided, so that everything works from the first minute, and follows it
+// until its own tier 1 decides otherwise. from: the decisions there. file: the record they go into.
+export const HERITAGE = 'the Agnostic Harness';
+export function inherit(from, file = FILE) {
+  const latest = (rows) => new Map(rows.map((e) => [e.name, e])), mine = latest(readLines(file)), out = [];
+  for (const e of latest(from).values()) {
+    const m = mine.get(e.name);
+    if (!definitions()[e.name] || (m && (m.by !== HERITAGE || JSON.stringify(m.value) === JSON.stringify(e.value)))) continue;
+    appendLine(file, { at: now(), name: e.name, value: e.value, why: e.why, by: HERITAGE }); out.push(e.name);
+  }
+  return out;
+}
+export const inherited = () => [...current().values()].filter((e) => e.by === HERITAGE).map((e) => e.name);
 // Lines of "name = value | why".
 export function decideMany(text, by) {
   const out = [], bad = [];

@@ -9,11 +9,11 @@ import { describe, gate } from './gate.mjs';
 import { publish } from './live.mjs';
 import { accept, ACCEPTED, accepted, exportHarness, git, tryGit } from '../core/git.mjs';
 import { open as openWork } from '../prove/ledger.mjs';
-import { all as allLessons, stale } from '../prove/lessons.mjs';
+import { all as allLessons, format, privateIn, stale } from '../prove/lessons.mjs';
 import { commands, lint } from './lint.mjs';
 import { count, happened, measure, repeats } from '../lead/meter.mjs';
 import { asks, reviews } from '../human/score.mjs';
-import { appendLine, HOME, LEDGER, now, plural, Problem, read, readLines, ROOT, STATE, withLock } from '../core/util.mjs';
+import { appendLine, HOME, LEDGER, lock, now, plural, Problem, read, readLines, ROOT, STATE, withLock } from '../core/util.mjs';
 import { laws } from '../prove/gold.mjs';
 import { undecided, value } from '../core/values.mjs';
 
@@ -67,8 +67,13 @@ export function begin(weak, { case: kase, expect, signal, for: f } = {}) {
   put({ t: 'start', id, weak, kase, expect, signal: signal === true ? '' : signal || '', for: f === true ? '' : f || '', before: rates(0) });
   return `${id} is open. Change one thing. Then: h improve check ${id}`;
 }
-// Runs the gate. On a pass the change is committed and becomes the accepted version, which every project gets.
-export function check(id, { worth, changed, outside } = {}) {
+// Runs the gate. On a pass the change is committed and becomes the accepted version, which every project gets. No project can
+// send an improvement of its own while this runs.
+export function check(id, options) {
+  const release = lock('sync', { wait: false });
+  try { return judge(id, options); } finally { release(); }
+}
+function judge(id, { worth, changed, outside } = {}) {
   const c = find(id);
   if (c.state !== 'open') throw new Problem(`${c.id} is ${c.state}.`);
   if (config().agnostic) throw new Problem('Changes to the shared harness are accepted by the Agnostic Harness. Run: h sync');
@@ -79,7 +84,11 @@ export function check(id, { worth, changed, outside } = {}) {
   put({ t: 'check', id: c.id, ok: r.ok, problems: r.problems, notes: r.notes, numbers: r.numbers });
   count(r.ok ? 'change-accepted' : 'change-refused');
   if (!r.ok) return `Refused:\n- ${r.problems.join('\n- ')}\nThis is not a failure of the idea yet. Fix what is measured, or drop it: h improve drop ${c.id} "<what was learned>"`;
+  // Only the shared part goes into the history, which may be public, and with it the lessons that hold anywhere.
   git(ROOT, ['add', '-A', '--', '.harness']);
+  for (const x of ['ledger', 'lessons', 'library', 'project.json', 'base.json']) tryGit(ROOT, ['reset', '-q', '--', `.harness/${x}`]);
+  const general = allLessons().filter((l) => l.scope === 'agnostic' && l.status === 'trusted' && !privateIn(format(l)).length).map((l) => path.relative(ROOT, l.file).replaceAll('\\', '/'));
+  if (general.length) git(ROOT, ['add', '-f', '--', ...general]);
   git(ROOT, ['-c', 'user.name=harness', '-c', 'user.email=harness@localhost', 'commit', '-q', '-m', `${c.id} ${c.weak}\n\nExpected: ${c.expect}\n${[...r.notes, describe(r)].join('\n')}`]);
   const commit = git(ROOT, ['rev-parse', 'HEAD']);
   accept(ROOT, commit); publish(ROOT, commit);

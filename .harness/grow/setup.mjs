@@ -4,16 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { config, PROJECT_FILE } from '../core/config.mjs';
 import { accepted, exportHarness, tryGit } from '../core/git.mjs';
-import { events } from '../core/transcript.mjs';
-import { APP, cost, HOME, isInside, plural, Problem, read, readJson, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
-import { current, undecided } from '../core/values.mjs';
+import { events, tail } from '../core/transcript.mjs';
+import { APP, cost, HOME, isInside, LEDGER, plural, Problem, read, readJson, readLines, ROOT, sha, STATE, write, writeJson } from '../core/util.mjs';
+import { current, inherit, inherited, undecided } from '../core/values.mjs';
 import { transcriptDirs, transcripts } from '../lead/meter.mjs';
-import { generate, isOurs, mergeSettings, SETTINGS } from './host.mjs';
+import { generate, isOurs, leftAlone, SETTINGS } from './host.mjs';
 import { lint } from './lint.mjs';
-import { publish } from './live.mjs';
-import { hashAll, sharedFiles, upstream } from './sync.mjs';
+import { publish, renewed } from './live.mjs';
+import { common, hashAll, sharedFiles, takeOut, upstream } from './sync.mjs';
 
-export { mergeSettings };
 // What a project looks like from its files: the commands that count as checking the work, and what tells about its goals.
 export function inspect(dir) {
   const has = (f) => fs.existsSync(path.join(dir, f)), checks = [], pkg = readJson(path.join(dir, 'package.json'), null), names = fs.readdirSync(dir);
@@ -42,22 +41,33 @@ export function install(target, { name, private: secret, force, library: withLib
   const there = path.join(dir, '.harness'), again = fs.existsSync(path.join(there, 'project.json')), clash = [];
   // What a project gets is the version that passed the gate, not files that somebody is still working on.
   const commit = accepted(ROOT), temp = fs.mkdtempSync(path.join(os.tmpdir(), 'h-install-'));
-  const from = commit && tryGit(ROOT, ['cat-file', '-e', `${commit}:.harness/h.mjs`]) !== null ? exportHarness(ROOT, commit, temp) : HOME, files = sharedFiles(from), base = readJson(path.join(there, 'base.json'), { files: {} }).files;
+  const from = commit && tryGit(ROOT, ['cat-file', '-e', `${commit}:.harness/h.mjs`]) !== null ? exportHarness(ROOT, commit, temp) : HOME, files = sharedFiles(from), before = readJson(path.join(there, 'base.json'), { files: {} }), base = before.files;
   for (const f of files) {
     const to = path.join(there, f), content = fs.readFileSync(path.join(from, f));
     // What the project improved itself goes to the Agnostic Harness first (h sync) and is not overwritten here.
     if (fs.existsSync(to) && !force && again && base[f] && hashAll(there, [f])[f] !== base[f] && sha(fs.readFileSync(to)) !== sha(content)) { clash.push(f); continue; }
     write(to, content);
   }
+  // Files of an earlier version that no longer exist go, unless the project changed them.
+  const old = Object.keys(base).filter((f) => !files.includes(f) && fs.existsSync(path.join(there, f)) && hashAll(there, [f])[f] === base[f]);
+  for (const f of old) takeOut(there, f);
   if (withLibrary && fs.existsSync(path.join(HOME, 'library'))) fs.cpSync(path.join(HOME, 'library'), path.join(there, 'library'), { recursive: true });
   const seen = inspect(dir);
   if (!again) {
     writeJson(path.join(there, 'project.json'), projectFile(dir, name && name !== true ? name : `${path.basename(dir)} Harness`, { agnostic: ROOT.replaceAll('\\', '/'), privateTerms: secret && secret !== true ? [].concat(secret) : [] }));
     write(path.join(there, 'ledger', 'NOW.md'), 'The harness was just put into this project and does not fit it yet. Next: the skill tailor.\n');
   }
-  writeJson(path.join(there, 'base.json'), { commit: commit || '', files: hashAll(from, files.filter((f) => !clash.includes(f))) });
+  // What was decided here is where the new project starts. Its own tier 1 judges it again.
+  const values = inherit(readLines(path.join(LEDGER, 'values.jsonl')), path.join(there, 'ledger', 'values.jsonl'));
+  writeJson(path.join(there, 'base.json'), common(before, commit || '', hashAll(from, files.filter((f) => !clash.includes(f))), clash));
   fs.rmSync(temp, { recursive: true, force: true });
-  return [`${again ? 'Updated' : 'Installed'} in ${dir}: ${plural(files.length - clash.length, 'file')}.`, clash.length ? `Improved there and left alone: ${clash.join(', ')}. h sync in that project brings both together.` : '', seen.git ? '' : 'The folder is not a git repository. Snapshots and attempts need one: git init', seen.docs.length ? `Read these for the goals: ${seen.docs.join(', ')}` : '', `Next, in that folder: node .harness/h.mjs setup, then open it in the app. A conversation that is open already has to be opened again once.`].filter(Boolean).join('\n');
+  if (again) renewed(there);
+  return [`${again ? 'Updated' : 'Installed'} in ${dir}: ${plural(files.length - clash.length, 'file')}${old.length ? `, ${old.length} old ones taken out` : ''}.`, values.length ? `${plural(values.length, 'value')} taken over as a start.` : '', clash.length ? `Improved there and left alone: ${clash.join(', ')}. h sync in that project brings both together.` : '', seen.git ? '' : 'The folder is not a git repository. Snapshots and attempts need one: git init', seen.docs.length ? `Read these for the goals: ${seen.docs.join(', ')}` : '', `Next, in that folder: node .harness/h.mjs setup, then open it in the app. A conversation that is open already has to be opened again once.`].filter(Boolean).join('\n');
+}
+// The app's version, as the newest record it wrote has it.
+function appVersion() {
+  const [f] = transcriptDirs().flatMap((d) => [...transcripts(d)]).map((file) => ({ file, ...fs.statSync(file) })).sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return f ? [...tail(f.file, Math.max(0, f.size - 65536)).text.matchAll(/"version":"([\d.]+)"/g)].at(-1)?.[1] || '' : '';
 }
 // Checks the installation and says what to do about each finding.
 export function doctor() {
@@ -66,13 +76,19 @@ export function doctor() {
   const s = readJson(SETTINGS, {}), missing = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'SubagentStart', 'SubagentStop', 'Stop'].filter((e) => !(s.hooks?.[e] || []).some((g) => (g.hooks || []).some(isOurs)));
   if (missing.length) out.push(`Not wired in .claude/settings.json: ${missing.join(', ')}. Run: h repair`); else ok.push('events are wired');
   if (!readJson(path.join(ROOT, '.mcp.json'), {}).mcpServers?.h) out.push('The running process is not in .mcp.json. Run: h repair');
+  if (leftAlone().length) out.push(`The project has its own ${leftAlone().join(', ')}, so the harness's part of that name is missing. Rename the project's one, then: h repair`);
   const beat = readJson(path.join(STATE, 'serve.json'), null), force = readJson(path.join(STATE, 'force.json'), null);
   if (beat) ok.push(`the running process answered last at ${beat.at}`); else out.push('The running process has not been seen yet. It starts when this folder is opened in the app (an open conversation has to be opened again once).');
   if (force) ok.push(`the force is loaded inside the app (last ${new Date(force.at).toISOString().slice(0, 19)}Z)`); else out.push('The force has not been loaded inside the app yet. Until then the same rules hold through the events.');
+  const version = appVersion(), proof = readJson(path.join(STATE, 'app.json'), null), again = 'Under a minute, no cost: node .harness/bench/app.mjs';
+  if (proof?.broken.length) out.push(`In version ${proof.version} of the app this did not hold: ${proof.broken.join('; ')}. Mend it (host/force, run/serve.mjs, grow/host.mjs), then prove it. ${again}`);
+  else if (proof && [proof.version, ''].includes(version)) ok.push(`proven inside version ${proof.version} of the app`);
+  else if (version) out.push(`The app is at version ${version}, and the harness was ${proof ? `proven inside ${proof.version}` : 'never proven inside it on this computer'}. ${again}`);
   const user = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json');
   for (const [f, where] of [[SETTINGS, '.claude/settings.json'], [path.join(APP, 'settings.local.json'), '.claude/settings.local.json'], [user, 'the person\'s own settings, which win over the project\'s']]) if (readJson(f, {}).disableAllHooks) out.push(`disableAllHooks is on in ${where}, so nothing of the harness runs.`);
   const u = undecided();
   if (u.length) out.push(`${plural(u.length, 'value')} undecided: ${u.join(', ')}. Tier 1 decides them: h values`); else ok.push(`${current().size} values decided`);
+  if (inherited().length) out.push(`${plural(inherited().length, 'value')} still as the Agnostic Harness chose, not judged for this project yet: h values`);
   if (!fs.existsSync(path.join(STATE, 'index.db'))) out.push('There is no index yet: h index'); else ok.push('index exists');
   const up = upstream();
   if (up.none && config().agnostic) out.push(up.none);
@@ -80,7 +96,7 @@ export function doctor() {
   const errors = (read(path.join(STATE, 'errors.log')) || '').trim();
   if (errors) out.push(`Errors were logged in ${path.relative(ROOT, path.join(STATE, 'errors.log')).replaceAll('\\', '/')}; the last one: ${errors.split('\n').at(-1)}`);
   const law = read(path.join(ROOT, 'CLAUDE.md'));
-  if (law !== null) ok.push(`CLAUDE.md about ${cost(law)} power, read by everyone but workers`);
+  if (law !== null) ok.push(`CLAUDE.md about ${cost(law)} tokens, read by everyone but workers`);
   for (const p of lint()) out.push(p);
   return `${out.length ? `${out.map((x) => `- ${x}`).join('\n')}\n` : 'No problems found.\n'}In order: ${ok.join('; ')}.`;
 }
@@ -100,4 +116,4 @@ export function weight() {
   }
   return out.length ? `${out.join('\n')}\nEvery step pays for this again. What this project does not use can go: tools under "off" in .harness/project.json, and under "settings" there: "disableClaudeAiConnectors": true, "enabledPlugins": { "<plugin>": false }, "deniedMcpServers", "skillOverrides", "disableBundledSkills": true, "claudeMdExcludes". Then: h repair` : 'No records of this project yet.';
 }
-export const repair = () => generate();
+export function repair() { renewed(HOME); return generate(); }

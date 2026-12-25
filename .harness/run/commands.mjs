@@ -8,6 +8,7 @@ import { abs, cost, HOME, now, parseArgs, plural, Problem, read, rel, ROOT, spli
 import { value } from '../core/values.mjs';
 import { logError } from './memo.mjs';
 import { part } from './parts.mjs';
+import { adapters } from '../know/index.mjs';
 
 const said = (a, from = 0) => a._.slice(from).join(' ').trim();
 // The longer text that came with a command, from the call or from the pipe.
@@ -29,15 +30,15 @@ export const commands = {
   note: { use: 'note <file> "<digest>"  what a large file is for and where its important parts are; the next reader gets it first', run: async (a) => (await part('notes')).addNote(a._[0], said(a, 1)) },
   index: { use: 'index  brings the index up to date. --full builds it from nothing', heavy: true, flags: ['full'], run: async (a) => { const r = await (await part('index')).buildIndex({ full: !!a.full, log: (m) => process.stderr.write(`${m}\n`) }); return `${plural(r.files, 'file')}, ${plural(r.symbols, 'declaration')}: ${r.added} new, ${r.changed} changed, ${r.removed} gone, ${(r.ms / 1000).toFixed(1)} s`; } },
   // Proving
-  check: { use: 'check <file | ->  tests a report against the files: paths, lines, quotes, names, unproven wording', run: async (a) => { const t = a._[0] && a._[0] !== '-' ? read(abs(a._[0])) : given(); if (!t) throw new Problem('Give a file, or the text itself.'); const bad = await (await part('check')).checkText(t, { cwd: ROOT }); return bad.length ? bad.map((x) => `- ${x}`).join('\n') : 'Everything it names exists. That proves nothing right; it only rules out invented references.'; } },
+  check: { use: 'check <file | ->  tests a report against the files: paths, lines, quotes, names, unproven wording', run: async (a) => { const t = a._[0] && a._[0] !== '-' ? read(abs(a._[0])) : given(); if (!t) throw new Problem('Give a file, or the text itself.'); const bad = await (await part('check')).checkText(t, { cwd: ROOT }); return bad.length ? bad.map((x) => `- ${x}`).join('\n') : 'Nothing in it is plainly wrong: what it names and can be looked up here exists. That proves nothing right; it only rules out invented references.'; } },
   coverage: { use: 'coverage "<pattern>"  which of these files were really opened. --session <id>', run: coverage },
   // Solving
-  try: { use: 'try start "<problem>" --target "<what perfect looks like>" --measure "<command, count or comparison>" | try log <P-id> "<what changed>" --score <0-100> --by "<how measured>" --gaps "<still wrong>" [--better "<other way>"] | try show, brief, done, reopen <P-id>', run: attempt },
+  try: { heavy: true, use: 'try start "<problem>" --target "<what perfect looks like>" --measure "<command, count or comparison>" | try log <P-id> "<what changed>" --score <0-100> --by "<how measured>" --gaps "<still wrong>" [--better "<other way>"] | try show, brief, done, reopen <P-id>', run: attempt },
   why: { use: 'why <P-id> "<cause>" [--of <C-id>] [--proof "<path:line or command>"], or --root | --fixed | --refuted <C-id> --proof "..."', run: async (a) => (await part('ledger')).why(a._[0], said(a, 1), a) },
   guess: { use: 'guess add "<guess>" --test "<cheapest check that would disprove it>" [--for <P-id>] | kill <G-id> "<evidence>" | confirm <G-id> "<evidence>" | list', flags: ['all'], run: async (a) => { const { guess } = await part('ledger'); return act(a, { add: () => guess.add(said(a, 1), a), kill: () => guess.settle(a._[1], 'dead', said(a, 2)), confirm: () => guess.settle(a._[1], 'fact', said(a, 2)), list: () => guess.list(a.all) }, commands.guess.use); } },
   dream: { use: 'dream start "<what should become possible>" | add "<about>" (dreams as the text) | cross | kill <D-id> "<evidence>" | survives <D-id> "<evidence>" | list', run: async (a) => { const d = await part('dream'); return act(a, { start: () => d.start(said(a, 1)), add: () => d.add(said(a, 1), given()), cross: () => d.cross(), kill: () => d.settle(a._[1], 'dead', said(a, 2)), survives: () => d.settle(a._[1], 'survived', said(a, 2)), list: () => d.list() }, commands.dream.use); } },
   decide: { use: 'decide "<decision>" --why "<reason>"', run: async (a) => (await part('ledger')).decide(said(a), a.why === true ? '' : a.why) },
-  snap: { use: 'snap "<what this state is>"  keeps the current files, so that nothing is lost by trying', run: async (a) => (await part('ledger')).snap(said(a)) },
+  snap: { heavy: true, use: 'snap "<what this state is>"  keeps the current files, so that nothing is lost by trying', run: async (a) => (await part('ledger')).snap(said(a)) },
   now: { use: 'now  what the next conversation starts from; with text it is replaced', run: async (a) => { const l = await part('ledger'), t = said(a) || given(); return t.trim() ? l.setNow(t) : l.resume(a.budget ? Number(a.budget) : undefined) || 'Nothing recorded yet.'; } },
   // Learning
   learn: { use: 'learn "<rule in one sentence>" --id <short-name> --when "<situation>" --proof "<evidence>" [--scope agnostic|user] [--files a,b] [--body "..."] [--expires 2027-01-31]', flags: ['force'], run: async (a) => { const r = (await part('lessons')).add(said(a), a); return `Recorded as "${r.id}" (${r.status}, ${r.scope}).${r.scope === 'agnostic' ? ' The Agnostic Harness gets it with the next exchange.' : ''}`; } },
@@ -65,16 +66,16 @@ export const commands = {
   // Steering
   values: { use: 'values [start of a name]  everything tier 1 decides, what it means and why it was chosen | values set, with lines "name = number | why" as the text', run: values },
   usage: { use: 'usage  the five-hour limit, its real reset time, the pace and what to do | usage set <percent> --resets <time> [--week <percent>]', run: async (a) => { const u = await part('usage'); await u.checkClock(); if (!caller().resident) u.estimate(); return a._[0] === 'set' ? u.setReading(a._[1], { resets: a.resets, week: a.week, weekResets: a['week-resets'] }) : u.report({ detail: true }); } },
-  focus: { use: 'focus harness "<what>" | focus work "<what>"  what the power goes to from now on', run: async (a) => { const f = await part('focus'); if (!a._[0]) return f.shareText(); tier1(); return f.setFocus(a._[0], said(a, 1)); } },
-  stats: { use: 'stats  power, cost, failures and repeated reading. --days <n> --session <id>', heavy: true, run: async (a) => (await part('meter')).stats(a) },
+  focus: { use: 'focus harness "<what>" | focus work "<what>"  what the tokens go to from now on', run: async (a) => { const f = await part('focus'); if (!a._[0]) return f.shareText(); tier1(); return f.setFocus(a._[0], said(a, 1)); } },
+  stats: { use: 'stats  tokens, cost, failures and repeated reading. --days <n> --session <id>', heavy: true, run: async (a) => (await part('meter')).stats(a) },
   weight: { use: 'weight  what every conversation and mind carries before any work', heavy: true, run: async () => (await part('setup')).weight() },
   price: { use: 'price <seat> --in <$> --read <$> --write <$> --out <$> --source <url>  per million', run: async (a) => (await part('meter')).setPrice(a._[0], a) },
   // Growing
   improve: { use: 'improve  where the harness is weak, from evidence | improve start "<weakness>" --case tests/<name>.test.mjs --expect "<what gets measurably better>" [--for <M-id>] | improve check <H-id> | improve drop <H-id> "<lesson>" | improve history', heavy: true, flags: ['outside'], run: async (a) => { const i = await part('improve'); if (a._[0]) tier1(); return a._[0] ? act(a, { start: () => i.begin(said(a, 1), a), check: () => i.check(a._[1], a), drop: () => i.drop(a._[1], said(a, 2)), history: () => i.history() }, commands.improve.use) : i.targets(); } },
   sync: { use: 'sync  exchanges improvements with the Agnostic Harness. --dry only says what would happen', heavy: true, flags: ['dry'], run: async (a) => (await part('sync')).sync(a) },
-  share: { use: 'share <file under .harness>  makes it part of the harness that every project gets', run: async (a) => (await part('sync')).share(a._[0] || '') },
+  share: { heavy: true, use: 'share <file under .harness>  makes it part of the harness that every project gets', run: async (a) => (await part('sync')).share(a._[0] || '') },
   install: { use: 'install "<project folder>" --name "<Project> Harness"  puts this harness into another project; --library copies the library too', heavy: true, flags: ['force', 'library'], run: async (a) => (await part('setup')).install(a._[0], a) },
-  setup: { use: 'setup  makes this folder ready: settings, roles, the running process, the index', run: async () => (await part('setup')).setup() },
+  setup: { heavy: true, use: 'setup  makes this folder ready: settings, roles, the running process, the index', run: async () => (await part('setup')).setup() },
   doctor: { use: 'doctor  checks the installation', heavy: true, run: async () => (await part('setup')).doctor() },
   repair: { use: 'repair  writes everything the app reads again, from the harness\'s own sources', heavy: true, run: async () => (await part('setup')).repair() },
   test: { use: 'test [file]  the harness\'s own tests', heavy: true, run: async (a) => { const { node, TESTS } = await part('gate'); const r = node(ROOT, ['--test', '--test-reporter=tap', ...(a._.length ? a._ : [TESTS])]), out = `${r.stdout}`; const n = +/^# pass (\d+)/m.exec(out)?.[1]; if (r.status || !n) throw new Problem(out.split('\n').filter((l) => /^\s*(?:not ok|error:|code:|location:)/.test(l)).join('\n') || `${out}${r.stderr}`); return `${plural(n, 'test')} passed.`; } },
@@ -84,9 +85,20 @@ export const commands = {
   help: { use: 'help [command]', run: (a) => help(a._[0]) },
   background: { hidden: true, use: 'background', run: background },
 };
-export function help(name) {
-  if (name && commands[name]) return `h ${commands[name].use}`;
-  return `${Object.values(commands).filter((c) => !c.hidden).map((c) => c.use).join('\n')}\nEvery answer keeps to the size tier 1 decided; --budget <power> changes that for one call.`;
+// What this project's own adapters bring along. They come after the harness's own and never take one of its names.
+export async function extra() {
+  const out = new Map();
+  for (const a of await adapters()) for (const [name, c] of Object.entries(a.commands || {})) {
+    if (commands[name] || out.has(name)) throw new Problem(`The adapter ${a.name} brings a command "${name}", but that name is taken.`);
+    if (typeof c?.run !== 'function' || !c.use) throw new Problem(`The command "${name}" of the adapter ${a.name} needs "use" and "run".`);
+    out.set(name, c);
+  }
+  return out;
+}
+export async function help(name) {
+  const more = await extra().catch(() => new Map()), c = name && (commands[name] || more.get(name));
+  if (c) return `h ${c.use}`;
+  return `${[...Object.values(commands), ...more.values()].filter((c) => !c.hidden).map((c) => c.use).join('\n')}\nEvery answer keeps to the size tier 1 decided; --budget <tokens> changes that for one call.`;
 }
 async function attempt(a) {
   const l = await part('ledger'), id = a._[1];
@@ -105,16 +117,13 @@ async function values(a) {
 }
 // What this project's own record says about a value, next to each one that is to be decided or judged again.
 async function evidence() {
-  const out = {}, { measure, happened } = await part('meter'), { config } = await part('config'), m = measure(), h = happened(), n = (x) => h[x]?.n || 0;
+  const out = {}, { measure, happened } = await part('meter'), m = measure(), h = happened(), n = (x) => h[x]?.n || 0;
   const contexts = (who) => { const all = [...m.groups].filter(([k]) => k.startsWith(who)).flatMap(([, g]) => g.context).sort((x, y) => x - y); return all.length ? `carried per step here: median ${all[Math.floor(all.length / 2)]}, highest ${all.at(-1)}, ${all.length} steps` : ''; };
-  out['compact.main'] = contexts('main'); for (const r of ['worker', 'manager', 'artist']) out[`compact.${r}`] = contexts('agent');
-  if (n('trim')) out['output.keep'] = `${n('trim')} outputs shortened so far, ${h.trim.saved} power saved`;
-  if (n('outline')) out['read.outline'] = `${n('outline')} outlines shown, ${h.outline.saved} power saved`;
+  out['compact.main'] = contexts('tier 1'); for (const r of ['worker', 'manager', 'artist']) out[`compact.${r}`] = contexts('others');
+  if (n('trim')) out['output.keep'] = `${n('trim')} outputs shortened so far, ${h.trim.saved} tokens saved`;
+  if (n('outline')) out['read.outline'] = `${n('outline')} outlines shown, ${h.outline.saved} tokens saved`;
   if (n('report-checked')) out['report.returns'] = `${n('report-returned')} of ${n('report-checked')} reports sent back, ${n('report-unfixed')} still wrong afterwards`;
   if (n('budget')) out['budget.worker'] = `${n('budget')} steps refused because a budget was used up`;
-  // What the Agnostic Harness decided, as a starting point for a new project.
-  const there = config().agnostic && path.join(path.resolve(config().agnostic), '.harness', 'ledger', 'values.jsonl');
-  if (there && fs.existsSync(there)) for (const e of (await part('util')).readLines(there)) out[e.name] = `${out[e.name] ? `${out[e.name]}; ` : ''}the Agnostic Harness chose ${e.value}: ${e.why}`;
   for (const k of Object.keys(out)) if (!out[k]) delete out[k];
   return out;
 }
@@ -136,6 +145,7 @@ async function background() {
   await step('index', async () => (await part('index')).buildIndex());
   await step('app', async () => (await part('host')).generate({ onlyIfChanged: true }));
   await step('sync', async () => { const s = await part('sync'); if (s.outOfStep()) await s.sync(); });
+  await step('project', async () => { for (const a of await adapters()) if (a.background) await step(`adapter ${a.name}`, () => a.background()); });
   await step('panel', async () => (await import('../lead/panel.mjs')).refresh(true));
   // What was remembered about conversations whose record is gone is of no use to anyone.
   await step('cleaning', async () => { const { transcriptDirs, transcripts } = await part('meter'), times = transcriptDirs().flatMap((d) => [...transcripts(d)]).map((f) => fs.statSync(f).mtimeMs), dir = path.join(STATE, 'seen'); if (times.length && fs.existsSync(dir)) { const oldest = times.reduce((m, t) => Math.min(m, t)); for (const d of fs.readdirSync(dir)) if (fs.statSync(path.join(dir, d)).mtimeMs < oldest) fs.rmSync(path.join(dir, d), { recursive: true, force: true }); } });
@@ -144,12 +154,13 @@ async function background() {
 
 // One command. ok is false when it could not do what was asked, and text says why.
 export async function run(argv) {
-  const [name, ...rest] = argv, c = commands[name];
-  if (!name) return { ok: true, text: help() };
+  const [name, ...rest] = argv; let c = commands[name];
+  if (name && !c) try { c = (await extra()).get(name); } catch (e) { logError(e, `adapter for h ${name}`); return { ok: false, text: `The adapters of this project do not load: ${e?.message || e}` }; }
+  if (!name) return { ok: true, text: await help() };
   if (!c) return { ok: false, text: `There is no command "${name}". h help lists them.` };
   try {
     const a = parseArgs(rest, c.flags || []);
-    if (a.help) return { ok: true, text: help(name) };
+    if (a.help) return { ok: true, text: await help(name) };
     if (!c.hidden) count(`h ${name}`);
     // What takes long runs beside the process that answers everybody else.
     if (caller().resident && c.shell) return { ok: false, text: `Run it in a shell: node ${rel(path.join(HOME, 'h.mjs'))} ${name}` };
@@ -165,7 +176,7 @@ const child = (argv) => new Promise((done) => { const w = caller(), c = execFile
 // Several commands in one call: each line is one. Its answers come in the same order, within one limit for all.
 export async function lines(q, text, who = {}) {
   const all = String(q || '').split('\n').map((l) => l.trim().replace(/^h\s+/, '')).filter(Boolean), most = value('answer.batch'), out = []; let bad = false, used = 0;
-  if (!all.length) return { ok: true, text: help() };
+  if (!all.length) return { ok: true, text: await help() };
   for (const [i, l] of all.entries()) {
     const r = await within({ ...caller(), ...who, text: i === all.length - 1 || all.length === 1 ? text || '' : '', resident: true }, () => run(splitLine(l)));
     bad ||= !r.ok; used += cost(r.text);

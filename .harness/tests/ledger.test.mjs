@@ -16,7 +16,7 @@ test('an attempt is measured, kept and compared, and never simply reverted', (t)
   assert.match(`${two}`, /Attempt 1 came closer/); assert.match(`${two}`, new RegExp(`refs/harness/${P}/1`));
   assert.match(p.run('git', ['show', `refs/harness/${P}/1:a.js`]), /two/, 'every attempt can be brought back');
   const three = p.h(['try', 'log', P, 'double buffer', '--score', '62', '--by', 'node count.js: 62 of 100']);
-  assert.match(`${three}`, /step back/); assert.match(`${three}`, /internet/); assert.match(`${three}`, /fresh agent/);
+  assert.match(`${three}`, /step back/); assert.match(`${three}`, /internet/); assert.match(`${three}`, /somebody who has seen none of this/);
   const brief = `${p.h(['try', 'brief', P])}`;
   assert.match(brief, /cached the layout: 60%/); assert.match(brief, /node count\.js/);
 });
@@ -41,11 +41,11 @@ test('guesses stay guesses until something disproves or proves them', (t) => {
   p.h(['now', 'Rewriting the loader.']);
   assert.match(`${p.h(['now'])}`, /Rewriting the loader/);
 });
-test('lessons need proof, reach the agent whose task they fit, and are withheld when their ground moves', (t) => {
+test('lessons need proof, reach the mind whose task they fit, and are withheld when their ground moves', (t) => {
   const p = project(t, { 'conf.js': 'x = 1\n' });
   assert.equal(p.h(['learn', 'Close the database before copying it', '--id', 'close-db', '--when', 'copying the database file']).code, 1);
   assert.equal(p.h(['learn', 'Close the database before copying it', '--id', 'close-db', '--when', 'copying the database file', '--proof', 'copy was broken: conf.js:1', '--files', 'conf.js']).code, 0);
-  const start = (agent, task) => { p.lines(p.agentFile(agent), [{ type: 'user', message: { role: 'user', content: task } }]); return p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'git status' }, agent_id: agent, agent_type: 'worker' })?.hookSpecificOutput?.additionalContext || ''; };
+  const start = (id, task) => { p.lines(p.agentFile(id), [{ type: 'user', message: { role: 'user', content: task } }]); return p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'git status' }, agent_id: id, agent_type: 'worker' })?.hookSpecificOutput?.additionalContext || ''; };
   assert.match(start('a1', 'Write a script for copying the database file to the backup folder.'), /Close the database/);
   assert.equal(start('a2', 'Draw a red button.'), '');
   p.put('conf.js', 'x = 2\n');

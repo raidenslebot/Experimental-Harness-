@@ -2,6 +2,7 @@
 // checked after the last change, and are guesses marked as guesses? It proves nothing right. It catches what is
 // plainly wrong, which costs nothing and stops an invented path or name before anyone builds on it.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { isText, openIndex } from '../know/index.mjs';
@@ -28,7 +29,7 @@ export function references(text) {
     const clean = l.replace(/https?:\/\/[^\s)>\]]+/g, (u) => ' '.repeat(u.length));
     for (const m of clean.matchAll(/`([^`]+)`/g)) spans.push({ s: m[1], i: m.index, end: m.index + m[0].length, code: true });
     const bare = clean.replace(/`[^`]*`/g, (u) => ' '.repeat(u.length));
-    for (const m of bare.matchAll(/(?:[A-Za-z]:[\\/]|~[\\/]|\.{0,2}[\\/])?[\w.@+$-]+(?:[\\/][\w.@+$()-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?:-\d+)?)?/g)) spans.push({ s: m[0], i: m.index, end: m.index + m[0].length });
+    for (const m of bare.matchAll(/(?<![\w.@+$\\/%~-])(?:%\w+%[\\/]|\$env:\w+[\\/]|[A-Za-z]:[\\/]|~[\\/]|\.{0,2}[\\/])?[\w.@+$-]+(?:[\\/][\w.@+$()-]+)*\.[A-Za-z][A-Za-z0-9]{0,7}(?::\d+(?:-\d+)?)?/g)) spans.push({ s: m[0], i: m.index, end: m.index + m[0].length });
     for (const sp of spans) {
       const m = /^(.*?\.([A-Za-z][A-Za-z0-9]{0,7}))(?::(\d+)(?:\s*[-–]\s*(\d+))?)?$/.exec(sp.s.trim().replace(/[.,;]$/, ''));
       if (!m || !isPathExt(`.${m[2].toLowerCase()}`) || /[*?<>|{}"]|\$\{/.test(m[1])) continue;
@@ -43,14 +44,28 @@ export function references(text) {
   return out;
 }
 
-// Finds the file a reference means: as written, or as the end of exactly the path an agent shortened.
+const WINDOWS = process.platform === 'win32', HOST = /^(?:[\w-]+\.)+(?:com|org|net|io|dev|ai|app|edu|gov|info|gg|co|me|tv|sh|xyz)$/i;
+// A path the way this computer writes it: with the home folder and the shell's variables put in. null when nobody here can say
+// whether it is there: a variable that isn't set, a web address, or a path of another kind of computer.
+export function native(p) {
+  if (/^~[\\/]/.test(p)) return path.join(os.homedir(), p.slice(2));
+  const m = /^(?:%(\w+)%|\$env:(\w+)|\$(\w+))(?=[\\/])/i.exec(p);
+  if (m) { const v = process.env[m[1] || m[2] || m[3]] || (m[3] === 'HOME' ? os.homedir() : ''); return v ? v + p.slice(m[0].length) : null; }
+  const first = p.split(/[\\/]/)[0];
+  if (HOST.test(first) && !fs.existsSync(abs(first))) return null;
+  if (!WINDOWS) return /^[A-Za-z]:[\\/]/.test(p) ? null : p;
+  return /^\/[a-z]\//i.test(p) ? `${p[1]}:${p.slice(2)}` : /^\/(?:home|Users|mnt|tmp|var|etc|usr|opt|root)\//.test(p) ? null : p;
+}
+// Finds the file a reference means: as written, or as the end of exactly the path somebody shortened. undefined: not to be known here.
 function locate(db, ref, cwd) {
+  const raw = native(ref.raw);
+  if (raw === null) return undefined;
   for (const base of [cwd, null]) {
-    const full = base ? path.resolve(base, ref.raw) : abs(ref.raw);
+    const full = base ? path.resolve(base, raw) : abs(raw);
     if (fs.existsSync(full)) return full;
   }
   if (!db) return null;
-  const tail = ref.raw.replaceAll('\\', '/').replace(/^\.{0,2}\//, '');
+  const tail = raw.replaceAll('\\', '/').replace(/^\.{0,2}\//, '');
   const rows = db.prepare('SELECT path FROM files WHERE base=? LIMIT 200').all(path.posix.basename(tail).toLowerCase()).filter((f) => `/${f.path}`.toLowerCase().endsWith(`/${tail.toLowerCase()}`));
   return rows.length ? abs(rows[0].path) : null;
 }
@@ -66,6 +81,7 @@ export async function checkText(text, { cwd = '', calls = null, names = true, he
       if (done.has(key)) continue;
       done.add(key);
       const file = locate(db, ref, cwd);
+      if (file === undefined) continue;
       if (!file) {
         if (!ref.hasSlash && !ref.line) continue;
         if (ABSENT.test(ref.context.replace(ref.raw, ''))) continue;

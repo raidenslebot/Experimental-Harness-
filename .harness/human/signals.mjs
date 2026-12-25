@@ -28,7 +28,7 @@ const LEX = {
   control: W("my project|my call|i decide|don't touch|dont touch|without asking|ask me first|let me|leave it|hands off|until i say|only when i|my rules|i'm in charge|im in charge|youre boss|your boss"),
   delegate: W("you decide|your call|up to you|you are in charge|you're in charge|youre in charge|take the initiative|take initiative|i trust you|trust you|your project|youre project|do whatever|whatever you think|you choose|you know better|sole creator"),
   example: W("for example|for instance|e\\.g\\.|eg|such as|aka|like when|one example"),
-  aside: /\([^)]{2,}\)|\b(?:btw|by the way|side note|also|oh and|anyway|to take a step back|just to clarify|one more thing|while (?:im|i'm) at it|just between)\b/gi,
+  aside: /\([^)]{2,400}\)|\b(?:btw|by the way|side note|also|oh and|anyway|to take a step back|just to clarify|one more thing|while (?:im|i'm) at it|just between)\b/gi,
   filler: W("um+|uh+|hmm+|er+|well|like|idk|eh|meh|lol|lmao|haha+|ha"),
   laugh: W("lol|lmao|haha+|ha|rofl|xd"),
   flat: /^(?:ok|okay|k|fine|sure|whatever|alright|cool|got it|yes|no|go|continue|next|do it)[.!]*$/i,
@@ -55,6 +55,17 @@ const REQUEST = /\b(?:i want|i need|i'd like|id like|i would like|i expect|we ne
 const QUESTION = /^(?:who|what|when|where|why|how|which|is|are|am|was|were|do|does|did|can|could|would|should|will|have|has|isn'?t|aren'?t|doesn'?t|don'?t|didn'?t|won'?t)\b/i;
 
 const hits = (text, re) => { re.lastIndex = 0; return [...text.matchAll(re)].map((m) => m[0].trim()).filter(Boolean); };
+// The same for something with the words around it. It looks for the short part first, so that a pasted wall of letters without a
+// single space takes no longer than any other text.
+function around(text, re, before, after = /^/) {
+  const out = []; let done = 0;
+  for (const m of text.matchAll(re)) {
+    if (m.index < done) continue;
+    const end = m.index + m[0].length, tail = after.exec(text.slice(end, end + 60))[0];
+    out.push(`${before.exec(text.slice(Math.max(done, m.index - 60), m.index))?.[0] || ''}${m[0]}${tail}`.trim()); done = end + tail.length;
+  }
+  return out;
+}
 const share = (n, d) => (d ? n / d : 0);
 const mean = (a) => (a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0);
 
@@ -66,8 +77,8 @@ export function ownWords(raw) {
   const pasted = [];
   const lift = (re) => { text = text.replace(re, (m) => { pasted.push(m); return '\n'; }); };
   lift(/<pasted_content[^>]*>[\s\S]*?<\/pasted_content[^>]*>/g);
-  lift(/^\s*```[\s\S]*?^\s*```\s*$/gm);
-  const cut = /^\s*::\s*$/m.exec(text);
+  lift(/^[ \t]*```[\s\S]*?^[ \t]*```[ \t]*$/gm);
+  const cut = /^[ \t]*::[ \t]*$/m.exec(text);
   const unsure = cut ? text.slice(cut.index + cut[0].length).trim() : '';
   if (cut) text = text.slice(0, cut.index);
   return { text: text.trim(), unsure, pasted };
@@ -104,12 +115,12 @@ export function measure(raw, context = {}) {
   const caps = w.filter((x) => /^[A-Z]{2,}$/.test(x) && !/^(?:I|AI|UI|OK|ID|API|XML|CLI|PR|PC|DLC|MCP|LLM|CPU|GPU|JSON|HTML|CSS|SQL|URL|AKA|LOL|XP|HP)$/.test(x));
   const marks = hits(text, /!+|\?{2,}|\?!|!\?/g);
   put('pitch: marks and emoji', 2, share(marks.length + hits(text, /\p{Extended_Pictographic}/gu).length, st.length), marks);
-  const uptalk = st.filter((s) => /\?+$/.test(s) && !QUESTION.test(s) && !/\b(?:right|ok|okay|can you|could you|would you|is it|are you|do you|did you|isnt|isn't)\b/i.test(s)); put('statements that end as questions', 2, uptalk.length, uptalk);
-  const trail = hits(text, /\S+\s*(?:\.{3,}|…)/g); put('trailing off', 2, trail.length, trail);
+  const uptalk = st.filter((s) => s.endsWith('?') && !QUESTION.test(s) && !/\b(?:right|ok|okay|can you|could you|would you|is it|are you|do you|did you|isnt|isn't)\b/i.test(s)); put('statements that end as questions', 2, uptalk.length, uptalk);
+  const trail = around(text, /\.{3,}|…/g, /\S+\s*$/).filter((x) => !/^(?:\.{3,}|…)$/.test(x)); put('trailing off', 2, trail.length, trail);
   put('pace: run-on sentences', 2, Math.max(0, ...lens));
   lex('fillers', 2, 'filler');
   put('volume: capitals', 2, share(caps.length, n), caps);
-  const stress = [...caps, ...hits(text, /\*{1,2}[^*\n]+\*{1,2}|_[^_\n]+_/g), ...hits(text, /\b\w*([a-z])\1{2,}\w*\b/gi)]; put('stressed words', 2, stress.length, stress);
+  const stress = [...caps, ...hits(text, /\*{1,2}[^*\n]+\*{1,2}|_[^_\n]+_/g), ...around(text, /([a-z])\1{2,}/gi, /\w*$/, /^\w*/)]; put('stressed words', 2, stress.length, stress);
   const spread = mean(lens.map((l) => Math.abs(l - mean(lens)))); put('cadence: uneven sentence lengths', 2, share(spread, mean(lens)));
 
   // 3. How the thought is built
@@ -118,7 +129,7 @@ export function measure(raw, context = {}) {
   put('main point arrives after', 3, asks.length ? share(asks[0], st.length) : 1, asks.length ? [st[asks[0]]] : []);
   put('requests', 3, asks.length);
   const ex = hits(text, LEX.example); put('examples', 3, share(ex.length, st.length), ex);
-  const detail = hits(text, /\b[\w.-]+\.\w{1,5}\b|[A-Za-z]:\\\S+|\b\d[\d.,%-]*\b/g); put('granularity: names and numbers', 3, share(detail.length, n), detail);
+  const detail = hits(text, /\b[\w.-]{1,200}\.\w{1,5}\b|[A-Za-z]:\\\S+|\b\d[\d.,%-]*\b/g); put('granularity: names and numbers', 3, share(detail.length, n), detail);
   const aside = hits(text, LEX.aside); put('asides', 3, share(aside.length, st.length), aside);
   const fix = hits(text, LEX.selfcorrect); put('self-corrections', 3, fix.length, fix.length ? st.filter((s) => { LEX.selfcorrect.lastIndex = 0; return LEX.selfcorrect.test(s); }) : []);
   put('pasted material', 3, pasted.join('').length + unsure.length);

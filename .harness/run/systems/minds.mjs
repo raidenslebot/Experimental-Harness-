@@ -55,7 +55,7 @@ export async function born(e) {
   if (!OURS.includes(role)) return null;
   const m = nameIn(meta?.description) || (x?.name && bank.named().get(x.name.toLowerCase())) || bank.byId(e.agent_id), most = budgetFor(role);
   if (m && m.id !== e.agent_id) await quiet('born', () => bank.born(m.name, who(e)));
-  e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} power.` : ''}${x?.parent ? ` Your lead is ${bank.byId(x.parent)?.name || x.parent}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`);
+  e.notes.push(m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} tokens.` : ''}${x?.parent ? ` Your lead is ${bank.byId(x.parent)?.name || x.parent}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`);
   // What the index knows about the names in the task saves the first round of looking.
   if (x?.task && value('pack.size') !== null) e.notes.push(await quiet('pack', () => pack(x.task, { budget: value('pack.size'), quiet: true })));
   e.notes.push(voice(role, e.agent_id));

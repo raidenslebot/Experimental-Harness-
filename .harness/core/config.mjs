@@ -15,11 +15,11 @@ export const DEFAULTS = {
   agnostic: '',
   // Words that mark text as belonging to this project. Text that contains one is never copied to the Agnostic Harness.
   privateTerms: [],
-  // How the app reaches the harness: "resident" (one process that stays, 1 to 4 ms per event) or "process" (a new one per event).
-  run: 'resident',
   index: {
     roots: ['.'],
-    exclude: ['**/.git/**', '**/node_modules/**', '**/bin/Debug/**', '**/bin/Release/**', '**/obj/**', '**/dist/**', '**/build/**', '**/target/**', '**/.venv/**', '**/__pycache__/**', '**/*.min.js', '**/*.map', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '.harness/state/**', '.harness/library/**'],
+    exclude: ['**/.git/**', '**/node_modules/**', '**/bin/Debug/**', '**/bin/Release/**', '**/obj/**', '**/dist/**', '**/build/**', '**/target/**', '**/.venv/**', '**/__pycache__/**', '**/*.min.js', '**/*.map', '**/package-lock.json', '**/yarn.lock', '**/pnpm-lock.yaml', '.harness/state/**', '.harness/library/**',
+      // Written by the harness for the app; their sources are in .harness/host.
+      '.claude/agents/{manager,worker,scout,artist,judge,dreamer}.md', '.claude/skills/{solve,lead,improve,tailor,harness-*}/**', '.claude/output-styles/harness.md'],
   },
   adapters: [],
   // Commands that count as checking the work, as regular expressions.
@@ -34,13 +34,16 @@ export const DEFAULTS = {
       { match: '**/.harness/ledger/human/**', deny: RECORD },
       { match: '**/.harness/state/{live,yes}/**', deny: 'Only the gate decides which version runs: h improve check <H-id>, or h forge.' },
       { match: '**/.harness/human/charter.json', ask: 'This file holds the human\'s own orders for the score. Change it only if they just said so.' },
-      { match: '**/.claude/{settings.json,agents/{manager,worker,artist,judge,dreamer}.md,output-styles/harness.md}', deny: 'The harness writes this file. Change its source in .harness/host/ and run: h repair' },
+      { match: '**/.claude/{settings.json,agents/{manager,worker,scout,artist,judge,dreamer}.md,skills/{solve,lead,improve,tailor,harness-*}/**,output-styles/harness.md}', deny: 'The harness writes this file. Change its source in .harness/host/ and run: h repair' },
     ],
     // Roles that may only run harness commands in a shell.
     harnessOnly: ['manager', 'dreamer'],
   },
-  // Tools of the app that nobody here uses. Their descriptions would cost power at every step.
+  // Tools of the app that nobody here uses. Their descriptions would cost tokens at every step.
   off: [],
+  // Tools that are rarely needed. Tier 1 sees only their names and asks for the description; the others don't see them. On
+  // Windows the last three cost 3400 tokens in every request; they stay where there is no Bash to do the same.
+  later: ['Workflow', 'ReportFindings', 'ScheduleWakeup', 'ListAgents', 'PowerShell', 'Grep', 'Glob'],
   // This project's own standing orders per role (main, manager, worker, artist), given to every one of them at the start.
   orders: {},
   // Numbers and choices are not here. Tier 1 decides them, with reasons: h values

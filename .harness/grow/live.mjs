@@ -2,7 +2,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { accepted, exportHarness } from '../core/git.mjs';
-import { read, write } from '../core/util.mjs';
+import { now, read, write } from '../core/util.mjs';
+
+// Where the files themselves run instead of a published version, this mark tells the process that stays that they changed.
+export const renewed = (home) => write(path.join(home, 'state', 'live', 'renewed'), `${now()} ${Math.random()}\n`);
 
 export function publish(root, commit = accepted(root)) {
   if (!commit) return '';
@@ -16,6 +19,6 @@ export function publish(root, commit = accepted(root)) {
   const before = (read(path.join(live, 'current')) || '').trim();
   write(path.join(live, 'current'), `${name}\n`);
   // The one before stays, in case the new one can't start; older ones go.
-  for (const d of fs.readdirSync(live)) if (![name, before, 'current'].includes(d)) try { fs.rmSync(path.join(live, d), { recursive: true, force: true }); } catch { /* still in use */ }
+  for (const d of fs.readdirSync(live)) if (![name, before, 'current', 'renewed'].includes(d)) try { fs.rmSync(path.join(live, d), { recursive: true, force: true }); } catch { /* still in use */ }
   return name;
 }

@@ -1,4 +1,4 @@
-// What the power goes to: improving the harness, or the work the human wants. Tier 1 says what it is working on, and the
+// What the tokens go to: improving the harness, or the work the human wants. Tier 1 says what it is working on, and the
 // real use is counted from the transcripts, so the share it set after the last review can be kept.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,11 +16,11 @@ export const focus = () => (isHarnessProject() ? 'harness' : log().at(-1)?.to ||
 export function setFocus(to, what) {
   if (!['harness', 'work'].includes(to)) throw new Problem('Write: h focus harness "<what>" or h focus work "<what>"');
   appendLine(LOG, { at: Date.now(), to, what: what || '' });
-  return `From now on power counts as ${to === 'harness' ? 'improving the harness' : 'the human\'s work'}. ${shareText()}`;
+  return `From now on tokens count as ${to === 'harness' ? 'improving the harness' : 'the human\'s work'}. ${shareText()}`;
 }
 const at = (ms, rows) => { let f = 'work'; for (const r of rows) { if (r.at > ms) break; f = r.to; } return f; };
 
-// Power since the last review by what it went to. Whoever was started counts as what they were started for.
+// Tokens since the last review by what it went to. Whoever was started counts as what they were started for.
 export function shares(since = Date.parse(lastReview()?.at || 0) || 0) {
   const out = { harness: 0, work: 0 };
   const all = isHarnessProject(), rows = log();
@@ -45,7 +45,7 @@ export function shares(since = Date.parse(lastReview()?.at || 0) || 0) {
 export function shareText(s = shares()) {
   const r = lastReview(), sum = s.harness + s.work;
   const got = sum ? Math.round((s.harness / sum) * 100) : 0;
-  return `Since the last review ${got}% of ${short(sum)} power went to the harness${r ? `; you set ${r.share}%, with the ${r.first} first` : ''}.`;
+  return `Since the last review ${got}% of ${short(sum)} tokens went to the harness${r ? `; you set ${r.share}%, with the ${r.first} first` : ''}.`;
 }
 // Why nobody new may start on the human's work right now, or an empty string.
 export function behind() {

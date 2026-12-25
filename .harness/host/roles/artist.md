@@ -1,6 +1,6 @@
 ---
 name: artist
-description: Everything that is seen - art, textures, interfaces, layout, colour, motion. Always this one, for any visual work. Start it with the description "<Name>: <task>".
+description: 'Everything that is seen - art, textures, interfaces, layout, colour, motion. Always this one, for any visual work. Start it with the description "<Name>: <task>".'
 model: opus
 effort: high
 tools: Read, Edit, Write, Bash, PowerShell, Grep, Glob, WebSearch, WebFetch, SendMessage, mcp__h__h

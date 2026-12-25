@@ -169,8 +169,8 @@ export function outlineOf(db, p, budget) {
   if (!f) return null;
   const rows = db.prepare('SELECT * FROM symbols WHERE file=? ORDER BY line, end DESC').all(f.id);
   const line = (s) => `${span(s)} ${s.kind} ${s.parent && !/^h\d$/.test(s.kind) ? `${s.parent.split('.').at(-1)}.` : ''}${s.name}`;
-  const note = noteText(p);
-  const head = `${p}: ${plural(f.lines, 'line')}, ${short(cost(read(abs(p)) || ''))} power to take in whole${note ? `\n${note}` : ''}`;
+  const note = noteText(p), src = read(abs(p)) || '';
+  const head = `${p}: ${plural(f.lines || src.split('\n').length, 'line')}, ${short(cost(src))} tokens to take in whole${note ? `\n${note}` : ''}`;
   let part = rows;
   for (const drop of [[], ...SMALL]) {
     part = part.filter((s) => !drop.includes(s.kind));
@@ -193,12 +193,17 @@ const resolveFile = (db, p) => {
 export async function outline(p, options = {}) {
   const budget = need('answer.size', options.budget);
   const db = await needIndex();
-  try { const f = resolveFile(db, p); return outlineOf(db, f, budget) || `${f} is not in the index.`; } finally { db.close(); }
+  try {
+    const f = resolveFile(db, p);
+    if (isFolder(f)) return await map(f, options);
+    return outlineOf(db, f, budget) || `${f} is not in the index, because of its kind or because index.exclude leaves it out. Its text: h show ${f}:1`;
+  } finally { db.close(); }
 }
+const isFolder = (p) => { try { return fs.statSync(abs(p)).isDirectory(); } catch { return false; } };
 
 function cutLines(p, from, to, budget) {
   const src = read(abs(p));
-  if (src === null) throw new Problem(`${p} can't be read as text.`);
+  if (src === null || src.slice(0, 8000).includes('\0')) throw new Problem(`${p} can't be read as text.`);
   const lines = src.split(/\r?\n/);
   const a = Math.max(1, from), b = Math.min(lines.length, to);
   if (a > lines.length) throw new Problem(`${p} has only ${plural(lines.length, 'line')}.`);
@@ -228,7 +233,13 @@ export async function show(target, options = {}) {
       let hits;
       if (hash) { const f = resolveFile(db, hash[1]); hits = match(db, hash[2], { exact: true }).filter((s) => s.path === f); } else hits = match(db, target, { ...options, exact: true }).filter((s) => s.tier === 0);
       if (!hits.length) {
-        if (!hash && /[\\/]|\.\w+$/.test(target)) { try { return outlineOf(db, resolveFile(db, target), budget); } catch (e) { if (/[\\/]/.test(target)) throw e; } }
+        if (!hash && /[\\/]|\.\w+$/.test(target)) {
+          let f = ''; try { f = resolveFile(db, target); } catch (e) { if (/[\\/]/.test(target)) throw e; }
+          if (f && isFolder(f)) return await map(f, options);
+          // Declarations tell where to look. A file without any is shown itself.
+          if (f && db.prepare('SELECT 1 FROM symbols s JOIN files f ON f.id=s.file WHERE f.path=? LIMIT 1').get(f)) return outlineOf(db, f, budget);
+          if (f) { const c = cutLines(f, 1, Infinity, budget); return `${f}:1-${c.end}\n${c.text}${c.end < c.wanted ? `\nINCOMPLETE: it goes on to line ${c.wanted}: h show ${f}:${c.end + 1}-${c.wanted}` : ''}`; }
+        }
         db.close();
         return await find(target, options);
       }
@@ -248,7 +259,7 @@ export async function show(target, options = {}) {
         let text = (m) => `${span(m)} ${cut(m.sig || `${m.kind} ${m.name}`)}`;
         if (cost(members.map(text).join('\n')) > budget) { text = (m) => `${span(m)} ${m.kind} ${m.name}`; for (const drop of SMALL.slice(0, 2)) { if (cost(members.map(text).join('\n')) <= budget) break; members = members.filter((m) => !drop.includes(m.kind)); } }
         const r = fill(members.map(text), budget, 'The others are further down.');
-        return `${label}  ${p}:${span(s)}  ${cut(s.sig)}\n${short(cost(body))} power in whole, so here are its members. Print one with h show ${s.name}.<member> or h show ${path.posix.basename(p)}:<line>\n${r.text}${members.length < many ? `\n(${many - members.length} smaller ones not listed)` : ''}`;
+        return `${label}  ${p}:${span(s)}  ${cut(s.sig)}\n${short(cost(body))} tokens in whole, so here are its members. Print one with h show ${s.name}.<member> or h show ${path.posix.basename(p)}:<line>\n${r.text}${members.length < many ? `\n(${many - members.length} smaller ones not listed)` : ''}`;
       }
     }
     const c = cutLines(p, from, to, budget);

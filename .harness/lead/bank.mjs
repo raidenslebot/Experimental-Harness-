@@ -65,7 +65,7 @@ export function summon(name, { tier, field } = {}, text = '') {
   if (!text.trim()) return `${suggest(field)}\nGive the character as the text, one line each:\n${ASK}`;
   const missing = PARTS.filter((p) => !new RegExp(`^\\s*${p}\\s*:\\s*\\S`, 'mi').test(text)), least = value('persona.size');
   if (missing.length) throw new Problem(`The character lacks: ${missing.join(', ')}. The eight lines:\n${ASK}`);
-  if (least !== null && cost(text) < least) throw new Problem(`${cost(text)} power of character is a sketch, not a person (persona.size is ${least}). Say what only ${name} would say.`);
+  if (least !== null && cost(text) < least) throw new Problem(`${cost(text)} tokens of character is a sketch, not a person (persona.size is ${least}). Say what only ${name} would say.`);
   write(soulFile(name), `${text.trim()}\n`);
   note(name, 'summon', { tier, field });
   return `${name} can be called now: start a ${tier} with the description "${name}: <task>".`;
@@ -144,7 +144,7 @@ export function arm(name, { light } = {}, who) {
   if (!who.transcript) throw new Problem('Arming puts the record into the conversation that asks, and this call came from outside of one.');
   const id = plant(file, meta, who.transcript, fs.existsSync(agentFile(who.transcript, meta.id)) ? freshId() : meta.id);
   note(m.name, 'arm', { id, session: who.session, transcript: who.transcript });
-  return `${m.name} is awake with everything they knew (${short(m.size || 0)} power to take in once, because it went cold). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;
+  return `${m.name} is awake with everything they knew (${short(m.size || 0)} tokens to take in once, because it went cold). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;
 }
 export function bank(name, why = '') {
   const m = mind(name);
@@ -201,7 +201,7 @@ export function recall(name, query, { budget } = {}) {
 export const resting = () => readJson(RESTING, {});
 export function rest(name, why, doneAllowed = false) {
   if (name === 'all') {
-    if (!doneAllowed) throw new Problem(`Nobody ends everybody's work but the human, and they have to say it ${value('done.times')} times. Less power needs fewer new tasks, not fewer minds.`);
+    if (!doneAllowed) throw new Problem(`Nobody ends everybody's work but the human, and they have to say it ${value('done.times')} times. Fewer tokens need fewer new tasks, not fewer minds.`);
     writeJson(RESTING, { all: { why: why || 'the human said that everybody is done', t: Date.now() } });
     return 'Everybody finishes the step they are in, reports and rests primed. Named minds: h bank <Name> puts them away whole.';
   }

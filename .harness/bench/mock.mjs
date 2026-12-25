@@ -3,8 +3,11 @@
 // tested for free: which hooks fire, what each role receives, and how many tokens it costs.
 //
 // Scenario: { roles: { main: "MAIN-TASK", worker: "WORKER-TASK" }, main: [step, ...], worker: [step, ...] }
-// A step is { tool, input } or { tools: [{ tool, input }, ...] } or { say }. "${PROJECT}" is replaced by the project folder.
-// The role of a conversation is the last role whose marker appears in its first user message.
+// A step is { tool, input } or { tools: [{ tool, input }, ...] } or { say } or { fail: { status, type, message } }, or a
+// function of the request that returns one. tokens: what it says it has read, limits: how much of the plan is used, in
+// percent ({ '5h': 40, '7d': 12 }). "${PROJECT}" is replaced by the project folder.
+// The role of a conversation is the last role whose marker appears in its first user message. Whoever asks for a summary
+// of the conversation gets scenario.summary.
 import http from 'node:http';
 import fs from 'node:fs';
 
@@ -21,10 +24,11 @@ export function startMock({ scenario, logFile, project, port = 0 }) {
     let role = 'other';
     for (const [name, marker] of Object.entries(scenario.roles)) if (head.includes(marker)) role = name;
     const names = new Set((body.tools || []).map((t) => t.name));
-    if (role === 'other' || !names.size) return { role, step: { say: scenario.summary || 'SUMMARY: nothing to add.' } };
+    if (role === 'other' || !names.size || /a <summary> block/.test(users.at(-1) || '')) return { role, step: { say: scenario.summary || 'SUMMARY: nothing to add.' } };
     const turn = msgs.filter((m) => m.role === 'assistant').length;
     const steps = scenario[role] || [];
-    return { role, step: fill(steps[Math.min(turn, steps.length - 1)] || { say: 'DONE' }) };
+    const step = steps[Math.min(turn, steps.length - 1)] || { say: 'DONE' };
+    return { role, step: fill(typeof step === 'function' ? step(body) : step) };
   }
 
   const server = http.createServer((req, res) => {
@@ -36,14 +40,16 @@ export function startMock({ scenario, logFile, project, port = 0 }) {
       let body = {};
       try { body = JSON.parse(raw); } catch { /* answered as an empty request */ }
       if (req.url.includes('count_tokens')) return json({ input_tokens: Math.ceil(raw.length / 4) });
-      const { role, step } = answer(body);
+      const { role, step } = answer(body), limits = step.limits || scenario.limits;
       n += 1;
+      if (limits) { res.setHeader('anthropic-ratelimit-unified-status', 'allowed'); for (const [w, used] of Object.entries(limits)) { res.setHeader(`anthropic-ratelimit-unified-${w}-utilization`, String(used / 100)); res.setHeader(`anthropic-ratelimit-unified-${w}-status`, 'allowed'); res.setHeader(`anthropic-ratelimit-unified-${w}-reset`, String(Math.floor(Date.now() / 1000) + (w === '5h' ? 9000 : 300000))); } }
       if (logFile) fs.appendFileSync(logFile, JSON.stringify({ n, t: Date.now(), role, model: body.model, bytes: raw.length, body }) + '\n');
+      if (step.fail) { res.writeHead(step.fail.status, { 'content-type': 'application/json', 'x-should-retry': 'false' }); return res.end(JSON.stringify({ type: 'error', error: { type: step.fail.type, message: step.fail.message } })); }
       const calls = step.tools || (step.tool ? [{ tool: step.tool, input: step.input }] : null);
       const content = calls
         ? calls.map((c, i) => ({ type: 'tool_use', id: `toolu_${n}_${i}_${Date.now()}`, name: c.tool, input: c.input }))
         : [{ type: 'text', text: step.say }];
-      const usage = { input_tokens: scenario.fakeInputTokens || Math.ceil(raw.length / 4), output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+      const usage = { input_tokens: step.tokens || Math.ceil(raw.length / 4), output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
       const stop = calls ? 'tool_use' : 'end_turn';
       const msg = { id: `msg_${n}`, type: 'message', role: 'assistant', model: body.model, content, stop_reason: stop, stop_sequence: null, usage };
       if (!body.stream) return json(msg);

@@ -32,25 +32,34 @@ function readPart(file, from, to) {
   const fd = fs.openSync(file, 'r');
   try { const b = Buffer.alloc(to - from); let n = 0; while (n < b.length) { const got = fs.readSync(fd, b, n, b.length - n, from + n); if (!got) break; n += got; } return b.subarray(0, n); } finally { fs.closeSync(fd); }
 }
+const object = (text) => { try { return Object.freeze(JSON.parse(text)); } catch { return null; } };
+// Two rows on one line come from a file whose last line had no end when the next one was added: both count.
+function objects(line) {
+  const one = object(line), out = []; let from = 0;
+  if (one) return [one];
+  for (let i = line.indexOf('}{'); i >= 0; i = line.indexOf('}{', i + 1)) { const o = object(line.slice(from, i + 1)); if (o) { out.push(o); from = i + 1; } }
+  const last = from ? object(line.slice(from)) : null;
+  return last ? [...out, last] : out;
+}
 // The rows of a file that only grows, one JSON object per line. Only what was added since the last time is read. A damaged
 // line is skipped, because several processes append at once. Rows are frozen: they are shared.
 export function readLines(file) {
   const s = stat(file);
   if (!s) { logs.delete(file); return []; }
   let l = logs.get(file);
-  if (l && l.sign === sign(s)) return l.rows.slice();
+  if (l && l.sign === sign(s)) return all(l);
   const grown = l && l.ino === s.ino && s.size > l.size && readPart(file, Math.max(0, l.end - TAIL), l.end).equals(l.tail);
   if (!grown) l = { rows: [], end: 0 };
   const part = readPart(file, l.end, s.size), stop = part.lastIndexOf(10) + 1;
-  for (const line of part.subarray(0, stop).toString('utf8').replace(/^\uFEFF/, '').split('\n')) if (line.trim()) try { l.rows.push(Object.freeze(JSON.parse(line))); } catch { /* damaged */ }
+  for (const line of part.subarray(0, stop).toString('utf8').replace(/^\uFEFF/, '').split('\n')) if (line.trim()) for (const o of objects(line)) l.rows.push(o);
   // A last line without its line end may still be growing: it counts now and is read again next time.
   const rest = part.subarray(stop).toString('utf8');
-  l.end += stop;
+  l.end += stop; l.last = object(rest);
   Object.assign(l, { ino: s.ino, size: s.size, sign: sign(s), tail: readPart(file, Math.max(0, l.end - TAIL), l.end) });
   logs.set(file, l);
-  if (rest.trim()) try { return [...l.rows, Object.freeze(JSON.parse(rest))]; } catch { /* half a line */ }
-  return l.rows.slice();
+  return all(l);
 }
+const all = (l) => (l.last ? [...l.rows, l.last] : l.rows.slice());
 export function appendLine(file, value) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.appendFileSync(file, `${JSON.stringify(value)}\n`);
@@ -76,23 +85,25 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { 
 const mine = new Set(), ME = `${process.pid} ${Math.random().toString(36).slice(2)}`;
 const age = (file) => { const s = stat(file); return s ? Date.now() - s.mtimeMs : 0; };
 // Takes a named lock and returns the function that releases it. Short work waits for its turn; long work (wait: false) says
-// that somebody else is at it. A lock whose process died, or that short work left behind, is taken over. Never hold one
-// across an await in code that serves many callers: inside one process nobody else could release it.
+// that somebody else is at it. A lock whose process died, or that was left behind, is taken over. Never hold one across an
+// await in code that serves many callers: inside one process nobody else could release it.
+const LEFT = 30000, LONG = 40 * LEFT;
 export function lock(name, { wait = true, dir = STATE } = {}) {
-  const file = path.join(dir, `${name}.lock`), LEFT = 30000;
+  const file = path.join(dir, `${name}.lock`);
   if (mine.has(file)) throw new Problem(`"${name}" is already under way here. Try again in a moment.`);
   fs.mkdirSync(dir, { recursive: true });
   for (let pause = 1; ; pause = Math.min(pause * 2, 256)) {
     try { fs.writeFileSync(file, ME, { flag: 'wx' }); break; } catch (e) {
       if (!['EEXIST', 'EPERM', 'EACCES'].includes(e.code)) throw e;
-      const pid = Number.parseInt(read(file), 10);
-      if (pid && (!alive(pid) || ((wait || pid === process.pid) && age(file) > LEFT))) { fs.rmSync(file, { force: true }); continue; }
+      const by = read(file), pid = Number.parseInt(by, 10), left = age(file) > (wait || !pid || pid === process.pid ? LEFT : LONG);
+      // Between looking and taking over, somebody else may have done the same: then it is theirs.
+      if ((left || (pid && !alive(pid))) && read(file) === by) { fs.rmSync(file, { force: true }); continue; }
       if (!wait) throw new Problem(`Another process is busy with "${name}". Try again in a moment.`);
       sleep(pause);
     }
   }
   mine.add(file);
-  return () => { mine.delete(file); fs.rmSync(file, { force: true }); };
+  return () => { mine.delete(file); if (read(file) === ME) fs.rmSync(file, { force: true }); };
 }
 export function withLock(name, fn, options) {
   const release = lock(name, options);

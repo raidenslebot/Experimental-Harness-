@@ -28,7 +28,7 @@ learned: here | everywhere | harness: the lesson | when it applies      (here: t
 bias: how this reading may be wrong, in both directions
 cause: part | what in the harness let the complaint happen
 score: number | why this number, from the evidence and not from hope
-share: percent of the project's power for improving the harness until the next review | why
+share: percent of the project's tokens for improving the harness until the next review | why
 expect: 0-5 | how they will feel about what comes next, and why      (0 anger, 3 neutral, 5 delight)
 next: harness or work: the first step`;
 
@@ -126,7 +126,7 @@ export function parseReview(message, text) {
     if (r.score > old && !good.length && !message.answered && message.source !== 'import') problems.push('score: nothing was delivered since their last message, so neutrality earns nothing yet.');
     if (r.score < old && !bad.length && old <= neutral && !/\b(?:my own|own fault|found|slipp|I |reading)/i.test(r.why.score || '')) problems.push('score: it falls without a complaint. Say which fault of your own you found.');
   }
-  if (!Number.isFinite(r.share) || r.share < 0 || r.share > 100) problems.push('share: give the percentage of power for improving the harness.');
+  if (!Number.isFinite(r.share) || r.share < 0 || r.share > 100) problems.push('share: give the percentage of tokens for improving the harness.');
   else {
     const g = guidance(Math.min(old, r.score || old));
     if (g?.atLeast && r.share < g.atLeast) problems.push(`share: at ${Math.min(old, r.score || old)} their order is: ${g.words} The review says ${r.share}%.`);
@@ -160,10 +160,10 @@ export function review(messageId, text) {
   const made = r.items.filter((x) => x.t === 'ask').map((x) => `${x.id} ${x.text}`), left = pending();
   return [
     r.score > old ? `${r.score} is recorded. The score stays ${old} until the judge gets there too${readingDue() ? '. That reading is due: start the judge with the brief "Read and score."' : ''}` : `The score is ${score()}.`,
-    `${r.share}% of the power goes to the harness until the next review, and the ${r.first} comes first: ${r.next}`,
+    `${r.share}% of the tokens go to the harness until the next review, and the ${r.first} comes first: ${r.next}`,
     made.length ? `New requests: ${made.join('; ')}. Each is closed with proof: h asks done <id> "<proof>"` : '',
     r.cause ? `The complaint has a cause in the harness (${r.part}). It stays open until an accepted change answers it: h improve start "<weakness>" --for ${message.id}` : '',
-    r.first === 'harness' || r.share > 0 ? `So that power is counted right: h focus harness "<what>" (or: h focus work). ${charter().order}` : '',
+    r.first === 'harness' || r.share > 0 ? `So that tokens are counted right: h focus harness "<what>" (or: h focus work). ${charter().order}` : '',
     left.length ? `Next to review: ${left[0].id}` : '', ...notes].filter(Boolean).join('\n');
 }
 

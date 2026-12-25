@@ -20,7 +20,7 @@ export async function before(e) {
   const most = budgetFor(e.role);
   if (!most) return null;
   const s = spent(e.transcript_path, e.agent_id), warn = value('budget.warn');
-  if (s.used >= most) return { kind: 'budget', deny: `Your budget of ${short(most)} power is used up. Report now: DONE, PARTIAL, BLOCKED or UNKNOWN, what is finished, what is not, where it is, and what the next step would be.` };
+  if (s.used >= most) return { kind: 'budget', deny: `Your budget of ${short(most)} tokens is used up. Report now: DONE, PARTIAL, BLOCKED or UNKNOWN, what is finished, what is not, where it is, and what the next step would be.` };
   if (warn !== null && s.used >= most * warn && once(e.agent_id, 'warn')) e.notes.push(`${Math.round((s.used / most) * 100)}% of your budget is used. Finish the most important part and report before the rest runs out.`);
   return null;
 }

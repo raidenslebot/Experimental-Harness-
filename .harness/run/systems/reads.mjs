@@ -30,5 +30,5 @@ export async function before(e) {
   try { text = outlineOf(db, rel(f), value('answer.size') ?? most); } finally { db.close(); }
   if (!text) return null;
   count('outline', { saved: size - cost(text) });
-  return { kind: 'outline-shown', deny: `Not an error, an outline instead of ${short(size)} power:\n${text}\nRead the lines that matter (offset and limit), or print one declaration: h show "<Owner.Name>". The same call again reads the whole file.` };
+  return { kind: 'outline-shown', deny: `Not an error, an outline instead of ${short(size)} tokens:\n${text}\nRead the lines that matter (offset and limit), or print one declaration: h show "<Owner.Name>". The same call again reads the whole file.` };
 }

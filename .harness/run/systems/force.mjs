@@ -27,7 +27,7 @@ export function before(e) {
   if (e.tool === 'SendMessage') {
     const to = address(a.to), id = to.to, text = typeof a.message === 'string' ? a.message : JSON.stringify(a.message || '');
     if (/shutdown_request/.test(text) && !finished()) return { kind: 'force', deny: `Nobody shuts another mind down. h rest ${a.to} "<why>" holds it after this step.` };
-    if (working().has(id) && endsWork(text) && !finished()) return { kind: 'force', deny: `This message would end work that is under way, and that is nobody's to decide, tier 1 included. ${WHY} If power is short, start less that is new (h values set, slots.*) and let this one finish. If the direction is wrong, send the right direction. To hold it after this step: h rest ${a.to} "<why>"` };
+    if (working().has(id) && endsWork(text) && !finished()) return { kind: 'force', deny: `This message would end work that is under way, and that is nobody's to decide, tier 1 included. ${WHY} If tokens are short, start less that is new (h values set, slots.*) and let this one finish. If the direction is wrong, send the right direction. To hold it after this step: h rest ${a.to} "<why>"` };
   }
   if (e.tool === 'Agent') {
     const name = /^([^:]{2,40}):/.exec(a.description || '')?.[1], m = name && named().get(name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));

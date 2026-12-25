@@ -10,4 +10,5 @@
 /.claude/
 /.mcp.json
 # Everything about how this came to be, kept beside it, never part of it.
+/record/
 /archive/

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { CODE, HOME, now, read, STATE, writeJson } from '../core/util.mjs';
+import { value } from '../core/values.mjs';
 import { logError } from './memo.mjs';
 
 export const TOOL = {
@@ -11,32 +12,59 @@ export const TOOL = {
   description: 'The harness: finds code in the whole project, remembers, checks, leads. q holds one command per line; ask everything you already know you need in ONE call, answers come in the same order. text holds longer text for the last line (a review, a character, a brief to check).\nfind <name> | show <Owner.Name or file:10-40> | uses <name> | outline <file> | path <part of a name> | tree <type> | map [folder] | pack "<task>" | more <id> [words] | check - | lessons <words> | learn "<rule>" --id <x> --when "<...>" --proof "<...>" | try, why, guess, dream | minds, recall <Name> "<words>" | usage | help lists all, help <command> explains one.',
   inputSchema: { type: 'object', properties: { q: { type: 'string', description: 'One command per line' }, text: { type: 'string', description: 'Longer text for the last command' } }, required: ['q'] },
 };
-const LIVE = path.join(HOME, 'state', 'live', 'current');
-const codeNow = () => { if (process.env.HARNESS_LIVE === 'work') return CODE; const v = (read(LIVE) || '').trim(), dir = v && path.join(HOME, 'state', 'live', v); return dir && fs.existsSync(path.join(dir, 'run', 'brain.mjs')) ? dir : HOME; };
+const LIVE = path.join(HOME, 'state', 'live'), starts = (dir) => fs.existsSync(path.join(dir, 'run', 'brain.mjs'));
+// The code that answers from now on. A published version never changes; where the files themselves run, a mark tells when they did.
+function newest() {
+  const v = process.env.HARNESS_LIVE === 'work' ? '' : (read(path.join(LIVE, 'current')) || '').trim(), dir = path.join(LIVE, v);
+  return v && starts(dir) ? { dir, mark: v } : { dir: process.env.HARNESS_LIVE === 'work' ? CODE : HOME, mark: read(path.join(LIVE, 'renewed')) || 'files' };
+}
+// What can take over when not even the newest one starts: the files themselves, then the versions that ran before.
+const others = (dir) => { let old = []; try { old = fs.readdirSync(LIVE).map((d) => path.join(LIVE, d)).filter(starts).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs); } catch { /* nothing was published yet */ } return [HOME, ...old].filter((d) => d !== dir); };
 
-let brain = null, starting = null, count = 0, crashes = 0;
-function wake(dir) {
-  const w = new Worker(path.join(dir, 'run', 'brain.mjs'), { env: { ...process.env, HARNESS_HOME: HOME } }), b = { dir, w, open: new Map(), ready: null };
-  b.ready = new Promise((ok, no) => { w.on('message', (m) => { if (m.ready) return ok(b); const c = b.open.get(m.id); if (c) { b.open.delete(m.id); c.done(m); if (b.old && !b.open.size) w.terminate(); } return undefined; }); w.on('error', no); });
-  const lost = (e) => { if (b.gone) return; b.gone = true; if (e) logError(e, 'serve'); if (brain === b) brain = null; crashes += 1; for (const c of b.open.values()) c.lost(); b.open.clear(); };
-  w.on('error', lost); w.on('exit', (code) => { if (code || b.open.size) lost(code ? new Error(`the thread ended with ${code}`) : null); });
+let brain = null, starting = null, failed = '', count = 0;
+function wake({ dir, mark }) {
+  const w = new Worker(path.join(dir, 'run', 'brain.mjs'), { env: { ...process.env, HARNESS_HOME: HOME }, stdout: true }), b = { dir, mark, w, open: new Map(), heard: Date.now() };
+  // Whatever the thread prints must not get between the answers.
+  w.stdout.on('data', (d) => process.stderr.write(d));
+  b.ready = new Promise((ok, no) => {
+    w.on('message', (m) => { b.heard = Date.now(); if (m.ready) { ok(b); return; } const c = b.open.get(m.id); if (c) { b.open.delete(m.id); c.done(m); } if (b.old && !b.open.size) w.terminate(); });
+    const lost = (e) => {
+      if (b.gone) return;
+      b.gone = true; no(e); if (brain === b) brain = null;
+      if (!b.old || b.open.size) logError(e, 'serve');
+      // Everyone it still owed an answer asks again. The one it was busy with goes last, in case it was that one's doing.
+      const [first, ...rest] = b.open.values(); b.open.clear(); for (const c of [...rest, first]) c?.lost();
+    };
+    w.on('error', lost); w.on('exit', (code) => lost(new Error(`the thread ended with ${code}`)));
+  });
   b.ready.catch(() => {});
   return b;
 }
+const retire = (b) => { if (b) { b.old = true; if (!b.open.size) b.w.terminate(); } };
 async function ready() {
-  const dir = codeNow();
-  if (brain && brain.dir === dir) return brain;
+  const v = newest();
+  if (brain && [brain.mark, failed].includes(v.mark)) return brain;
   starting ||= (async () => {
-    try { const b = await wake(dir).ready; if (brain) { brain.old = true; if (!brain.open.size) brain.w.terminate(); } brain = b; }
-    // A version that can't even start never replaces one that works.
-    catch (e) { logError(e, 'serve start'); if (!brain) { if (dir === HOME) throw e; brain = await wake(HOME).ready; } else brain.dir = dir; }
-    finally { starting = null; }
+    try { const b = await wake(v).ready; retire(brain); brain = b; failed = ''; } catch (e) {
+      // A version that can't even start never replaces one that works.
+      failed = v.mark;
+      for (const dir of brain ? [] : others(v.dir)) try { brain = await wake({ dir, mark: v.mark }).ready; break; } catch { /* the next one */ }
+      if (!brain) throw e;
+    } finally { starting = null; }
   })();
   await starting; return brain;
 }
+const NOTHING = { event: '{}', ask: 'The harness had to start again. Ask once more.' };
 async function ask(kind, data, again = true) {
   const b = await ready();
-  return new Promise((done) => { count += 1; const id = count; b.open.set(id, { done, lost: () => done(again && crashes < 20 ? ask(kind, data, false) : { ok: kind === 'event', text: kind === 'event' ? '{}' : 'The harness had to start again. Ask once more.' }) }); b.w.postMessage({ id, kind, data }); });
+  return new Promise((done) => {
+    count += 1; const id = count, since = Date.now(), most = kind === 'event' ? value('serve.patience') : null;
+    // Nobody waits for an event that takes too long. If nothing at all was heard since, the thread hangs and is replaced.
+    const timer = most && setTimeout(() => { b.open.delete(id); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most} s`), 'serve'); done({ ok: true, text: NOTHING.event }); if (b.heard <= since) b.w.terminate(); }, most * 1000);
+    const end = (r) => { clearTimeout(timer); done(r); };
+    b.open.set(id, { done: end, lost: () => end(again ? ask(kind, data, false) : { ok: kind === 'event', text: NOTHING[kind] }) });
+    b.w.postMessage({ id, kind, data });
+  });
 }
 
 const callers = new Map();

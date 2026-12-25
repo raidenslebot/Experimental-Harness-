@@ -62,7 +62,7 @@ export function trim(text, { max = value('output.keep'), command = '' } = {}) {
   gap();
   const body = out.join('\n');
   const id = path.basename(saveOutput(lines.join('\n')), '.txt');
-  const result = `${body}\n[INCOMPLETE: shortened from ${brief(cost(text))} power. All ${lines.length} lines, word for word: h more ${id} <from>-<to>, or h more ${id} "<text to find>"]`;
+  const result = `${body}\n[INCOMPLETE: shortened from ${brief(cost(text))} tokens. All ${lines.length} lines, word for word: h more ${id} <from>-<to>, or h more ${id} "<text to find>"]`;
   return cost(result) < cost(text) ? result : null;
 }
 

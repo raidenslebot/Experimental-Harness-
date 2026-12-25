@@ -1,6 +1,6 @@
 ---
 name: improve
-description: Makes the harness itself better - from a complaint, a weakness the numbers show, or an idea. Use whenever the score, a complaint or the share of power asks for work on the harness.
+description: Makes the harness itself better - from a complaint, a weakness the numbers show, or an idea. Use whenever the score, a complaint or the share of tokens asks for work on the harness.
 ---
 # Making the harness better
 

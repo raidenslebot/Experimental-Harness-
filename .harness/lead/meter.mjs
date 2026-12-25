@@ -112,12 +112,12 @@ export function stats({ days, session } = {}) {
   const since = days ? Date.now() - days * 864e5 : 0;
   const m = measure({ since, session }), h = happened(since), n = (x) => h[x]?.n || 0, saved = (x) => short(h[x]?.saved || 0);
   const out = [
-    `${plural(m.transcripts, 'transcript')} (${plural(m.agents, 'mind')} besides tier 1), condensed ${plural(m.compactions, 'time')}, ${short(m.newTokens)} new power, ${m.cached}% of all input was still warm${m.dollars ? `, about $${m.dollars.toFixed(2)}` : ''}`,
+    `${plural(m.transcripts, 'transcript')} (${plural(m.agents, 'mind')} besides tier 1), condensed ${plural(m.compactions, 'time')}, ${short(m.newTokens)} new tokens, ${m.cached}% of all input was still warm${m.dollars ? `, about $${m.dollars.toFixed(2)}` : ''}`,
     `${plural(m.calls, 'tool call')}, ${m.failedShare}% failed, ${m.wrongPathShare}% of the failures were wrong paths`,
   ];
   for (const [key, g] of [...m.groups].sort((a, b) => b[1].read + b[1].write - a[1].read - a[1].write)) out.push(`${key}: ${plural(g.steps, 'step')}, held per step: median ${short(mid(g.context))}, p90 ${short(mid(g.context, 0.9))}, ${pct(g.context.filter((c) => c > 1e5).length, g.steps)}% of the steps above 100k; new input ${short(g.input + g.write)}, warm input ${short(g.read)}, output ${short(g.output)}${g.dollars ? `, $${g.dollars.toFixed(2)}` : ''}`);
   if (m.shared.length) out.push(`${m.rereadShare}% of the text taken in from files had been taken in by somebody else before; worst: ${m.shared.slice(0, 5).map(([f, c]) => `${path.basename(f)} (${c} minds)`).join(', ')}`);
-  out.push(`Harness: ${n('outline')} whole-file reads answered with an outline (${saved('outline')} power kept), ${n('trim')} outputs shortened (${saved('trim')}), ${n('path-hint')} wrong paths caught before they failed, ${n('report-returned')} of ${n('report-checked')} reports sent back, ${n('report-unfixed')} still wrong after that, lessons handed out ${n('lessons')} times, ${n('denied')} calls stopped, ${n('budget')} budgets reached`);
+  out.push(`Harness: ${n('outline')} whole-file reads answered with an outline (${saved('outline')} tokens kept), ${n('trim')} outputs shortened (${saved('trim')}), ${n('path-hint')} wrong paths caught before they failed, ${n('report-returned')} of ${n('report-checked')} reports sent back, ${n('report-unfixed')} still wrong after that, lessons handed out ${n('lessons')} times, ${n('denied')} calls stopped, ${n('budget')} budgets reached`);
   if (m.unpriced.length) out.push(`No price recorded for ${m.unpriced.join(', ')}. Look it up, then: h price`);
   return out.join('\n');
 }
@@ -152,14 +152,21 @@ export function repeats({ since = 0 } = {}) {
 }
 
 // Which of the files a pattern names were really opened, by whom, according to the transcripts and not to anyone's report.
+// What h show printed starts with "path:from-to", so its answers say it, whether a name or a path was asked for.
+const SHOWN = /^((?:[A-Za-z]:)?(?:(?!  )[^\n:])+):\d+-\d+(?:  .*)?$/gm;
 export function opened({ session } = {}) {
   const by = new Map();
   const add = (p, who) => { const key = path.resolve(ROOT, p).replaceAll('\\', '/').toLowerCase(); by.set(key, (by.get(key) || new Set()).add(who)); };
   for (const dir of transcriptDirs()) for (const file of transcripts(dir)) {
     if (session && !file.includes(session)) continue;
-    const ok = new Set(), calls = [];
-    for (const e of events(file)) for (const b of Array.isArray(e.message?.content) ? e.message.content : []) { if (b.type === 'tool_use') calls.push(b); if (b.type === 'tool_result' && !b.is_error) ok.add(b.tool_use_id); }
-    for (const c of calls) if (ok.has(c.id)) { if (c.name === 'Read') add(c.input.file_path || '', file); else { const m = /h\.mjs["']?\s+show\s+["']?([^"'\s:#]+\.\w+)/.exec(c.input?.command || ''); if (m) add(m[1], file); } }
+    const answers = new Map(), calls = [];
+    for (const e of events(file)) for (const b of Array.isArray(e.message?.content) ? e.message.content : []) { if (b.type === 'tool_use') calls.push(b); if (b.type === 'tool_result' && !b.is_error) answers.set(b.tool_use_id, b.content); }
+    for (const c of calls) {
+      if (!answers.has(c.id)) continue;
+      const asked = c.name === 'mcp__h__h' ? c.input?.q || '' : /h\.mjs/.test(c.input?.command || '') ? c.input.command : '';
+      if (c.name === 'Read') add(c.input.file_path || '', file);
+      else if (/(?:^|\s)show\s/.test(asked)) for (const m of textOf(answers.get(c.id)).matchAll(SHOWN)) add(m[1], file);
+    }
   }
   return by;
 }

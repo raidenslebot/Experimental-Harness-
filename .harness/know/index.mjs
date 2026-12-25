@@ -74,16 +74,20 @@ export async function needIndex() {
   return db;
 }
 
-let loaded;
-export async function adapters() {
-  if (loaded) return loaded;
-  loaded = [];
-  for (const name of config().adapters) {
-    const file = [HOME, CODE].map((d) => path.join(d, 'adapters', `${name}.mjs`)).find((f) => fs.existsSync(f));
-    if (!file) throw new Problem(`project.json names the adapter "${name}", but there is no such file in .harness/adapters.`);
-    loaded.push((await import(pathToFileURL(file).href)).default);
-  }
-  return loaded;
+// What this project adds to the harness: names for the index, and its own commands, events and background work. A file per
+// adapter, or a folder with an index.mjs, under .harness/adapters. One that fails to load is tried again by the next caller.
+let loading;
+export function adapters() {
+  loading ||= (async () => {
+    const out = [];
+    for (const name of config().adapters) {
+      const file = [HOME, CODE].flatMap((d) => [`${name}.mjs`, path.join(name, 'index.mjs')].map((f) => path.join(d, 'adapters', f))).find((f) => fs.existsSync(f));
+      if (!file) throw new Problem(`project.json names the adapter "${name}", but there is no such file in .harness/adapters.`);
+      out.push({ name, ...(await import(pathToFileURL(file).href)).default });
+    }
+    return out;
+  })().catch((e) => { loading = null; throw e; });
+  return loading;
 }
 
 function excluder() {

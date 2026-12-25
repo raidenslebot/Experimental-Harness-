@@ -1,7 +1,8 @@
 // Golden knowledge: how minds end up behaving, why, what controls it, and why that control works. Ore is a thought, silver
 // has something that speaks for it, gold was measured. Rules without a why are obeyed until they are in the way.
 import path from 'node:path';
-import { appendLine, HOME, now, Problem, readJson, readLines, words } from '../core/util.mjs';
+import { config } from '../core/config.mjs';
+import { appendLine, HOME, now, Problem, readJson, readLines, words, writeJson } from '../core/util.mjs';
 
 const OURS = path.join(import.meta.dirname, 'gold.json'), OWN = path.join(HOME, 'ledger', 'gold.jsonl'), GRADES = ['ore', 'silver', 'gold'];
 export function laws() { const all = new Map(readJson(OURS, []).map((l) => [l.id, l])); for (const l of readLines(OWN)) all.set(l.id, { ...all.get(l.id), ...l }); return [...all.values()].filter((l) => !l.gone); }
@@ -19,6 +20,8 @@ export function add(id, text) {
   if (!id || missing.length) throw new Problem(`Missing: ${missing.join(', ')}. Lines of the form "why: ...".`);
   if (!GRADES.includes(next.grade)) throw new Problem(`grade is one of ${GRADES.join(', ')}.`);
   if (next.grade === 'gold' && !/\d/.test(next.proof)) throw new Problem('Gold needs a measurement: the numbers of a trial, a replay or the meter.');
+  // In the Agnostic Harness itself the book is one of the files it improves; elsewhere the next exchange carries it there.
+  if (!config().agnostic && config().harness === 'Agnostic Harness') { const file = path.join(HOME, 'prove', 'gold.json'), { at, ...law } = next; writeJson(file, [...readJson(file, []).filter((x) => x.id !== id), law]); return `${id} is ${next.grade}. It goes out with the next accepted change.`; }
   appendLine(OWN, { ...next, at: now() });
   return `${id} is ${next.grade}.`;
 }

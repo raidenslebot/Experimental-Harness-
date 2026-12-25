@@ -9,7 +9,7 @@ import { isAgentFile, parseLines, tail } from '../core/transcript.mjs';
 import { appendLine, keptJson, Problem, readJson, readLines, short, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 
-const READINGS = path.join(STATE, 'usage.jsonl'), CLOCK = path.join(STATE, 'clock.json');
+const READINGS = path.join(STATE, 'usage.jsonl'), SEEN = path.join(STATE, 'usage-seen.json'), CLOCK = path.join(STATE, 'clock.json');
 const LIMITS = { five_hour: '5-hour limit', seven_day: 'weekly limit', spend_limit: 'spend limit' };
 
 // The real time, in ms: the computer's clock corrected by what a server's clock said.
@@ -51,14 +51,15 @@ export function parseReset(v, base = realNow()) {
   return null;
 }
 
-// Stores a reading. limits: { five_hour: { used, resets }, seven_day: ... }; used in percent, resets in any form.
-export function saveReading(limits, source) {
+// Stores a reading. limits: { five_hour: { used, resets }, seven_day: ... }; used in percent, resets in any form. at: the real
+// moment it was true.
+export function saveReading(limits, source, at = realNow()) {
   const out = {};
   for (const [k, l] of Object.entries(limits || {})) { const used = Number(l?.used ?? l?.used_percentage ?? l?.utilization), resets = parseReset(l?.resets ?? l?.resets_at); if (Number.isFinite(used)) out[k] = { used, resets }; }
   if (!Object.keys(out).length) return null;
   const last = latest();
-  if (last && JSON.stringify(last.limits) === JSON.stringify(out) && last.source === source) { writeJson(path.join(STATE, 'usage-seen.json'), { at: realNow() }); return last; }
-  const r = { at: realNow(), source, limits: out };
+  if (last && JSON.stringify(last.limits) === JSON.stringify(out) && last.source === source) { writeJson(SEEN, { at }); return last; }
+  const r = { at, source, limits: out };
   appendLine(READINGS, r);
   return r;
 }
@@ -94,7 +95,8 @@ function takeIn() {
   const x = keptJson(FROM_APP, null);
   if (!x?.limits || x.at <= taken) return;
   taken = x.at;
-  saveReading(Object.fromEntries(x.limits.filter((l) => /^(?:five_hour|seven_day)$/.test(l.kind)).map((l) => [l.kind, { used: l.percentUsed, resets: l.resetsAt }])), 'the app itself');
+  const at = x.at + realNow() - Date.now(), known = Math.max(readLines(READINGS).at(-1)?.at || 0, keptJson(SEEN, null)?.at || 0);
+  if (at > known) saveReading(Object.fromEntries(x.limits.filter((l) => /^(?:five_hour|seven_day)$/.test(l.kind)).map((l) => [l.kind, { used: l.percentUsed, resets: l.resetsAt }])), 'the app itself', at);
 }
 const all = () => { if (!busy) { busy = true; try { takeIn(); } finally { busy = false; } } return readLines(READINGS); };
 let busy = false;
@@ -105,7 +107,7 @@ export function limit(kind = 'five_hour') {
   const r = all().findLast((x) => x.limits[kind]);
   if (!r) return null;
   const l = r.limits[kind];
-  const seen = keptJson(path.join(STATE, 'usage-seen.json'), null)?.at;
+  const seen = keptJson(SEEN, null)?.at;
   return { ...l, at: r === latest() && seen ? Math.max(r.at, seen) : r.at, source: r.source, over: !!l.resets && l.resets <= now, minutesLeft: l.resets ? (l.resets - now) / 6e4 : null };
 }
 
@@ -211,7 +213,7 @@ export function report({ detail = false } = {}) {
   const age = span((realNow() - p.l.at) / 6e4);
   const out = [`5-hour limit: ${p.l.read !== undefined && p.l.read !== p.l.used ? `about ${p.l.used}% used (${p.l.read}% was read ${age} ago, the rest is counted from the transcripts since)` : `${p.l.used}% used (read ${age} ago, ${p.l.source})`}${p.l.resets ? `, resets ${showTime(p.l.resets)}, in ${span(p.l.minutesLeft)}` : ''}`];
   if (p.target === null || p.lead === null) out.push('usage.target and usage.lead are undecided: h values');
-  else if (p.alone) out.push(`${p.target}% is reached. Managers and workers stop now and hand over what they have. Tier 1 does all the work itself until ${showTime(p.l.resets)}, in ${span(p.l.minutesLeft)}, with small steps and few of them, so that the rest lasts.`);
+  else if (p.alone) out.push(`${p.target}% is reached. Everybody else finishes the step they are in, reports and rests primed with all they know. Tier 1 carries on alone until ${showTime(p.l.resets)}, in ${span(p.l.minutesLeft)}, with small steps and few of them, so that the rest lasts; then everybody goes on from where they were.`);
   else {
     if (p.minutes <= 0) out.push(`Less than ${p.lead} minutes are left and ${round(p.room)}% is unused. Use as many workers as useful work allows.`);
     else {
@@ -220,7 +222,7 @@ export function report({ detail = false } = {}) {
     }
     if (detail) {
       const e = estimated(p.l);
-      if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new power (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}. Use on other computers or in the cloud moves the percentage without showing up here.`);
+      if (e?.perPercent) out.push(`This window on this computer: ${short(e.main + e.agents)} new tokens (tier 1 and other main sessions ${short(e.main)}, everyone else ${short(e.agents)}), about ${short(e.perPercent)} per percent. The ${round(p.room)}% left is about ${short(e.perPercent * p.room)}${e.agentSize ? `, or ${Math.floor((e.perPercent * p.room) / e.agentSize)} more tasks of the usual ${short(e.agentSize)}` : ''}. Use on other computers or in the cloud moves the percentage without showing up here.`);
     }
   }
   for (const k of ['seven_day', 'spend_limit']) { const x = limit(k); if (x && !x.over) out.push(`${LIMITS[k]}: ${x.used}% used${x.resets ? `, resets ${new Intl.DateTimeFormat('en-US', { timeZone: zone(), weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(x.resets)}` : ''}`); }

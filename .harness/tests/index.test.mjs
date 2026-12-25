@@ -49,3 +49,12 @@ test('an empty answer says what was searched, and changed files are found again'
   assert.doesNotMatch(`${p.h(['find', 'Turret.TryFire'])}`, /Turret\.cs:7/);
   assert.equal(p.errors(), '');
 });
+test('whatever is asked for, the answer is never empty', (t) => {
+  const p = project(t, { ...FILES, 'data/list.txt': 'one\ntwo\nthree\n', 'build/log.txt': 'step 1\nstep 2\n', 'data/pic.png': Buffer.from([137, 80, 78, 71, 0, 0, 1]) });
+  p.h(['index']);
+  assert.match(`${p.ask('show src/')}`, /src\/  2 files, \d+ lines/, 'a folder answers with what is in it'); assert.match(`${p.ask('outline data')}`, /data\/  3 files/);
+  assert.match(`${p.ask('show data/list.txt')}`, /^data\/list\.txt:1-4\n1\tone\n2\ttwo/, 'a file without declarations is shown itself');
+  assert.match(`${p.ask('show build/log.txt')}`, /2\tstep 2/, 'also when the index leaves it out'); assert.match(`${p.ask('outline build/log.txt')}`, /index\.exclude leaves it out.*h show build\/log\.txt:1/);
+  assert.match(`${p.ask('show src/Turret.cs')}`, /TryFire/); assert.doesNotMatch(`${p.ask('show src/Turret.cs')}`, /heat \+= 1/);
+  assert.match(`${p.ask('show data/pic.png')}`, /can't be read as text/); assert.match(`${p.ask('show src/Nothing.cs')}`, /does not exist/);
+});

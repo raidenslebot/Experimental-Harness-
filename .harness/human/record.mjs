@@ -23,9 +23,12 @@ export const clearPending = (ids) => writeJson(PENDING, pending().filter((p) => 
 const PROGRAM = /^\s*<(?:task-notification|cross-session-message|agent-message|system-reminder|system-note|teammate-message|coordinator-relay|designer|wake|local-command|command-name|bash-|user-prompt-submit-hook)|^\s*\[(?:SYSTEM|MESSAGE FROM NON-USER|Request interrupted)|^\s*(?:Caveat: The messages below were generated|This session is being continued from a previous conversation)/i;
 export const isAutomatic = (text) => PROGRAM.test(text);
 
-export function record(text, { session = '', at = now(), source = 'live', attachments = [], whileWorking = false, old = false } = {}) {
-  const live = source !== 'import';
-  const twin = messages().find((m) => m.text === text && (live ? m.session === session && m.at === at : true));
+// Whether these words were recorded for this moment already. The app and the harness note the time a little apart, and the same
+// words said again later ("go on") are a message of their own.
+export const heard = (text, at) => messages().find((m) => m.text.trim() === text.trim() && (!at || Math.abs(Date.parse(m.at) - Date.parse(at)) < 12e4));
+export function record(text, { session = '', at: said, source = 'live', attachments = [], whileWorking = false, old = false } = {}) {
+  const live = source !== 'import', at = said || now();
+  const twin = live ? messages().find((m) => m.text === text && m.session === session && m.at === at) : heard(text, said);
   if (twin) return { message: twin, known: true, measured: measured(twin) };
   const c = live ? readJson(AROUND, {}) : {};
   const context = { gapMinutes: c.answeredAt ? Math.round((Date.parse(at) - Date.parse(c.answeredAt)) / 6e4) : undefined, interrupts: c.interrupts || [], attachments, whileWorking };
@@ -39,6 +42,6 @@ export function record(text, { session = '', at = now(), source = 'live', attach
 export function importMessages(file) {
   const rows = readLines(file).filter((r) => r.text);
   if (!rows.length) throw new Problem(`${file} has no lines of the form {"at":"2026-01-31T12:00:00Z","text":"..."}.`);
-  const fresh = rows.map((r) => record(r.text, { at: r.at || now(), source: 'import' })).filter((r) => !r.known);
+  const fresh = rows.map((r) => record(r.text, { at: r.at, source: 'import' })).filter((r) => !r.known);
   return `${plural(fresh.length, 'message')} recorded, ${rows.length - fresh.length} known already. Review them in order, oldest first: h review ${pending()[0]?.id || ''}`;
 }
