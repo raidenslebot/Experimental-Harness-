@@ -49,11 +49,11 @@ test('whoever is slow between looking and taking over does not take the lock fro
 // Several processes take one lock and are killed while they hold it, while they take over and at any moment in between. Each
 // one that is inside writes signs of life. Two were inside at once when one came in and another one still gave a sign after it.
 test('however many die holding a lock, two are never inside at once, and nobody waits for a dead one', async (t) => {
-  const dir = folder(t), log = path.join(dir, 'log'), until = Date.now() + 2500; let deaths = 0;
-  const code = `import(${JSON.stringify(UTIL)}).then(({ lock }) => { const fs = require('node:fs'), log = fs.openSync(${JSON.stringify(log)}, 'a'), say = (w) => fs.writeSync(log, w + ' ' + process.pid + '\\n'); process.stdout.write('here');
-    while (Date.now() < ${until}) { const free = lock('x', { dir: ${JSON.stringify(dir)} }); say('in'); if (Math.random() < 0.2) process.kill(process.pid, 'SIGKILL'); for (let i = 0; i < 3; i += 1) say('on'); say('out'); free(); } })`;
+  const dir = folder(t), log = path.join(dir, 'log'), cap = Date.now() + 60000; let deaths = 0;
+  const code = (end) => `import(${JSON.stringify(UTIL)}).then(({ lock }) => { const fs = require('node:fs'), log = fs.openSync(${JSON.stringify(log)}, 'a'), say = (w) => fs.writeSync(log, w + ' ' + process.pid + '\\n'); process.stdout.write('here');
+    while (Date.now() < ${end}) { const free = lock('x', { dir: ${JSON.stringify(dir)} }); say('in'); if (Math.random() < 0.2) process.kill(process.pid, 'SIGKILL'); for (let i = 0; i < 3; i += 1) say('on'); say('out'); free(); } })`;
   await Promise.all(Array.from({ length: 8 }, () => new Promise((done) => {
-    const go = () => { if (Date.now() >= until) { done(); return; } const c = spawn(process.execPath, ['-e', code], { stdio: ['ignore', 'pipe', 'inherit'] }); let shot = null; c.stdout.once('data', () => { shot = setTimeout(() => c.kill('SIGKILL'), Math.random() * 200); }); c.on('exit', (n) => { clearTimeout(shot); if (n !== 0) deaths += 1; go(); }); };
+    const go = () => { if (deaths > 10 || Date.now() >= cap) { done(); return; } const c = spawn(process.execPath, ['-e', code(Date.now() + 1500)], { stdio: ['ignore', 'pipe', 'inherit'] }); let shot = null; c.stdout.once('data', () => { shot = setTimeout(() => c.kill('SIGKILL'), Math.random() * 200); }); c.on('exit', (n) => { clearTimeout(shot); if (n !== 0) deaths += 1; go(); }); };
     go();
   })));
   const rows = fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => l.split(' ')), entries = rows.filter(([w]) => w === 'in').length; let inside = '';

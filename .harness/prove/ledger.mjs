@@ -56,19 +56,37 @@ export function log(id, change, { score, by, gaps = '', better = '' } = {}) {
   const s = Number(score);
   if (score === undefined || score === true || Number.isNaN(s) || s < 0 || s > 100) throw new Problem(`Give --score from 0 to 100: how close this came to "${p.target}", measured by ${p.measure}.`);
   if (!by || by === true) throw new Problem('Give --by: the command, count or comparison that produced the score. A score without one is a guess.');
-  const list = String(gaps === true ? '' : gaps).split(/\s*;\s*/).filter(Boolean), snap = commitState(p.id);
+  const list = String(gaps === true ? '' : gaps).split(/\s*;\s*/).filter(Boolean);
+  // A folder that is a git repository always keeps its state; when git fails to write it, the attempt is refused, not logged without it.
+  // Retries are bounded by time as well: a commit of a large folder takes long, and the ledger lock is not held meanwhile.
+  let snap = commitState(p.id);
+  const until = Date.now() + 5000;
+  for (let tries = 1; !snap && Date.now() < until && tries < 5 && git('rev-parse', '--git-dir'); tries += 1) snap = commitState(p.id);
+  if (!snap && git('rev-parse', '--git-dir')) throw new Problem(`Could not keep the state of this attempt: git failed to write it. Nothing was logged; try again.`);
   // Two may log an attempt at the same moment. The number, and with it the name of the kept state, belongs to one of them.
   return withLock('ledger', () => {
     const there = load().problems.get(p.id), n = there.tries.length + 1;
-    if (snap) nameState(`${p.id}/${n}`, snap);
+    if (snap) keptOrRefused(`${p.id}/${n}`, snap);
     appendLine(WORK, { at: now(), t: 'try', id: p.id, n, change, score: s, by, gaps: list, better: better === true ? '' : better, snap });
     return advise({ p: there, n, s, before: best(there), last: there.tries.at(-1), list, better, snap });
   });
 }
 
 // Keeps the state of all tracked and new files as a commit that no branch shows and nothing deletes.
-const nameState = (name, commit) => git('update-ref', `refs/harness/${name}`, commit);
-export function keepState(name) { const commit = commitState(name); if (commit) nameState(name, commit); return commit; }
+// Another git process may hold the lock of the ref for a moment. The ref is checked after every try, so a kept state is never
+// taken for kept without being there: when it is still missing after the last try (at most 100 tries, within 2 seconds), the caller gets a Problem.
+const nameState = (name, commit) => {
+  const until = Date.now() + 2000;
+  for (let tries = 0; tries < 100; tries += 1) {
+    git('update-ref', `refs/harness/${name}`, commit);
+    if (git('rev-parse', '--verify', '-q', `refs/harness/${name}`) === commit) return true;
+    if (Date.now() >= until) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+  }
+  return false;
+};
+const keptOrRefused = (name, commit) => { if (!nameState(name, commit)) throw new Problem(`Could not keep the state of ${name} as refs/harness/${name}: git kept holding its lock. Nothing was logged; try again.`); return commit; };
+export function keepState(name) { const commit = commitState(name); if (commit) keptOrRefused(name, commit); return commit; }
 function commitState(name) {
   const index = path.join(STATE, `index-${process.pid}`);
   const env = { ...process.env, GIT_INDEX_FILE: index };

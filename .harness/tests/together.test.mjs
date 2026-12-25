@@ -21,3 +21,15 @@ test('attempts that are logged at the same moment keep a number and a state of t
   const tries = p.read('.harness/ledger/work.jsonl').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.t === 'try'); assert.deepEqual(tries.map((e) => e.n), [1, 2, 3, 4]);
   for (const e of tries) assert.equal(p.run('git', ['rev-parse', `refs/harness/${id}/${e.n}`]).trim(), e.snap);
 });
+test('a ref lock that another git process holds is waited out; an attempt whose state never gets its ref is refused, not logged', async (t) => {
+  const p = project(t, { 'a.txt': 'a\n' }, { git: true }), [id] = /P-\w+/.exec(p.h(['try', 'start', 'the door sticks', '--target', 'opens', '--measure', 'push']));
+  const attempt = (n) => run(p, ['.harness/h.mjs', 'try', 'log', id, `change ${n}`, '--score', String(n), '--by', 'push', '--gaps', 'x']);
+  const lock = p.at(`.git/refs/harness/${id}/1.lock`); fs.mkdirSync(p.at(`.git/refs/harness/${id}`), { recursive: true }); fs.writeFileSync(lock, '');
+  const freed = setTimeout(() => fs.rmSync(lock), 400); const first = await attempt(1); clearTimeout(freed);
+  assert.equal(first.code, 0, first.out);
+  const tries = () => p.read('.harness/ledger/work.jsonl').trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.t === 'try');
+  assert.equal(tries().length, 1); assert.equal(p.run('git', ['rev-parse', `refs/harness/${id}/1`]).trim(), tries()[0].snap, 'the first attempt has its ref');
+  fs.writeFileSync(p.at(`.git/refs/harness/${id}/2.lock`), '');
+  const stuck = await attempt(2); assert.notEqual(stuck.code, 0, 'a lock that never goes away must not log an attempt without its state');
+  assert.match(stuck.out, /Could not keep the state/); assert.equal(tries().length, 1, 'the refused attempt is not in the ledger');
+});
