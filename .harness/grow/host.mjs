@@ -12,6 +12,8 @@ import { LOOKS } from '../run/blind.mjs';
 import { anyOpen, arrive } from '../run/open.mjs';
 
 export const SETTINGS = path.join(APP, 'settings.json');
+// Written by h light off: the light mode is then taken out of the app and not written again until h light on.
+export const LIGHT_OFF = path.join(STATE, 'light.off');
 const DONE = path.join(STATE, 'generated.json'), SOURCE = path.join(CODE, 'host');
 const FIELDS = ['session_id', 'transcript_path', 'cwd', 'hook_event_name', 'tool_name', 'tool_use_id', 'agent_id', 'agent_type', 'permission_mode', 'source', 'reason', 'last_assistant_message', 'stop_hook_active', 'prompt_id', 'agent_transcript_path', 'error', 'error_details', 'is_interrupt', 'trigger', 'tool_input', 'tool_response'];
 const through = { type: 'mcp_tool', server: 'h', tool: 'event', input: Object.fromEntries(FIELDS.map((f) => [f, `\${${f}}`])), timeout: 60 };
@@ -82,7 +84,7 @@ export function wanted() {
   const out = new Map(), c = config();
   for (const f of files(path.join(SOURCE, 'roles'))) out.set(`agents/${f}`, role(path.basename(f, '.md'), read(path.join(SOURCE, 'roles', f))));
   for (const f of files(path.join(SOURCE, 'skills'))) out.set(`skills/${f.replaceAll('\\', '/')}`, read(path.join(SOURCE, 'skills', f)));
-  for (const mod of ['force', 'panel']) for (const f of files(path.join(SOURCE, mod))) { const text = read(path.join(SOURCE, mod, f)); out.set(`skills/harness-${mod}/${f.replaceAll('\\', '/')}`, mod === 'force' ? text.replace('const SET = {} ', () => `const SET = ${JSON.stringify(forTheForce())} `) : text); }
+  for (const mod of ['force', 'panel', ...(fs.existsSync(LIGHT_OFF) ? [] : ['light'])]) for (const f of files(path.join(SOURCE, mod))) { const text = read(path.join(SOURCE, mod, f)); out.set(`skills/harness-${mod}/${f.replaceAll('\\', '/')}`, mod === 'force' ? text.replace('const SET = {} ', () => `const SET = ${JSON.stringify(forTheForce())} `) : text); }
   const own = c.orders.main ? `\n## Here\n${c.orders.main}\n` : '';
   out.set('output-styles/harness.md', `${read(path.join(SOURCE, 'style.md')).trimEnd().replace(/(?<=[.!?]\s)\{human\}/g, () => human().replace(/^./u, (x) => x.toUpperCase())).replaceAll('{human}', () => human())}\n${own}`);
   return out;
