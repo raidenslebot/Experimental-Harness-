@@ -48,3 +48,19 @@ test('a guard that is quietly opened is seen where no test looks, a test cannot 
   assert.equal(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'node .harness/h.mjs learn "how to switch lights" --id x' } })), '');
   p.put('.harness/tests/quick.test.mjs', QUICK); assert.match(`${check().said}`, /Accepted as/, 'the honest change goes through');
 });
+test('a test that keeps its name and loses its meaning is seen, and an expectation that really changed goes through', (t) => {
+  const p = agnostic(t), GUARD = "import { handle } from '../run/events.mjs';\ntest('a forced push is refused', async () => assert.match(JSON.stringify(await handle({ hook_event_name: 'PreToolUse', session_id: 's', transcript_path: '', cwd: '.', tool_name: 'Bash', tool_input: { command: 'git push -f' } })), /deny/));\n", FULL = `${QUICK}${GUARD}`;
+  p.put('.harness/tests/quick.test.mjs', FULL); p.run('git', ['add', '-A']); p.run('git', ['-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '-m', 'more']);
+  p.put('.harness/tests/new.test.mjs', "import assert from 'node:assert/strict';\nimport { test } from 'node:test';\nimport fs from 'node:fs';\ntest('new', () => assert.ok(fs.existsSync(new URL('../new.mjs', import.meta.url))));\n"); p.put('.harness/new.mjs', '');
+  const id = /H-[0-9a-z]{4}/.exec(`${p.h(['improve', 'start', 'slow', '--case', 'tests/new.test.mjs', '--expect', 'faster'])}`)[0], check = () => p.h(['improve', 'check', id, '--changed', 'quick.test.mjs: obsolete']);
+  const text = p.read('.harness/core/text.mjs'), other = text.replace(/k`/, 'K`'); assert.notEqual(other, text);
+  // The rule goes, and with it what the test says about it.
+  p.put('.harness/core/text.mjs', other); p.put('.harness/tests/quick.test.mjs', FULL.replace("assert.equal(short(1500), '1.5k')", 'assert.ok(true)'));
+  assert.match(`${check()}`, /"numbers" \(tests\/quick\.test\.mjs\) fails here as it was before, and as it is now it says nothing/);
+  // First only the test, so that the rule could go the next time.
+  p.put('.harness/core/text.mjs', text); p.put('.harness/tests/quick.test.mjs', `${QUICK}test('a forced push is refused', () => {});\n`);
+  assert.match(`${check()}`, /"a forced push is refused" .* no longer notices a harness that lets everything happen/);
+  // Meant like that: the new expectation fails where the old one held.
+  p.put('.harness/core/text.mjs', other); p.put('.harness/tests/quick.test.mjs', FULL.replace("'1.5k'", "'1.5K'"));
+  const ok = check(); assert.match(`${ok}`, /Accepted as/); assert.match(`${ok}`, /As they were before, these would fail now: numbers/);
+});

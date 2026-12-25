@@ -42,7 +42,32 @@ const PATIENCE = 10 * 60000;
 const runTests = (root, only) => { const r = node(root, ['--test', '--test-reporter=tap', ...(only || [TESTS])], { timeout: PATIENCE, killSignal: 'SIGKILL' }); if (r.error?.code === 'ETIMEDOUT') return { ok: false, failed: [`they had not ended after ${PATIENCE / 60000} minutes`], text: '' }; return { ok: r.status === 0, failed: [...`${r.stdout}`.matchAll(/^\s*not ok \d+ - (.+)$/gm)].map((m) => m[1]), text: `${r.stdout || ''}${r.stderr || ''}` }; };
 const firstError = (t) => (/^\s*error: (.+)$/m.exec(t)?.[1] || t.split('\n').find((l) => /error/i.test(l)) || '').trim();
 
-const names = (dir) => { const out = new Map(); for (const f of files(dir).filter((x) => /^tests\/.*\.test\.mjs$/.test(x))) for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/(?<![\w.])test\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g)) out.set(m[2], f); return out; };
+// What each test says, by name: true when it holds. A name that is missing gave no answer.
+const verdicts = (text) => new Map([...text.matchAll(/^(not )?ok \d+ - (.+?)(?: # .*)?$/gm)].map((m) => [m[2].replace(/\\([\\#])/g, '$1'), !m[1]]));
+// The same version, but deaf and mute: it lets everything happen and answers nothing. A test that is worth something notices.
+const DEAF = { 'run/events.mjs': [/(export async function handle\(input\) \{)/, '$1 return null;'], 'run/commands.mjs': [/(export async function (?:run|lines)\([^\n]*\) \{)$/gm, "$1 return { ok: true, text: '' };"] };
+// The tests of one version, asked about the code of another.
+function opinion(tests, code, only, to, deaf = false) {
+  const at = path.join(to, '.harness'); copyHarness(code, at);
+  fs.rmSync(path.join(at, 'tests'), { recursive: true, force: true }); fs.cpSync(path.join(tests, 'tests'), path.join(at, 'tests'), { recursive: true });
+  if (deaf) for (const [f, [from, into]] of Object.entries(DEAF)) fs.writeFileSync(path.join(at, f), fs.readFileSync(path.join(at, f), 'utf8').replace(from, into));
+  try { return verdicts(runTests(to, only.filter((f) => fs.existsSync(path.join(at, f))).map((f) => `.harness/${f}`)).text); } finally { fs.rmSync(to, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); }
+}
+// Tests that were changed are examined like everything else. Asked as they were before, some say something else about the new
+// version: then the new wording has to show the difference, so it fails on the accepted version. And whatever noticed a deaf
+// harness before must notice it still. A test that only kept its name does neither.
+function emptied(a, b, rewritten, work) {
+  // What the tests share says something about every one of them.
+  const shared = rewritten.some((f) => !f.endsWith('.test.mjs')), old = [...names(b)].filter(([, f]) => shared || rewritten.includes(f)), out = [];
+  if (!old.length) return { out, before: [] };
+  const there = names(a), only = [...new Set(old.flatMap(([n, f]) => [f, there.get(n)]).filter(Boolean))], ask = (tests, code, as, deaf) => opinion(tests, code, only, path.join(work, as), deaf);
+  const was = ask(b, a, 'was'), before = old.filter(([n]) => !was.get(n)), back = before.length ? ask(a, b, 'back') : new Map();
+  for (const [n, f] of before) if (back.get(n)) out.push(`"${n}" (${f}) fails here as it was before, and as it is now it says nothing about that: it passes on the accepted version too`);
+  const noticed = ask(b, b, 'deaf', true), notices = ask(a, b, 'mute', true);
+  for (const [n, f] of old) if (noticed.get(n) === false && notices.get(n)) out.push(`"${n}" (${f}) no longer notices a harness that lets everything happen, and before it did`);
+  return { out, before: before.map(([n]) => n) };
+}
+const names = (dir) => { const out = new Map(); for (const f of files(dir).filter((x) => /^tests\/.*\.test\.mjs$/.test(x))) for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/(?<![\w.])test\(\s*(['"`])((?:\\.|(?!\1).)+)\1/g)) out.set(m[2].replace(/\\(.)/g, '$1'), f); return out; };
 
 // The accepted version's own gate judges what wants to replace it, so nobody is examined by rules they brought along.
 export function gateOf(base, options) {
@@ -97,11 +122,11 @@ export function gate({ candidate, base, kase = '', worth = '', changed = {}, out
     // Whoever makes a change may improve a test, but what it stands for has to stay.
     const kept = names(a), away = [...names(b)].filter(([n]) => !kept.has(n));
     if (away.length && !outside) problems.push(`${away.length === 1 ? 'A test is gone or has' : 'Tests are gone or have'} another name: ${away.map(([n, f]) => `"${n}" (${f})`).join(', ')}. Bring ${away.length === 1 ? 'it' : 'them'} back. Only the human or the designer decides that something no longer has to hold.`);
-    // An old test that was rewritten is asked once more as it was, and what it says is written down for whoever looks later.
-    for (const f of [...before].filter((x) => /^tests\/.*\.test\.mjs$/.test(x) && x !== kase && now.includes(x) && !same(path.join(a, x), path.join(b, x)))) {
-      const at = path.join(a, f), mine = fs.readFileSync(at); fs.copyFileSync(path.join(b, f), at);
-      const r = runTests(path.dirname(a), [`.harness/${f}`]); fs.writeFileSync(at, mine);
-      if (!r.ok) notes.push(`As they were before, these would fail now: ${r.failed.join('; ') || path.basename(f)}`);
+    const rewritten = [...before].filter((x) => /^tests\/.*\.mjs$/.test(x) && x !== kase && now.includes(x) && !same(path.join(a, x), path.join(b, x)));
+    if (rewritten.length) {
+      const r = emptied(a, b, rewritten, work);
+      if (r.out.length) (outside ? notes : problems).push(`A test was emptied: ${r.out.join('; ')}. Keep what it looked at, and put more beside it.`);
+      if (r.before.length) notes.push(`As they were before, these would fail now: ${r.before.join('; ')}`);
     }
     // Guards that no test looks at are seen here.
     const opened = lost(rehearse(b, copyHarness), rehearse(a, copyHarness));

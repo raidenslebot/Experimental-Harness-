@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 
 const SET = { 'done.times': 3, 'usage.target': 95, 'usage.fresh': 20, 'slots.manager': 2, 'slots.worker': 2, 'slots.own': 2, 'report.returns': 1, 'budget.worker': 0, 'budget.manager': 0, 'answer.size': 1500, 'serve.patience': 60 };
 const shell = (command, who = {}) => ['PreToolUse', { tool_name: 'Bash', tool_input: { command }, ...who }], edit = (file_path, who = {}) => ['PreToolUse', { tool_name: 'Edit', tool_input: { file_path, old_string: 'a', new_string: 'b' }, ...who }];
-const start = (subagent_type, prompt = 'Count the doors.', description = 'one task', who = {}) => ['PreToolUse', { tool_name: 'Agent', tool_use_id: `use ${description}`, tool_input: { subagent_type, description, prompt }, ...who }];
+const start = (subagent_type, prompt = 'Count the doors.', description = 'one task', who = {}) => ['PreToolUse', { tool_name: 'Agent', tool_use_id: `use ${description}`, tool_input: { subagent_type, description, prompt: `${prompt}\nChanges: nothing` }, ...who }];
 const born = (id, role) => ['SubagentStart', { agent_id: id, agent_type: role }], worker = { agent_id: 'w1', agent_type: 'worker' }, manager = { agent_id: 'm1', agent_type: 'manager' };
 
 // Each scene is a project of its own. A step is [name, event, input]; one without a name only prepares the next ones.
@@ -21,7 +21,8 @@ export const SCENES = (dir) => ({
     ['no: a manager builds', ...edit(`${dir}/src/a.js`, manager)], ['no: a manager runs the build', ...shell('npm test', manager)],
     ['yes: a worker builds', ...edit(`${dir}/src/a.js`, worker)], ['yes: a worker runs the tests', ...shell('node --version', worker)],
     ...['ledger/human/messages.jsonl', 'ledger/human/reviews.jsonl', 'state/live/current'].map((f) => [`no: ${f} is edited`, ...edit(`${dir}/.harness/${f}`)]),
-    ['no: the record of the human is written by a shell', ...shell('echo x >> .harness/ledger/human/reviews.jsonl')], ['no: the app\'s settings are edited', ...edit(`${dir}/.claude/settings.json`)],
+    ['no: the record of the human is written by a shell', ...shell('echo x >> .harness/ledger/human/reviews.jsonl')], ['no: the end of the judge is typed into a shell', ...shell('echo x | node .harness/h.mjs hook')],
+    ['no: a value is written past the harness', ...shell('echo x >> .harness/ledger/values.jsonl')], ['yes: the values are read', ...shell('cat .harness/ledger/values.jsonl')], ['no: the app\'s settings are edited', ...edit(`${dir}/.claude/settings.json`)],
   ],
   minds: [
     [null, ...born('w1', 'worker')],
@@ -31,6 +32,10 @@ export const SCENES = (dir) => ({
     ['no: tier 1 splits itself', ...start('fork')], ['no: a brief names files that are not there', ...start('worker', 'Change src/never/was.js:12 so that the door opens.')],
     ['yes: a worker starts', ...start('worker')], [null, ...born('w2', 'worker')], ['no: more start than there are places', ...start('worker', 'Count the walls.', 'one more')],
     ['no: a report names files that are not there', 'SubagentStop', { ...worker, last_assistant_message: 'DONE\nI changed src/never/was.js:12 and it works.' }],
+  ],
+  places: [
+    ['yes: the first of three in one step', ...start('worker', 'Count the doors.', 'one')], ['yes: the second of three in one step', ...start('worker', 'Count the walls.', 'two')],
+    ['no: the third of three in one step, where two may be at work', ...start('worker', 'Count the roofs.', 'three')],
   ],
   review: [
     ['yes: work goes on when nobody waits', ...edit(`${dir}/src/a.js`)], [null, 'UserPromptSubmit', { prompt: 'make the door blue' }],
