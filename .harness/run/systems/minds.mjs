@@ -110,8 +110,10 @@ async function origin(e) {
 // Who they are, whom they belong to, and what the index knows about the names in their task, which saves the first round of
 // looking.
 async function told(e, x, again = false) {
+  // A number is booked under a name only when its start is paired with this very number; the order of arrivals only tells who they are.
+  const own = places.everyone().get(e.agent_id)?.use || '', paired = !!own && x?.use === own;
   const role = e.role, m = (x?.name && nameIn(`${x.name}:`)) || bank.byId(e.agent_id), most = budgetFor(role), lead = x?.parent || places.everyone().get(e.agent_id)?.parent;
-  if (m && !m.ids.includes(e.agent_id)) await quiet('born', () => bank.born(m.name, who(e)));
+  if (m && paired && !m.ids.includes(e.agent_id)) await quiet('born', () => bank.born(m.name, who(e)));
   if (m && again) bank.woken(m.name);
   return [m ? bank.nature(m.name) : '', `You are reached as ${m ? `"${m.name}"` : e.agent_id}.${most ? ` Your budget: ${short(most)} tokens.` : ''}${lead ? ` Your lead is ${bank.byId(lead)?.name || lead}.` : ''}${config().orders[role] ? ` ${config().orders[role]}` : ''}`,
     x?.near?.length ? `In the same files, each in a part of their own: ${x.near.join('; ')}. Leave those parts to them.` : '',
