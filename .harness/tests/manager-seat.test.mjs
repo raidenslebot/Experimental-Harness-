@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url';
 
 const seat = fs.readFileSync(fileURLToPath(new URL('../host/roles/manager.md', import.meta.url)), 'utf8');
 
-test('a refused start is not a reason to rest: the task goes by message to a worker with room, and rest comes only when nobody has room', () => {
-  assert.match(seat, /If the harness refuses your start for nesting, do not rest: give the task by message to a worker of yours that has finished and still has room/);
-  assert.match(seat, /Rest only when nobody of yours has room\./);
+test('New work always goes to a fresh worker with a complete brief. If the harness refuses your start for nesting, send `main` one line with the name and the path of the brief; tier 1 starts that worker.', () => {
+  assert.match(seat, /New work always goes to a fresh worker with a complete brief\./);
+  assert.match(seat, /If the harness refuses your start for nesting, send `main` one line with the name and the path of the brief; tier 1 starts that worker\./);
   assert.doesNotMatch(seat, /say so in one line to `main` and rest/);
 });
 
