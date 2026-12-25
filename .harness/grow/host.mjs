@@ -92,6 +92,7 @@ export function wanted() {
 export function generate({ onlyIfChanged } = {}) {
   if (isOff()) return 'The harness is switched off, so nothing was written for the app. The human switches it on again: node .harness/off.mjs on';
   if (!fs.existsSync(DONE)) arrive();
+  if (!fs.existsSync(LIGHT_OFF)) fs.mkdirSync(path.join(STATE, 'light', 'letters'), { recursive: true });
   const want = wanted(), ours = settings(), last = readSure(DONE, { files: {}, settings: {} }), mark = sha(JSON.stringify([...want]) + JSON.stringify(ours));
   if (onlyIfChanged && last.mark === mark && fs.existsSync(SETTINGS)) return '';
   const changed = [], left = [], kept = [];

@@ -1,3 +1,5 @@
 # harness-light
 
-A long conversation is condensed again and again, and each time the app puts its furniture back in: the full texts of skills used hours ago, the list of every skill, the instructions of every connected server, the full definition of every tool. All of it is read again at every step. This hook lets it come back as names. Nothing is taken away: each skill, server and tool named loads the moment it is needed. Rows already in the conversation stay untouched until the next condensing, so nothing is paid for twice.
+New main conversations start with shorter lists of skills, connected servers and tools. Resumed conversations keep their existing lists until compaction. The full skill list and server instructions are available in the light state folder. The main conversation requests compaction at the size set by `compact.main`.
+
+Nested starts run in the background so starters can rest. Each worker report wakes its starter. If the app refuses to deliver the report, the hook saves it in `light/letters` and sends a one-line notice through the app. Permission requests that no other mod has decided are declined, the background and the lead alike; a decision another mod has made stands.
