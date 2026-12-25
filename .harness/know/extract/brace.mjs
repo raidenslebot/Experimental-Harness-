@@ -102,9 +102,10 @@ const THROUGH = {
   rust: /^(?:[\w:]+!|(?:unsafe\s+)?extern(?:\s*"[^"]*")?|(?:else\s*)?if\s+#\[.*\]|else)$/,
 };
 
+// Where no word like fn or def announces a function, one of these in front of the parentheses means something else.
 const NOT_A_NAME = new Set(['if', 'for', 'foreach', 'while', 'switch', 'catch', 'using', 'return', 'else', 'do', 'try', 'new', 'throw', 'case', 'default', 'await', 'yield', 'typeof', 'sizeof']);
 // Words of C# that any other language gives to its functions: Go has its init, Java its get and remove.
-const CS_WORDS = new Set(['lock', 'fixed', 'checked', 'unchecked', 'nameof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as']);
+const BY_SHAPE = new Set(['cs', 'java', 'js', 'c']), CS_WORDS = new Set(['lock', 'fixed', 'checked', 'unchecked', 'nameof', 'get', 'set', 'init', 'add', 'remove', 'when', 'where', 'in', 'is', 'as']);
 
 // Removes leading [Attribute(...)] or @Annotation(...) groups and returns them separately.
 function splitAttributes(head) {
@@ -170,7 +171,8 @@ export function extractBraces(text, ext) {
   let headStart = 0;
   let headLine = 0;
   let cuts = []; // comment ranges inside the current header
-  let paren = 0;
+  let paren = 0, guard = '';
+  const branches = []; // the open #if: the state at its start and at the end of its first branch
   const n = text.length;
 
   const scope = () => (stack.length ? stack[stack.length - 1] : { open: true, owner: null });
@@ -181,6 +183,32 @@ export function extractBraces(text, ext) {
     return (s + text.slice(p, end)).replace(/\s+/g, ' ').trim();
   };
 
+  const now = () => ({ stack: stack.slice(), paren, headStart, headLine, cuts: cuts.slice() });
+  // Goes back to a state. What was read meanwhile, from a to b, belongs to no header.
+  const goTo = (s, a, b) => { stack.splice(0, stack.length, ...s.stack); ({ paren, headLine } = s); if (headLine) { headStart = s.headStart; cuts = [...s.cuts, [a, b]]; } else reset(b); };
+  // What another branch opened ends where its twin in the first branch does.
+  const twins = (b) => stack.forEach((x, k) => { const y = b.first.stack[k]; if (y?.sym && x.sym && x.sym !== y.sym) (y.twins ||= []).push(x.sym); });
+  // A line for the preprocessor, with all lines it goes on over. #if and #else open and close the same braces twice, so each
+  // branch starts from the same state, and after #endif the first one counts. What stands in #if 0 never does.
+  function directive(i) {
+    let e = text.indexOf('\n', i); while (e > 0 && /\\\r?$/.test(text.slice(e - 2, e))) e = text.indexOf('\n', e + 1);
+    if (e < 0) e = n;
+    const o = text.slice(i, e).lastIndexOf('/*'), c = o > 0 ? text.indexOf('*/', i + o) : -1; if (c > e) e = c + 2;
+    const from = line, [, word, rest] = /^#[ \t]*(\w*)[ \t]*([^\n]*)/.exec(text.slice(i, Math.min(e, i + 300)));
+    for (let k = text.indexOf('\n', i); k >= 0 && k < e; k = text.indexOf('\n', k + 1)) line += 1;
+    const b = branches.at(-1); cuts.push([i, e]);
+    if (/^if/.test(word)) branches.push({ at: now(), start: i, dead: /^0\b/.test(rest) });
+    else if (/^el/.test(word) && b) {
+      if (b.dead) b.dead = false; else if (!b.first) { b.first = now(); b.other = i; } else twins(b);
+      goTo(b.at, b.start, e);
+    } else if (word === 'endif' && b) { branches.pop(); if (b.first) { twins(b); goTo(b.first, b.other, e); } else if (b.dead) goTo(b.at, b.start, e); } else if (word === 'define' && lang === 'c') {
+      const [, name, value] = /^(\w+)(.*)/.exec(rest) || [];
+      // The name that keeps a header from being read twice says nothing.
+      if (name && (value.trim() || guard !== name)) out.push({ kind: 'macro', name, parent: '', line: from, end: line, sig: `#define ${rest}`.slice(0, 220).trim() });
+    }
+    guard = word === 'ifndef' ? rest.trim() : '';
+    return e;
+  }
   // A statement that ends without a sign of its own.
   function finish(i) {
     const hit = classify(i, ';');
@@ -210,7 +238,7 @@ export function extractBraces(text, ext) {
       const m = re.exec(probe);
       if (!m) continue;
       const name = m.groups.name.replace(/\s+/g, ' ').replace(/^`|`$/g, '').trim();
-      if (lang === 'cs' ? NOT_A_NAME.has(name) || CS_WORDS.has(name) : NOT_A_NAME.has(name) && !(lang === 'js' && inType)) return null;
+      if (BY_SHAPE.has(lang) && ((NOT_A_NAME.has(name) && !(lang === 'js' && inType)) || (lang === 'cs' && CS_WORDS.has(name)))) return null;
       const kind = kindRule === '$1' ? m.groups.kind.split(' ')[0].replace('@', '') : kindRule;
       const cleaned = kind === 'field' || kind === 'const' ? sig : left;
       const s = { kind, name, parent: sym ? (sym.parent && sym.kind !== 'impl' ? `${sym.parent}.${sym.name}` : sym.name) : '', line: headLine, end: line, sig: cleaned.length > 220 ? `${cleaned.slice(0, 217)}...` : cleaned };
@@ -246,7 +274,7 @@ export function extractBraces(text, ext) {
         }
       }
     }
-    if (c === 35 && hashLine && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', i) + 1, i))) { let e = text.indexOf('\n', i); if (e < 0) e = n; cuts.push([i, e]); i = e - 1; continue; }
+    if (c === 35 && hashLine && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', i) + 1, i))) { i = directive(i) - 1; continue; }
     if (!headLine) headLine = line;
     last = line;
     // Strings and characters
@@ -291,7 +319,7 @@ export function extractBraces(text, ext) {
     }
     if (c === 125) {
       const top = stack.pop();
-      if (top) { if (top.sym) top.sym.end = line; paren = top.paren; }
+      if (top) { for (const x of [top.sym, ...(top.twins || [])]) if (x) x.end = line; paren = top.paren; }
       if (!top?.inline) reset(i + 1);
       continue;
     }

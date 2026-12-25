@@ -35,3 +35,9 @@ test('a block that only wraps declarations hides none of them', () => {
 test('constants, statics and type names of Rust are declarations too', () => {
   has('.rs', 'pub(crate) const LIMIT: usize = 3;\nstatic mut COUNT: AtomicU32 = AtomicU32::new(0);\npub type Result<T> = std::result::Result<T, Error>;\nimpl Iterator for Drops {\n    type Item = u8;\n    const MOST: u8 = 1;\n}\n', 'const LIMIT 1-1', 'const COUNT 2-2', 'type Result 3-3', 'type Iterator for Drops.Item 5-5', 'const Iterator for Drops.MOST 6-6');
 });
+test('both branches of an #if may open the same brace, and #define declares', () => {
+  const got = has('.c', '#ifndef TANK_H\n#define TANK_H\n#define TANK_MAX 12 /* litres,\n   not gallons */\n#define EACH(t, i) \\\n  for (int i = 0; \\\n       i < (t)->n; i++) {\n#ifdef FAST\nint fill(int a) {\n  if (a) {\n#else\nint fill(long a) {\n  while (a) {\n#endif\n    a--;\n  }\n}\n#if 0\nint old(void) {\n#endif\nint drain(void) {\n  return 0;\n}\n#endif\n', 'macro TANK_MAX 3-4', 'macro EACH 5-7', 'function fill 9-17', 'function fill 12-17', 'function drain 21-23');
+  assert.ok(!got.some((x) => x.startsWith('macro TANK_H ')));
+  has('.cs', 'class A {\n#if NET\n  void Go(int a) {\n#else\n  void Go() {\n#endif\n    a();\n  }\n  void End() { }\n}\n', 'method A.Go 3-8', 'method A.Go 5-8', 'method A.End 9-9');
+});
+test('a function of Rust may be called new', () => { has('.rs', 'impl Pump {\n    pub const fn new() -> Self { Pump }\n}\n', 'function Pump.new 2-2'); });
