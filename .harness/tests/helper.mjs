@@ -25,7 +25,7 @@ const DECIDED = {
 };
 // A value that was defined later still gets one, so that no part of the harness is switched off without anyone noticing.
 const defined = JSON.parse(fs.readFileSync(path.join(SOURCE, 'core', 'values.def.json'), 'utf8'));
-export const VALUES = Object.fromEntries(Object.entries(defined).map(([k, d]) => [k, DECIDED[k] ?? d.baseline ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1)]));
+export const VALUES = Object.fromEntries(Object.entries(defined).map(([k, d]) => [k, DECIDED[k] ?? d.baseline ?? d.begin?.value ?? d.options?.[0] ?? (d.kind === 'list' ? [] : 1)]));
 
 // The harness of one project in a thread of its own, as it runs in real life, but answering at once, so that a test reads
 // from top to bottom.

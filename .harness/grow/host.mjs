@@ -37,9 +37,11 @@ export function settings() {
     hooks: Object.fromEntries(Object.entries(EVENTS).map(([e, h]) => { const usual = open ? fresh : h; return [e, e === 'PreToolUse' ? guarded(usual) : [{ hooks: [usual] }]]; })),
   };
   s.hooks.UserPromptSubmit.push({ hooks: [switches] });
-  const main = value('compact.main'), chars = value('shell.chars');
+  const main = value('compact.main'), idle = value('compact.idle'), chars = value('shell.chars');
+  // Condensed while it is still warm: after an hour the whole conversation would have to be taken in again.
+  if (idle) { s.idleCompaction = true; s.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS = String(idle); }
   if (main !== null) {
-    s.autoCompactWindow = main;
+    s.autoCompactEnabled = true; s.autoCompactWindow = main;
     // An entry per seat in the person's own settings would win over the plain key, so the same ones get one here.
     const user = readJson(path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'settings.json'), {});
     for (const m of Object.keys(user.modelSettings || {})) if (user.modelSettings[m]?.autoCompactWindow) s.modelSettings = { ...s.modelSettings, [m]: { autoCompactWindow: main } };
@@ -54,8 +56,8 @@ export function without(a, b) {
   if (a && typeof a === 'object') { const out = {}; for (const [k, v] of Object.entries(a)) { const d = without(v, b?.[k]); if (d !== undefined) out[k] = d; } return Object.keys(out).length ? out : undefined; }
   return same(a, b) ? undefined : a;
 }
-// These three are always the harness's, because it can't lead without them.
-const LEADS = ['autoCompactWindow', 'bashOutputMaxChars', 'outputStyle'];
+// These are always the harness's, because it can't lead without them.
+const LEADS = ['autoCompactEnabled', 'autoCompactWindow', 'idleCompaction', 'bashOutputMaxChars', 'outputStyle'];
 const noHooks = (s) => { const { hooks, ...rest } = s; return rest; };
 // The project's own settings alone: what the harness added last time is taken out first, so nothing old is left behind.
 export const ownSettings = (there, added = {}) => { const base = without(noHooks(there), added) || {}; for (const k of LEADS) delete base[k]; return base; };
