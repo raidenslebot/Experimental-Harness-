@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { caller } from '../core/call.mjs';
+import { beat } from '../core/pulse.mjs';
 import { addUse, agentFile, events, follow, isAgentFile, placeOf, textOf } from '../core/transcript.mjs';
 import { appendLine, HOME, now, plural, Problem, readLines, ROOT, short, STATE } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
@@ -83,7 +84,9 @@ export function measure({ since = 0, session } = {}) {
         if (c?.name === 'Read' && !b.is_error) { const r = reads.get(c.input.file_path) || { by: new Set(), size: 0 }; r.by.add(file); r.size += JSON.stringify(b.content || '').length; reads.set(c.input.file_path, r); }
       }
     }
+    let steps = 0;
     for (const [id, u] of mine) {
+      if (steps++ % 256 === 0) beat();
       if (seen.has(id)) continue;
       seen.add(id);
       const key = `${agent ? 'others' : 'tier 1'} ${named(u.model)}`;
@@ -104,8 +107,11 @@ export function measure({ since = 0, session } = {}) {
 }
 // How often each harness action happened, and what it saved.
 export function happened(since = 0) {
-  const by = {};
-  for (const e of readLines(EVENTS)) if (e.t >= since) { const x = by[e.k] || (by[e.k] = { n: 0, saved: 0 }); x.n += 1; x.saved += e.saved || 0; }
+  const by = {}; let rows = 0;
+  for (const e of readLines(EVENTS)) {
+    if (rows++ % 256 === 0) beat();
+    if (e.t >= since) { const x = by[e.k] || (by[e.k] = { n: 0, saved: 0 }); x.n += 1; x.saved += e.saved || 0; }
+  }
   return by;
 }
 

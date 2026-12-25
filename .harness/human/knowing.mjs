@@ -1,6 +1,7 @@
 // What is known about this one person: what their words stand for, what they praise and what they don't, and how well the
 // harness sees their reactions coming. Being in tune with somebody shows in one number: how often they surprise you.
 import { alike, bag } from '../prove/lessons.mjs';
+import { beat } from '../core/pulse.mjs';
 import { plural } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { measured, message, messages } from './record.mjs';
@@ -10,13 +11,20 @@ import { norm } from './form.mjs';
 import { compare } from './signals.mjs';
 
 // Earlier messages and requests that sound like this one: the sign that something had to be said twice.
-export function related(m, own) {
+export function related(m, own, history) {
   const least = value('match.same');
   if (least === null) return [];
   const mine = bag(own), rows = [];
   for (const a of asks()) { if (a.t === 'meaning') continue; const b = bag(`${a.text} ${a.quote}`), covered = [...b].filter((w) => mine.has(w)).length / (b.size || 1); rows.push({ s: Math.max(alike(mine, b), covered), text: `${a.id} [${a.t === 'rule' ? 'standing rule' : a.state}] ${a.text}` }); }
   // Sentence by sentence: one that fits would drown in a long message.
-  for (const o of messages()) if (o.id !== m.id && o.at <= m.at) for (const p of parts(o)) rows.push({ s: alike(mine, p.text), text: `${o.id} (${o.at.slice(0, 10)}) "${p.text}"` });
+  let checked = 0;
+  for (const o of history ?? messages().filter((x) => x.id !== m.id && x.at <= m.at)) {
+    if (checked++ % 256 === 0) beat();
+    for (const p of parts(o)) {
+      const s = alike(mine, p.text);
+      if (s >= least) rows.push({ s, text: `${o.id} (${o.at.slice(0, 10)}) "${p.text}"` });
+    }
+  }
   return rows.filter((r) => r.s >= least).sort((a, b) => b.s - a.s).map((r) => r.text);
 }
 // Words of theirs whose meaning was worked out before and that occur again.

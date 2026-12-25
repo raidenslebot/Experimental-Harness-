@@ -2,11 +2,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { node } from '../grow/gate.mjs';
-import { project, refusal, VALUES } from './helper.mjs';
+import { context, project, refusal, step, VALUES } from './helper.mjs';
 
 // The line as the app uses it: many requests at once, each answer found by its number.
 function line(t, p, env = {}) {
@@ -67,6 +70,100 @@ test('a thread that is only slow to start keeps its questions, and one that hang
   const l = line(t, p); assert.match(String(await l.ask('help')), /find <name>/, 'a busy computer needs longer for that step'); assert.doesNotMatch(p.errors(), /the thread ended/);
   p.put(force, was); const stuck = l.ask('hang'); await new Promise((r) => { setTimeout(r, 300); });
   p.put('.harness/state/live/renewed', 'now'); assert.match(String(await l.ask('help')), /find <name>/); assert.match(String(await stuck), /Ask once more/);
+});
+
+test('a seven-line review and values call leaves hooks responsive during a large index update', { timeout: 60000 }, async (t) => {
+  const files = Array.from({ length: 600 }, (_, i) => 'src/item' + i + '.js');
+  const p = project(t, {
+    ...Object.fromEntries(files.map((f) => [f, 'export function before() { return 1; }\n'])),
+    '.harness/adapters/load.mjs': `import fs from 'node:fs';
+export default { extract(p, ext, text) {
+  if (!text.includes('afterChange')) return null;
+  if (p === 'src/item0.js') fs.writeFileSync('.harness/state/index-started', '');
+  const until = performance.now() + 4;
+  while (performance.now() < until) {}
+  return null;
+} };
+`,
+  }, { own: { adapters: ['load'], guard: { paths: [{ match: 'guarded.txt', deny: 'Fixture path is guarded.' }] } }, values: { ...VALUES, 'serve.patience': 1 } });
+  assert.equal(p.h(['index', '--full']).code, 0);
+  for (const f of files) p.put(f, 'export function afterChange() { return 2; }\n');
+  const at = '2026-01-01T00:00:00.000Z';
+  p.lines(p.at('.harness/state/transcripts.jsonl'), [{ dir: path.dirname(p.transcript) }]);
+  p.lines(p.transcript, Array.from({ length: 16000 }, (_, i) => step('step-' + i, { input_tokens: 31 }, [{ type: 'text', text: 'Synthetic record. '.repeat(128) }], at)));
+  p.lines(p.at('.harness/ledger/human/messages.jsonl'), Array.from({ length: 12000 }, (_, i) => ({
+    id: 'M-' + i, at, source: 'import', context: {}, text: i ? 'A previous synthetic message.' : 'Please check these changes.', signals: { words: i % 12 },
+  })));
+  const scans = '.harness/state/measure-runs', entry = 'export function measure({ since = 0, session } = {}) {';
+  change(p, '.harness/lead/meter.mjs', entry, entry + "\n  fs.appendFileSync('" + scans + "', '.');");
+  const burners = Array.from({ length: Math.min(4, availableParallelism()) }, () => new Worker('for (;;) {}', { eval: true }));
+  p.ends.push(() => Promise.all(burners.map((w) => w.terminate())));
+  const l = line(t, p);
+  await l.ask('help');
+  const q = ['review M-0', ...['compact.main', 'compact.worker', 'compact.manager', 'compact.artist', 'output.keep', 'read.outline'].map((name) => 'values ' + name)].join('\n');
+  const started = performance.now();
+  const batch = l.ask(q).then((answer) => ({ answer, ms: Math.round(performance.now() - started) }));
+  const update = l.event('PostToolUse', { tool_name: 'Bash', tool_input: { command: 'fixture' }, tool_response: { bashEditDiff: { changedFiles: files } } });
+  while (!p.exists('.harness/state/index-started') && performance.now() - started < 10000) await delay(10);
+  assert.ok(p.exists('.harness/state/index-started'), 'the index update started');
+  const from = performance.now();
+  const [alive, guarded] = await Promise.all([
+    l.event('Alive'),
+    l.event('PreToolUse', { tool_name: 'Write', agent_id: 'other', agent_type: 'worker', tool_input: { file_path: p.at('guarded.txt') } }),
+  ]);
+  const hookMs = Math.round(performance.now() - from);
+  const { answer, ms } = await batch;
+  await update;
+  const reads = p.exists(scans) ? p.read(scans).length : 0;
+  const exits = (p.errors().match(/the thread ended/g) || []).length;
+  t.diagnostic('batch ' + ms + ' ms, concurrent hooks ' + hookMs + ' ms, transcript scans ' + reads + ', watchdog exits ' + exits);
+  assert.deepEqual(alive, {});
+  assert.doesNotMatch(p.errors(), /Alive .*took longer|the thread ended/);
+  assert.equal(refusal(guarded), 'Fixture path is guarded.');
+  assert.equal(answer.bad, false);
+  assert.equal(String(answer).split('\n').filter((s) => s.startsWith('## ')).length, 7);
+  assert.match(String(answer), /Please check these changes/);
+  assert.match(String(answer), /16000 steps/);
+  assert.equal(reads, 1);
+  let indexed;
+  do {
+    indexed = String(await l.ask('find afterChange'));
+    if (/src\/item/.test(indexed)) break;
+    await delay(100);
+  } while (performance.now() - started < 15000);
+  assert.match(indexed, /src\/item/);
+});
+
+test('repeated tool failures count distinct steps with the same call or error text', async (t) => {
+  const p = project(t), l = line(t, p);
+  let n = 0;
+  const failed = async (...calls) => {
+    n += 1;
+    const content = calls.map(([tool_input], i) => ({ type: 'tool_use', id: 'toolu_' + n + '_' + i, name: 'Bash', input: tool_input }));
+    p.lines(p.transcript, [step('step-' + n, {}, content)]);
+    return Promise.all(calls.map(async ([tool_input, error], i) => context(await l.event('PostToolUseFailure', {
+      tool_name: 'Bash', tool_use_id: content[i].id, tool_input, error,
+    }))));
+  };
+  const notices = (notes) => notes.filter((note) => /The same error, \d+ times now/.test(note));
+  const parallel = await failed(...Array.from({ length: 12 }, (_, i) => [{ command: 'check ' + i }, 'Error: request ' + i + '\nReason ' + i]));
+  const distinct = [];
+  for (let i = 0; i < 3; i += 1) distinct.push(...await failed([{ command: 'separate ' + i }, 'Error: request\nReason ' + i]));
+  const byCall = [];
+  for (const word of ['first', 'second', 'third']) byCall.push(...await failed([{ command: 'repeat-call', options: { stable: true } }, 'Error: ' + word]));
+
+  const text = 'Error: fixture\r\nA repeated reason', byWords = [];
+  for (const word of ['one', 'two', 'three']) {
+    byWords.push(await failed([{ command: word }, text], [{ command: word + '-also' }, text]));
+  }
+
+  assert.deepEqual(notices(parallel), []);
+  assert.deepEqual(notices(distinct), []);
+  assert.deepEqual(notices(byCall.slice(0, 2)), []);
+  assert.match(byCall[2], /The same error, 3 times now/);
+  assert.deepEqual(notices(byWords.slice(0, 2).flat()), []);
+  assert.equal(notices(byWords[2]).length, 1);
+  assert.match(notices(byWords[2])[0], /The same error, 3 times now/);
 });
 test('what a thread held when it was cut off is free at once, and the end of the conversation waits for no other program', async (t) => {
   const p = project(t, {}, { values: { ...VALUES, 'serve.patience': 1 } }); trapped(p);

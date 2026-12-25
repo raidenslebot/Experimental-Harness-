@@ -7,6 +7,21 @@ export const seen = (who, key) => path.join(STATE, 'seen', String(who).replace(/
 // or: the answer where it can't be noted that this was said. On a full disk the empty file is note enough.
 export const once = (who, key, or = false) => { const f = seen(who, key); try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, key, { flag: 'wx' }); return true; } catch (e) { return e.code !== 'EEXIST' && (or || fs.existsSync(f)); } };
 export const times = (who, key) => { const f = seen(who, `count ${key}`); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.appendFileSync(f, '.'); return fs.statSync(f).size; };
+// Match either identity and count the union of their steps. A hook retry or a parallel sibling can add an identity to
+// the step but can only report a given recurrence once.
+export function repeated(who, step, keys, most) {
+  return withLock(`failures-${who}`, () => {
+    const steps = new Set([step]);
+    for (const key of keys) {
+      const f = seen(who, `failure steps ${key}`), had = readLines(f);
+      for (const row of had) steps.add(row.step);
+      if (!had.some((row) => row.step === step)) appendLine(f, { step });
+    }
+    if (most === null || steps.size < most) return 0;
+    const fresh = keys.map((key) => once(who, `failure notice ${key} ${step}`));
+    return fresh.every(Boolean) ? steps.size : 0;
+  });
+}
 export const forget = (who, key) => fs.rmSync(seen(who, key), { force: true });
 // Notes for tier 1 that arise while others work, handed over with the next event of the main conversation.
 const MAIL = path.join(STATE, 'mail.jsonl');
