@@ -73,6 +73,7 @@ const RULES = {
     ['function', new RegExp(`${LOW}func\\s+(?<name>${QUOTED}|[^\\s\\w(]+)\\s*(?:<|\\()`)],
     ['function', new RegExp(`${LOW}(?<name>init|deinit)\\b`)],
     ['property', new RegExp(`${LOW}(?:var|let)\\s+(?<name>${QUOTED})`)],
+    ['member', new RegExp(`^(?:indirect\\s+)?case\\s+(?<name>${ID})`), false, 'type'],
     ['type', new RegExp(`${LOW}(?:typealias|associatedtype)\\s+(?<name>${ID})`)],
   ],
   // Everything else in C and C++ is in declaresC.
@@ -300,6 +301,12 @@ export function extractBraces(text, ext) {
     for (const name of names.filter((x) => x !== s.name)) out.push({ kind: type ? 'type' : scope().owner ? 'field' : 'variable', name, parent: s.parent, within: s.within, line: s.line, end: line, sig: `${s.sig} ${name}` });
     s.end = line;
   }
+  // One value of an enum.
+  function member(end) {
+    if (!headLine) return null;
+    const { sig } = splitAttributes(header(end)), name = /^(?:case\s+)?([A-Za-z_$][\w$]*)/.exec(sig)?.[1], o = scope().owner;
+    return name ? { kind: 'member', name, parent: lang === 'c' ? '' : [o.parent, o.name].filter(Boolean).join('.'), ...(lang === 'c' ? { within: o } : {}), line: headLine, end: last, sig: sig.slice(0, 220) } : null;
+  }
   // A statement that ends without a sign of its own.
   function finish(i) {
     const hit = classify(i, ';');
@@ -348,7 +355,7 @@ export function extractBraces(text, ext) {
   for (let i = 0; i < n; i += 1) {
     const c = text.charCodeAt(i);
     if (c === 10) {
-      if (LINE_ENDS[lang] && headLine && paren === 0 && scope().open && !stack.at(-1)?.inline && LINE_ENDS[lang](header(i), text.slice(i + 1, i + 160), scope().owner && scope().owner.kind !== 'namespace')) finish(i);
+      if (LINE_ENDS[lang] && headLine && paren === 0 && scope().open && !scope().members && !stack.at(-1)?.inline && LINE_ENDS[lang](header(i), text.slice(i + 1, i + 160), scope().owner && scope().owner.kind !== 'namespace')) finish(i);
       line += 1; fresh = true; continue;
     }
     if (c <= 32) continue;
@@ -374,7 +381,7 @@ export function extractBraces(text, ext) {
     if (c === 35 && hashLine && /^[ \t]*$/.test(text.slice(text.lastIndexOf('\n', i) + 1, i))) { i = directive(i) - 1; continue; }
     if (fresh) { fresh = false; if (INSIDE[lang] && !scope().open) inside(i); }
     if (!headLine) headLine = line;
-    last = line; if (tail && c === 40) tail = null; // it was the type of a function
+    const before = last; last = line; if (tail && c === 40) tail = null; // it was the type of a function
     // Strings and characters
     if (c === 34 || c === 39 || c === 96) {
       if (c === 39 && (lang === 'rust' || lang === 'scala') && !/^'(?:\\.[^']*|[^\\'])'/.test(text.slice(i, i + 12))) continue; // a lifetime
@@ -414,23 +421,25 @@ export function extractBraces(text, ext) {
       // so the header carries on after them.
       // Behind a colon stands no body but the shape of a type: f(): { a: string } {
       const shape = lang === 'js' && /[:|&<]\s*$/.test(text.slice(Math.max(0, i - 40), i)), held = wait && wait.paren === paren && !shape && !scope().open ? wait : null;
-      const seen = held || (paren === 0 && !shape ? classify(i, '{') : null), hit = seen?.s ? seen : null;
+      const value = paren === 0 && scope().members && member(i), seen = held || (value ? { s: value } : paren === 0 && !shape ? classify(i, '{') : null), hit = seen?.s ? seen : null;
       const inline = held ? !held.opens : !hit && (shape || seen?.inline || paren > 0 || stack.at(-1)?.inline || (scope().open && assignAt(header(i)) >= 0));
       tail = null; if (hit) out.push(hit.s);
       const clear = !hit && !inline && scope().open && THROUGH[lang]?.test(splitAttributes(header(i)).sig);
-      stack.push({ sym: hit?.s ?? null, owner: hit ? hit.s : scope().owner, open: clear || !!hit?.opens, inline, paren, head: held ? { headStart, headLine, cuts } : null });
+      stack.push({ sym: hit?.s ?? null, owner: hit ? hit.s : scope().owner, open: clear || !!hit?.opens, inline, paren, members: (hit?.s.kind === 'enum' && lang !== 'swift') || (lang === 'kt' && /\benum\s+class\b/.test(hit?.s.sig)), head: held ? { headStart, headLine, cuts } : null });
       if (held) wait = null;
       paren = 0;
       if (!inline) reset(i + 1);
       continue;
     }
     if (c === 125) {
+      if (scope().members) { const s = member(i); if (s) out.push({ ...s, end: Math.max(s.line, before) }); }
       const top = stack.pop();
       if (top) { for (const x of [top.sym, ...(top.twins || [])]) if (x) x.end = line; paren = top.paren; }
       if (top?.head) ({ headStart, headLine, cuts } = top.head); else if (!top?.inline) reset(i + 1);
       if (lang === 'c' && /^(?:struct|union|enum|class)$/.test(top?.sym?.kind)) tail = top.sym;
       continue;
     }
+    if ((c === 44 || c === 59) && paren === 0 && scope().members) { const s = member(i); if (s) out.push(s); if (c === 59) scope().members = false; reset(i + 1); continue; }
     // public: and its like stand in front of a declaration without being part of it.
     if (c === 58 && lang === 'c' && paren === 0 && scope().open && /^(?:(?:public|private|protected)(?: (?:slots|Q_SLOTS))?|signals|Q_SIGNALS)$/.test(header(i))) { reset(i + 1); continue; }
     if (c === 59 && wait?.paren === paren) { if (lang === 'rust') out.push(wait.s); wait = null; }
