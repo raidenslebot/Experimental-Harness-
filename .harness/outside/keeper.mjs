@@ -3,7 +3,8 @@
 // off switch: `keeper.mjs off <folder>`, which needs neither the leading conversation nor a keeper that still answers.
 //
 //   node keeper.mjs run  <folder>                     start it (any other command starts it too, if nobody switched it off)
-//   node keeper.mjs hand <folder> <name> "<text>"     give work; --role <role> when the name is new
+//   node keeper.mjs hand <folder> <name> "<text>"     give work; --role <role> when the name is new, --effort <level>
+//   node keeper.mjs effort <folder> <name> <level>    how hard one works from its next message on; what it knows stays warm
 //   node keeper.mjs list <folder>                     who there is, what they do, what waits and why
 //   node keeper.mjs look <folder>                     the same and more as JSON, for a display; starts nothing and needs nobody to answer
 //   node keeper.mjs news <folder> [--wait <seconds>]  reports nobody has read yet; with --wait it ends as soon as one comes
@@ -27,6 +28,8 @@ const WHAT = {
   project: ['string', 'folder the minds work in'],
   permission: ['string', 'permission mode: auto, acceptEdits, dontAsk, manual or plan'],
   roles: ['object', 'role -> list of further arguments for the program, such as ["--agent", "worker"]'],
+  effort: ['object', 'role -> level it starts with: low, medium, high, xhigh or max'],
+  ceiling: ['string', 'file in this folder with {"effort": "<level>"}, the level the leading conversation works at; nobody works above it'],
   most: ['number', 'how many minds may work at the same time'],
   memory: ['number', 'megabytes of memory that must stay free before one more is started'],
   rest: ['number', 'minutes a primed mind keeps its process before it goes to disk, whole; 0 keeps it'],
@@ -37,6 +40,8 @@ const WHAT = {
   trail: ['number', 'how many of its last steps each mind shows to whoever watches'],
   letter: ['number', 'largest message in kilobytes'],
 };
+export const LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
+const lower = (a, b) => (LEVELS.indexOf(a) <= LEVELS.indexOf(b) ? a : b);
 const readJson = (f, d) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return d; } };
 function writeWhole(file, text, mode = 0o600) { // never half a file, also when the power goes
   const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`; const h = fs.openSync(tmp, 'w', mode);
@@ -65,6 +70,8 @@ export function configOf(dir) {
   if (bad.length) throw new Trouble(`${file} leaves undecided: ${bad.join('; ')}.`);
   const all = [c.permission, ...Object.values(c.roles).flat()].join(' ');
   if (/bypassPermissions|dangerously-skip-permissions/i.test(all)) throw new Trouble('A mind outside the conversation never works without permission checks. Choose auto, acceptEdits, dontAsk, manual or plan.');
+  if (/(^| )--(effort|settings)\b/.test(all) || c.env?.CLAUDE_CODE_EFFORT_LEVEL) throw new Trouble('The level belongs into effort, not into the arguments, the settings or the surroundings of a role: there it would escape the ceiling.');
+  const odd = Object.keys(c.roles).filter((k) => !LEVELS.includes(c.effort[k])); if (odd.length) throw new Trouble(`${file}: effort says nothing valid for ${odd.join(', ')}. Levels: ${LEVELS.join(', ')}.`);
   if (!path.isAbsolute(c.program) || /\.(cmd|bat|ps1)$/i.test(c.program)) throw new Trouble(`program: ${WHAT.program[1]}.`);
   return c;
 }
@@ -103,16 +110,35 @@ class Keeper {
     }
     return '';
   }
-  hand(name, text, role) {
+  // An unreadable ceiling counts as the lowest one: working too modestly can be put right, working above the leader can't.
+  ceiling() { const e = readJson(path.resolve(this.dir, this.config.ceiling), null)?.effort; return LEVELS.includes(e) ? e : LEVELS[0]; }
+  level(m) { return lower(m.effort || this.config.effort[m.role], this.ceiling()); }
+  // Everything said before stays as it is, so the warm part stays warm. It counts from the next message on; whoever works
+  // above a ceiling that has just come down gets one at once.
+  tune(m, l) {
+    const top = this.ceiling(), to = this.level(m); if (l.level === to && l.top === top) return;
+    const above = LEVELS.indexOf(l.level) > LEVELS.indexOf(top); l.level = to; l.top = top; m.level = to;
+    l.child.stdin.write(`${JSON.stringify({ type: 'control_request', request_id: crypto.randomUUID(), request: { subtype: 'apply_flag_settings', settings: { effortLevel: to, maxEffortLevel: top } } })}\n`);
+    if (above && m.state === 'working') { l.nudge = crypto.randomUUID(); l.child.stdin.write(`${JSON.stringify({ type: 'user', uuid: l.nudge, message: { role: 'user', content: 'Go on.' } })}\n`); }
+    this.save();
+  }
+  effort(name, level) {
+    const m = this.minds[name]; if (!m) throw new Trouble(`Nobody is called ${name}.`);
+    if (!LEVELS.includes(level)) throw new Trouble(`Levels: ${LEVELS.join(', ')}.`);
+    m.effort = level; const l = this.live.get(name); if (l) this.tune(m, l); this.save(); const is = this.level(m);
+    return `${name} works at ${is} from the next message on${is === level ? '' : `, not at ${level}, because the leader works at ${this.ceiling()}`}.`;
+  }
+  hand(name, text, role, effort) {
     if (!/^[\p{L}][\p{L}\d .'’-]{0,79}$/u.test(name || '')) throw new Trouble('A name starts with a letter and has letters, digits, spaces, dots, dashes or apostrophes.');
     if (!text?.trim()) throw new Trouble('Say what the work is.');
     const off = this.off(); if (off) throw new Trouble(`Everything is switched off since ${off.at || 'a while'}. Only the human's word turns it on again: on.`);
     const c = this.settle(); if (this.wrong) throw new Trouble(this.wrong);
+    if (effort !== undefined && !LEVELS.includes(effort)) throw new Trouble(`Levels: ${LEVELS.join(', ')}.`);
     let m = this.minds[name];
     if (!m) { if (!c.roles[role]) throw new Trouble(`${name} is new here. Give a role: ${Object.keys(c.roles).join(', ')}.`); m = this.minds[name] = { role, id: crypto.randomUUID(), born: false, state: 'banked', jobs: [], uses: 0 }; }
     else if (role && role !== m.role) throw new Trouble(`${name} is a ${m.role}. A role stays, because the cache and the character hang on it.`);
     if (['stopped', 'down', 'cut'].includes(m.state)) { this.goOn(m); m.state = 'banked'; }
-    m.jobs.push({ id: crypto.randomUUID(), text, at: Date.now(), sent: false }); m.uses += 1; m.crashes = 0; m.task = cut(text);
+    m.jobs.push({ id: crypto.randomUUID(), text, at: Date.now(), sent: false }); m.uses += 1; m.crashes = 0; m.task = cut(text); if (effort) m.effort = effort;
     this.save(); this.pump();
     return `${name} ${m.state === 'working' ? 'has it' : `gets it as soon as possible (${m.why || 'starting'})`}`;
   }
@@ -129,16 +155,16 @@ class Keeper {
     }
   }
   send(name, m) {
-    const l = this.live.get(name) || this.start(name, m);
+    const l = this.live.get(name) || this.start(name, m); this.tune(m, l);
     for (const j of m.jobs) if (!j.sent) { l.child.stdin.write(`${JSON.stringify({ type: 'user', uuid: j.id, message: { role: 'user', content: j.text } })}\n`); j.sent = true; }
     clearTimeout(l.rest); m.state = 'working'; m.why = ''; m.since = Date.now(); this.save();
   }
   start(name, m) {
-    const c = this.config, args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages', '--permission-mode', c.permission, '--permission-prompts', 'none', ...(m.born ? ['--resume', m.id] : ['--session-id', m.id]), ...c.roles[m.role]];
+    const c = this.config, level = this.level(m), top = this.ceiling(), args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages', '--permission-mode', c.permission, '--permission-prompts', 'none', '--effort', level, '--settings', JSON.stringify({ maxEffortLevel: top }), ...(m.born ? ['--resume', m.id] : ['--session-id', m.id]), ...c.roles[m.role]];
     // The leading app hands its own sign-in and settings down to what it starts. A mind uses the ones of this machine.
     const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC)/i.test(k)));
     const child = spawn(c.program, args, { cwd: c.project, env: { ...env, ...c.env, HARNESS_MIND: name, HARNESS_ROLE: m.role }, detached: !WINDOWS, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-    const l = { child, err: '' }; this.live.set(name, l); m.pid = child.pid; m.began = child.pid ? began(child.pid) : null;
+    const l = { child, err: '', level, top }; m.level = level; this.live.set(name, l); m.pid = child.pid; m.began = child.pid ? began(child.pid) : null;
     child.stdin.on('error', () => {}); child.stderr.on('data', (d) => { l.err = (l.err + d).slice(-2000); });
     let rest = ''; child.stdout.setEncoding('utf8');
     child.stdout.on('data', (d) => { rest += d; let i; while ((i = rest.indexOf('\n')) >= 0) { const line = rest.slice(0, i); rest = rest.slice(i + 1); let e; try { e = JSON.parse(line); } catch { continue; } this.heard(name, m, l, e); } });
@@ -149,10 +175,11 @@ class Keeper {
     if (this.live.get(name) !== l) return;
     if (e.type === 'assistant' && !m.born) { m.born = true; this.save(); }
     if (e.type === 'assistant' && !e.parent_tool_use_id) {
-      const u = e.message?.usage; if (u) m.power = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+      const u = e.message?.usage; if (u) m.size = (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
       const steps = (e.message?.content || []).flatMap((b) => (b.type === 'tool_use' ? [{ at: Date.now(), text: stepText(b) }] : b.type === 'text' && b.text.trim() ? [{ at: Date.now(), text: cut(b.text) }] : []));
       if (steps.length) { m.steps = this.config.trail ? [...(m.steps || []), ...steps].slice(-this.config.trail) : []; this.save(); }
     }
+    if (e.type === 'user' && e.isReplay && e.uuid === l.nudge) l.nudged = true;
     if (e.type === 'user' && e.isReplay) { const j = m.jobs.find((x) => x.id === e.uuid); if (j && !j.taken) { j.taken = true; m.born = true; if (m.state !== 'working') m.state = 'working'; this.save(); } }
     if (e.type === 'rate_limit_event') writeWhole(this.at('limits.json'), JSON.stringify({ at: Date.now(), ...e.rate_limit_info }));
     if (e.type !== 'result') return;
@@ -160,6 +187,7 @@ class Keeper {
     const done = m.jobs.filter((j) => j.taken); m.jobs = m.jobs.filter((j) => !j.taken); m.crashes = 0;
     m.state = m.jobs.some((j) => j.sent) ? 'working' : 'primed'; m.last = Date.now();
     m.spent = this.spend(m, l, e); this.save();
+    const only = l.nudged && !done.length; l.nudged = false; if (only) { this.pump(); return; } // an answer to nothing but "Go on."
     this.tell(name, e.is_error ? 'failed' : 'report', String(e.result ?? e.errors?.join('\n') ?? ''), { role: m.role, jobs: done.map((j) => j.id), turns: e.num_turns, ...(e.permission_denials?.length ? { denied: e.permission_denials.map((p) => p.tool_name) } : {}), usage: e.usage && { fresh: e.usage.input_tokens, written: e.usage.cache_creation_input_tokens, read: e.usage.cache_read_input_tokens, out: e.usage.output_tokens }, cost: e.total_cost_usd });
     if (m.state === 'primed' && this.config.rest) l.rest = setTimeout(() => { if (m.state === 'primed') this.end(name, 'banked'); }, this.config.rest * 6e4);
     this.pump();
@@ -221,7 +249,7 @@ class Keeper {
   }
   list() {
     const now = Date.now(), ago = (t) => { const s = Math.round((now - t) / 1000); return s < 90 ? `${s} s` : `${Math.round(s / 60)} min`; }, off = this.off();
-    return { off: off || null, wrong: this.wrong || '', unread: this.mail.filter((x) => x.n > this.read).length, minds: Object.entries(this.minds).map(([name, m]) => ({ name, role: m.role, state: m.state, for: m.state === 'working' ? ago(m.since) : m.last ? ago(m.last) : '', open: m.jobs.length, ...(m.why ? { why: m.why } : {}), ...(m.crashes ? { crashes: m.crashes } : {}), uses: m.uses, id: m.id, pid: m.pid || null })) };
+    return { off: off || null, wrong: this.wrong || '', unread: this.mail.filter((x) => x.n > this.read).length, minds: Object.entries(this.minds).map(([name, m]) => ({ name, role: m.role, effort: m.level, state: m.state, for: m.state === 'working' ? ago(m.since) : m.last ? ago(m.last) : '', open: m.jobs.length, ...(m.why ? { why: m.why } : {}), ...(m.crashes ? { crashes: m.crashes } : {}), uses: m.uses, id: m.id, pid: m.pid || null })) };
   }
   async news(seconds, signal) {
     const fresh = () => this.mail.filter((x) => x.n > this.read);
@@ -239,7 +267,7 @@ function serve(dir) {
   if (fs.existsSync(path.join(dir, 'off.json'))) { fs.rmSync(lock, { force: true }); return process.exit(4); }
   closeFolder(dir);
   const k = new Keeper(dir), key = crypto.randomBytes(32).toString('hex'), want = Buffer.from(`Bearer ${key}`); let port = 0;
-  const actions = { hand: (a) => k.hand(a.name, a.text, a.role), list: () => k.list(), news: (a, s) => k.news(Number(a.wait) || 0, s), stop: (a) => k.stop(a.name), ping: () => 'here' };
+  const actions = { hand: (a) => k.hand(a.name, a.text, a.role, a.effort), effort: (a) => k.effort(a.name, a.level), list: () => k.list(), news: (a, s) => k.news(Number(a.wait) || 0, s), stop: (a) => k.stop(a.name), ping: () => 'here' };
   const server = http.createServer((q, r) => {
     const say = (code, o) => { if (r.destroyed) return; r.writeHead(code, { 'content-type': 'application/json' }); r.end(JSON.stringify(o)); };
     // Web pages can reach local ports too. They send an Origin or a foreign Host, and none of them knows the key.
@@ -253,7 +281,7 @@ function serve(dir) {
   server.requestTimeout = 0;
   server.listen(0, '127.0.0.1', () => { port = server.address().port; writeWhole(path.join(dir, 'door.json'), JSON.stringify({ port, key, ...me })); k.recover(); k.pump(); });
   // Looks again because the pace, the memory and the switch change without telling anybody.
-  const beat = setInterval(async () => { if (k.off()) { clearInterval(beat); await k.quit(); fs.rmSync(path.join(dir, 'door.json'), { force: true }); fs.rmSync(lock, { force: true }); process.exit(4); } k.pump(); }, 1000);
+  const beat = setInterval(async () => { if (k.off()) { clearInterval(beat); await k.quit(); fs.rmSync(path.join(dir, 'door.json'), { force: true }); fs.rmSync(lock, { force: true }); process.exit(4); } k.pump(); if (!k.wrong) for (const [n, l] of k.live) if (!l.ending) k.tune(k.minds[n], l); }, 1000);
   return undefined;
 }
 // Starts the keeper again if it breaks. Ends when it was switched off, or when another one is already there.
@@ -311,22 +339,23 @@ export function look(dir) {
   const f = (n, d) => readJson(path.join(dir, n), d), off = f('off.json', null) || (fs.existsSync(path.join(dir, 'off.json')) ? {} : null), k = f('keeper.lock', null), upTo = f('read.json', { upTo: 0 }).upTo;
   let c = {}, wrong = ''; try { c = configOf(dir); } catch (e) { wrong = e.message; }
   let mail = []; try { mail = fs.readFileSync(path.join(dir, 'mail.jsonl'), 'utf8').split('\n').flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } }); } catch { /* no reports yet */ }
-  const minds = Object.entries(f('minds.json', {})).map(([name, m]) => ({ name, role: m.role, state: ['working', 'primed', 'orphan'].includes(m.state) && !(m.pid && alive(m.pid)) ? 'broken off' : m.state, task: m.task || null, step: m.steps?.at(-1) || null, steps: m.steps || [], since: m.since || null, last: m.last || null, open: m.jobs.length, why: m.why || null, crashes: m.crashes || 0, uses: m.uses, power: m.power || null, spent: m.spent || null, report: mail.findLast((x) => x.name === name)?.text ?? null, pid: m.pid || null, id: m.id }));
-  return { at: Date.now(), on: !off, offSince: off?.at || null, keeper: Boolean(k?.pid && alive(k.pid)), wrong, most: c.most ?? null, pace: c.pace ? f(c.pace, null) : null, limits: f('limits.json', null), unread: mail.filter((x) => x.n > upTo).length, minds };
+  const minds = Object.entries(f('minds.json', {})).map(([name, m]) => ({ name, role: m.role, state: ['working', 'primed', 'orphan'].includes(m.state) && !(m.pid && alive(m.pid)) ? 'broken off' : m.state, task: m.task || null, step: m.steps?.at(-1) || null, steps: m.steps || [], since: m.since || null, last: m.last || null, open: m.jobs.length, why: m.why || null, crashes: m.crashes || 0, uses: m.uses, size: m.size || null, effort: m.level || null, wanted: m.effort || null, spent: m.spent || null, report: mail.findLast((x) => x.name === name)?.text ?? null, pid: m.pid || null, id: m.id }));
+  return { at: Date.now(), on: !off, offSince: off?.at || null, keeper: Boolean(k?.pid && alive(k.pid)), wrong, ceiling: readJson(path.resolve(dir, c.ceiling || '.none'), null)?.effort ?? null, most: c.most ?? null, pace: c.pace ? f(c.pace, null) : null, limits: f('limits.json', null), unread: mail.filter((x) => x.n > upTo).length, minds };
 }
 export function on(dir) { fs.rmSync(path.join(dir, 'off.json'), { force: true }); return 'On. Minds that were stopped wait until they are handed work.'; }
-export const show = (l) => [l.off ? 'Switched off.' : '', l.wrong, ...l.minds.map((m) => `${m.name} (${m.role}): ${m.state}${m.for ? ` ${m.for}` : ''}${m.open ? `, ${m.open} open` : ''}${m.why ? `, waits: ${m.why}` : ''}${m.crashes ? `, crashed ${m.crashes} times` : ''}`), l.unread ? `${l.unread} unread` : ''].filter(Boolean).join('\n') || 'Nobody yet.';
+export const show = (l) => [l.off ? 'Switched off.' : '', l.wrong, ...l.minds.map((m) => `${m.name} (${m.role}${m.effort ? `, ${m.effort}` : ''}): ${m.state}${m.for ? ` ${m.for}` : ''}${m.open ? `, ${m.open} open` : ''}${m.why ? `, waits: ${m.why}` : ''}${m.crashes ? `, crashed ${m.crashes} times` : ''}`), l.unread ? `${l.unread} unread` : ''].filter(Boolean).join('\n') || 'Nobody yet.';
 
 async function main([what, folder, ...rest]) {
   const dir = folder && path.resolve(folder), flag = (n) => { const i = rest.indexOf(`--${n}`); return i < 0 ? undefined : rest.splice(i, 2)[1]; };
-  if (!dir || !fs.existsSync(dir)) throw new Trouble('Write: node keeper.mjs run|hand|list|look|news|stop|off|on <folder> ...');
+  if (!dir || !fs.existsSync(dir)) throw new Trouble('Write: node keeper.mjs run|hand|effort|list|look|news|stop|off|on <folder> ...');
   if (what === 'serve') return serve(dir);
   if (what === 'guard') return guard(dir);
   if (what === 'off') return console.log(await off(dir));
   if (what === 'on') return console.log(on(dir));
   if (what === 'look') return console.log(JSON.stringify(look(dir)));
   if (what === 'run') return console.log((await call(dir, { do: 'ping' })) && 'The keeper runs.');
-  if (what === 'hand') { const role = flag('role'); return console.log(await call(dir, { do: 'hand', name: rest[0], text: rest[1], role })); }
+  if (what === 'hand') { const role = flag('role'), effort = flag('effort'); return console.log(await call(dir, { do: 'hand', name: rest[0], text: rest[1], role, effort })); }
+  if (what === 'effort') return console.log(await call(dir, { do: 'effort', name: rest[0], level: rest[1] }));
   if (what === 'stop') return console.log(await call(dir, { do: 'stop', name: rest[0] }));
   if (what === 'list') return console.log(show(await call(dir, { do: 'list' })));
   if (what === 'news') { const all = await call(dir, { do: 'news', wait: flag('wait') }); return console.log(all.map((m) => `[${m.name}, ${m.what}]\n${m.text}${m.denied ? `\nNot permitted: ${m.denied.join(', ')}` : ''}`).join('\n\n') || 'Nothing new.'); }

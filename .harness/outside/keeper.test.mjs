@@ -8,9 +8,9 @@ const flat = (b) => JSON.stringify(b.messages), alive = (p) => Boolean(began(p))
 async function house(steps = 6, change = {}) {
   const top = fs.mkdtempSync(path.join(os.tmpdir(), 'keeper-')), dir = path.join(top, 'keeper'), project = path.join(top, 'project'), log = path.join(top, 'log.jsonl'); fs.mkdirSync(dir); fs.mkdirSync(project);
   const slow = (i) => ({ tool: 'Bash', input: { command: `sleep 0.4; echo step ${i}` } }), mock = await startMock({ scenario: { roles: { mind: 'MIND' }, mind: [...Array.from({ length: steps }, (_, i) => slow(i)), { say: 'FINISHED' }] }, logFile: log, project });
-  const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, back: true, trail: 3, letter: 64, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
-  const set = (o) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(Object.assign(config, o))); set({});
-  const h = { top, dir, set, ask: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.role === 'mind') : []), hand: (name, text = 'MIND long job', role = 'worker') => call(dir, { do: 'hand', name, text, role }), who: async (n) => (await call(dir, { do: 'list' })).minds.find((m) => m.name === n), news: (wait = 25) => call(dir, { do: 'news', wait }), file: (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) };
+  const config = { program: PROGRAM, project, permission: 'acceptEdits', most: 5, memory: 100, rest: 0, tries: 2, pause: 0.2, grace: 5, back: true, trail: 3, letter: 64, ceiling: 'leader.json', effort: { worker: 'medium', odd: 'low' }, roles: { worker: ['--model', 'claude-haiku-5-5', '--setting-sources', '', '--strict-mcp-config', '--tools', 'Bash', '--allowedTools', 'Bash'], odd: ['--no-such-flag'] }, env: { CLAUDE_CONFIG_DIR: path.join(top, 'app'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${mock.port}`, ANTHROPIC_API_KEY: 'dummy', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', IS_SANDBOX: '1' }, ...change };
+  const set = (o) => fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify(Object.assign(config, o))); set({}); const leader = (effort) => fs.writeFileSync(path.join(dir, 'leader.json'), JSON.stringify({ effort })); leader('high');
+  const h = { top, dir, set, leader, ask: () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((r) => r.role === 'mind') : []), hand: (name, text = 'MIND long job', role = 'worker') => call(dir, { do: 'hand', name, text, role }), who: async (n) => (await call(dir, { do: 'list' })).minds.find((m) => m.name === n), news: (wait = 25) => call(dir, { do: 'news', wait }), file: (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) };
   h.at = (n, count) => until(() => h.ask().filter((r) => flat(r.body).includes(n)).length >= count, `${n} at step ${count}`);
   used.push(async () => { await off(dir); mock.close(); fs.rmSync(top, { recursive: true, force: true }); }); return h;
 }
@@ -77,8 +77,17 @@ describe('keeper', { concurrency: 4 }, () => {
   test('a display sees every step, also when the keeper hangs or is off', async () => {
     const h = await house(6); assert.deepEqual(look(h.dir).minds, []); assert.equal(look(h.dir).keeper, false, 'looking starts nobody');
     await h.hand('Ada'); await h.at('MIND', 3); const k = h.file('door.json').pid; process.kill(k, 'SIGSTOP'); let v = look(h.dir); assert.equal(v.minds[0].state, 'working'); assert.match(v.minds[0].step.text, /Bash: sleep/); assert.equal(v.minds[0].task, 'MIND long job'); process.kill(k, 'SIGCONT');
-    await h.news(); v = look(h.dir).minds[0]; assert.equal(v.state, 'primed'); assert.equal(v.report, 'FINISHED'); assert.equal(v.steps.length, 3); assert.ok(v.power > 0 && v.spent.out > 0);
+    await h.news(); v = look(h.dir).minds[0]; assert.equal(v.state, 'primed'); assert.equal(v.report, 'FINISHED'); assert.equal(v.steps.length, 3); assert.ok(v.size > 0 && v.spent.out > 0);
     await off(h.dir); v = look(h.dir); assert.equal(v.on, false); assert.equal(v.keeper, false); assert.equal(v.minds[0].state, 'banked');
+  });
+  test('effort changes while a mind lives, everything said before stays, and nobody works above the leader', async () => {
+    const h = await house(8), level = () => h.ask().at(-1).body.output_config.effort, said = () => h.ask().at(-1).body.messages.filter((m) => m.output_config).map((m) => m.output_config.effort).join('>');
+    await h.hand('Ada'); await h.at('MIND', 2); assert.equal(level(), 'medium'); assert.match(await call(h.dir, { do: 'effort', name: 'Ada', level: 'max' }), /works at high .* not at max/);
+    h.leader('low'); await until(() => level() === 'low', 'the ceiling reaches a mind at work'); assert.equal(said(), 'medium>low'); assert.equal(look(h.dir).minds[0].effort, 'low');
+    const all = await h.news(); await nap(1500); all.push(...await h.news(0)); assert.equal(all.length, 1, 'the ceiling makes no report of its own');
+    h.leader('high'); const { pid } = await h.who('Ada'); await h.hand('Ada', 'MIND more'); await h.news(); assert.equal(level(), 'high'); assert.equal((await h.who('Ada')).pid, pid);
+    fs.rmSync(path.join(h.dir, 'leader.json')); await h.hand('Ada', 'MIND again'); await h.news(); assert.equal(level(), 'low', 'an unknown ceiling is the lowest');
+    h.set({ roles: { worker: ['--effort', 'max'], odd: [] } }); assert.throws(() => configOf(h.dir), /escape the ceiling/);
   });
   test('a reader that leaves takes no news along', async () => {
     const h = await house(3); await h.hand('Ada'); const c = new AbortController(), lost = call(h.dir, { do: 'news', wait: 20 }, { signal: c.signal }); await nap(300); c.abort(); await assert.rejects(lost); assert.equal((await h.news())[0].text, 'FINISHED');
