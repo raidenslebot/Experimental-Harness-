@@ -54,7 +54,7 @@ export function kept(key, files, make) {
 }
 export const keptJson = (file, fallback = null) => kept(`json ${file}`, file, () => readJson(file, fallback));
 
-const logs = new Map(), TAIL = 256;
+const logs = new Map(), TAIL = 256, PIECE = 2 ** 26;
 function readPart(file, from, to) {
   const fd = fs.openSync(file, 'r');
   try { const b = Buffer.alloc(to - from); let n = 0; while (n < b.length) { const got = fs.readSync(fd, b, n, b.length - n, from + n); if (!got) break; n += got; } return b.subarray(0, n); } finally { fs.closeSync(fd); }
@@ -77,8 +77,15 @@ export function readLines(file) {
   if (l && l.sign === sign(s)) return all(l);
   const grown = l && l.ino === s.ino && s.size > l.size && readPart(file, Math.max(0, l.end - TAIL), l.end).equals(l.tail);
   if (!grown) l = { rows: [], end: 0 };
-  const part = readPart(file, l.end, s.size), stop = part.lastIndexOf(10) + 1;
-  for (const line of part.subarray(0, stop).toString('utf8').replace(/^\uFEFF/, '').split('\n')) if (line.trim()) for (const o of objects(line)) l.rows.push(o);
+  // In pieces, because no text can be longer than 512 MB, and a few long logs pasted into messages come to more than that.
+  let part, stop;
+  for (let size = PIECE; ; l.end += stop) {
+    part = readPart(file, l.end, Math.min(s.size, l.end + size)); stop = part.lastIndexOf(10) + 1; const ends = l.end + part.length >= s.size;
+    if (!stop && !ends) { size *= 2; continue; }
+    for (const line of part.subarray(0, stop).toString('utf8').replace(/^\uFEFF/, '').split('\n')) if (line.trim()) for (const o of objects(line)) l.rows.push(o);
+    if (ends) break;
+    size = PIECE;
+  }
   // A last line without its line end may still be growing: it counts now and is read again next time.
   const rest = part.subarray(stop).toString('utf8');
   l.end += stop; l.last = object(rest);

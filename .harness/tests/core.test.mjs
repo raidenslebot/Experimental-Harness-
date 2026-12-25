@@ -80,3 +80,10 @@ test('patterns match names as they are written', () => {
 test('a line is cut the way a shell does it', () => {
   for (const [line, parts] of [['find  a.b --in src', ['find', 'a.b', '--in', 'src']], ['learn "say \\"hi\\" now" --id x', ['learn', 'say "hi" now', '--id', 'x']], ["why it's 'a b' c", ['why', "it's", 'a b', 'c']], ['map "C:\\Some Folder\\" --budget 100', ['map', 'C:\\Some Folder\\', '--budget', '100']], ['show C:\\a\\b.cs:12', ['show', 'C:\\a\\b.cs:12']], ['now ""', ['now', '']]]) assert.deepEqual(splitLine(line), parts);
 });
+test('a log is read whole, however long it is and wherever a piece of it ends', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h-long-')), file = path.join(dir, 'log.jsonl'); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Lines of a few MB with letters of two bytes, and one that is longer than a piece.
+  const long = (n, mb) => `${JSON.stringify({ n, text: 'ü'.repeat(mb * 5e5) })}\n`; for (let n = 0; n < 24; n += 1) fs.appendFileSync(file, long(n, n === 11 ? 70 : 3)); fs.appendFileSync(file, '{"n":24,"te');
+  const rows = readLines(file); assert.deepEqual(rows.map((r) => r.n), Array.from({ length: 24 }, (_, i) => i)); assert.ok(rows.every((r) => /^ü+$/.test(r.text))); assert.equal(rows[11].text.length, 35e6);
+  fs.appendFileSync(file, 'xt":"end"}\n{"n":25}'); assert.deepEqual(readLines(file).slice(24).map((r) => r.n), [24, 25]);
+});
