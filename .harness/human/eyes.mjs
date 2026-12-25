@@ -9,11 +9,13 @@ import { PROJECT_FILE } from '../core/config.mjs';
 export const DIR = path.join(LEDGER, 'eyes'), SHOWN = path.join(STATE, 'eyes');
 const PLACED = path.join(DIR, 'placed');
 const RETURNED = path.join(DIR, 'returned.jsonl'), MARKS = path.join(DIR, 'marks.jsonl'), VERDICTS = path.join(DIR, 'verdicts.jsonl'), ASKS = path.join(DIR, 'asks');
+const SAMPLES = path.join(DIR, 'samples.jsonl');
 const PICTURE = /\.(png|jpe?g|gif|webp|svg|html?)$/i;
 export const isPicture = (f) => PICTURE.test(String(f));
 export const settings = () => readJson(PROJECT_FILE, {})?.eyes || {};
 export const marks = () => readLines(MARKS);
-export const gated = () => marks().length > 0;
+// The gate is on as soon as the project declares states or records for what is shown, even before any mark. Nothing declared means silence.
+export const gated = () => marks().length > 0 || (settings().states || []).length > 0 || (settings().records || []).length > 0;
 // A verdict whose key has a valid no is left out: a no beats a yes.
 export const passing = () => { const v = readLines(VERDICTS), noKeys = new Set(v.filter((x) => !x.pass).map((x) => x.key)); return new Set(v.filter((x) => x.pass && !noKeys.has(x.key)).flatMap((x) => x.shas)); };
 export const markShas = () => new Set(marks().map((m) => m.sha));
@@ -21,10 +23,14 @@ export const fileSha = (f) => sha(fs.readFileSync(f));
 const at = (f) => path.resolve(ROOT, String(f));
 // A made-up or sample picture is known by its name, by a name the project declares, or by a record beside it that says so. It never counts.
 const SAMPLE = /(^|[\\/_.\-])(sample|samples|example|mock|fake|dummy|placeholder|demo)([\\/_.\-]|$)/i;
+// A sample is also known by its bytes: once one was refused, a renamed or moved copy of the same bytes is a sample too.
+const sampleSha = (f) => { const p = at(f); return fs.existsSync(p) ? fileSha(p) : null; };
+const knownSample = (f) => { const h = sampleSha(f); return !!h && readLines(SAMPLES).some((x) => x.sha === h); };
 export const isSample = (f) => {
   const p = at(f), named = settings().sample ? new RegExp(settings().sample, 'i') : null;
-  return SAMPLE.test(String(f)) || !!(named && named.test(String(f))) || !!readJson(`${p}.record.json`, null)?.sample;
+  return SAMPLE.test(String(f)) || !!(named && named.test(String(f))) || !!readJson(`${p}.record.json`, null)?.sample || knownSample(f);
 };
+const noteSample = (f) => { const h = sampleSha(f); if (h && !knownSample(f)) { fs.mkdirSync(DIR, { recursive: true }); appendLine(SAMPLES, { sha: h, file: rel(at(f)), at: now() }); } };
 // When the project declares records folders, a picture counts only from inside one of them. Nothing declared means silence.
 export const outsideRecords = (f) => {
   const dirs = settings().records || [];
@@ -38,7 +44,7 @@ export function mark(file, score, note = '') {
   if (!Number.isInteger(s) || s < 0 || s > 10) return 'The score is a whole number from 0 to 10.';
   const f = path.resolve(ROOT, file);
   if (!fs.existsSync(f)) return `${file} is not there.`;
-  if (isSample(file)) return `${file} is made up or a sample, so it does not count as a mark.`;
+  if (isSample(file)) { noteSample(file); return `${file} is made up or a sample, so it does not count as a mark.`; }
   const h = fileSha(f);
   fs.mkdirSync(DIR, { recursive: true });
   fs.copyFileSync(f, path.join(DIR, `${h}${path.extname(f)}`));
@@ -61,7 +67,7 @@ export function ask(news, of) {
   for (const s of states) if (!fs.existsSync(at(news[s])) || !isPicture(news[s])) return { refuse: `${news[s]} is not a picture of ${s}.` };
   for (const s of states) {
     const f = news[s];
-    if (isSample(f)) return { refuse: `${f} is made up or a sample, so it does not count for ${s}. Ask with a picture taken from a real record.` };
+    if (isSample(f)) { noteSample(f); return { refuse: `${f} is made up or a sample, so it does not count for ${s}. Ask with a picture taken from a real record.` }; }
     if (outsideRecords(f)) return { refuse: `${f} is not from a real record of ${s}: it lies outside the records folders of this project.` };
   }
   for (const f of of) if (!fs.existsSync(at(f))) return { refuse: `${f} is not there.` };

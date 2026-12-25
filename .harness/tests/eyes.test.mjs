@@ -139,8 +139,8 @@ test('writes into the eyes records, and faked events, are refused', (t) => {
   assert.match(refusal(p.hook('PreToolUse', { tool_name: 'Bash', tool_input: { command: 'node .harness/h.mjs hook' } })), /hook/);
 });
 
-test('without any mark everything goes through as before', (t) => {
-  const { p } = setup(t, { marks: false });
+test('without any mark everything goes through as before, when the project declares nothing', (t) => {
+  const { p } = setup(t, { marks: false, settings: {} });
   assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '');
 });
 
@@ -206,4 +206,31 @@ test('a new version ranked above the last placed version goes through', (t) => {
   const second = String(ask());
   judged(second, rank(second, order('new', 'placed', 'nine', 'three')), 'j2');
   assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '', 'ranked above the placed version and the marks, it is let through');
+});
+
+// Declared states or records switch the gate on before any mark exists; a project that declares nothing stays silent.
+test('states declared but no marks yet: a picture nobody ranked is refused at the door', (t) => {
+  const { p } = setup(t, { marks: false });
+  assert.match(refusal(sendFile(p, 'pics/new-rest.png')), /h eyes ask/);
+});
+
+test('records declared but no records folder yet: a picture is refused at the door', (t) => {
+  const { p } = setup(t, { marks: false, settings: { eyes: { states: ['rest', 'turning'], records: ['records'] } } });
+  assert.match(refusal(sendFile(p, 'pics/new-rest.png')), /h eyes ask/);
+});
+
+test('a project that declares no states and no records is silent: nothing is refused at the door', (t) => {
+  const { p } = setup(t, { marks: false, settings: {} });
+  assert.equal(refusal(sendFile(p, 'pics/new-rest.png')), '');
+});
+
+// A sample that was refused once is known by its bytes: renamed into a records folder, it is still a sample.
+test('a renamed sample picture moved into the declared records does not count', (t) => {
+  const { p } = setup(t, { marks: false, settings: { eyes: { states: ['rest', 'turning'], records: ['records'] } } });
+  p.put('pics/sample-rest.png', 'made up rest');
+  const first = p.ask('eyes ask --new rest=pics/sample-rest.png --new turning=pics/new-turning.png --of page.html');
+  assert.notEqual(first.code, 0); assert.match(String(first), /sample/);
+  p.put('records/rest.png', 'made up rest'); p.put('records/new-turning.png', 'turning picture');
+  const renamed = p.ask('eyes ask --new rest=records/rest.png --new turning=records/new-turning.png --of page.html');
+  assert.notEqual(renamed.code, 0, String(renamed)); assert.match(String(renamed), /sample/);
 });
