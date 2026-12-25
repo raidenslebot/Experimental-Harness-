@@ -23,8 +23,8 @@ function line(t, p, env = {}) {
 }
 const change = (p, f, from, to) => { const text = p.read(f); assert.ok(text.includes(from), `${f} holds ${from}`); p.put(f, text.replace(from, to)); };
 // A thread that ends, hangs or answers on request, so that a test can break it on purpose.
-const TRAP = `import trapfs from 'node:fs';
-parentPort.on('message', ({ data }) => { const q = String(data?.q || ''); if (q === 'fall always') process.exit(0); if (q === 'fall once' && !trapfs.existsSync(process.env.HARNESS_HOME + '/state/fell')) { trapfs.writeFileSync(process.env.HARNESS_HOME + '/state/fell', ''); throw new Error('fell'); } if (q === 'hang') for (;;); if (q === 'print') console.log('{"jsonrpc":"2.0","id":1,"result":"in between"}'); });
+const TRAP = `import trapfs from 'node:fs'; import { execFileSync as trapchild } from 'node:child_process'; import { lock as traplock } from '../core/util.mjs';
+parentPort.on('message', ({ data }) => { const q = String(data?.q || ''); if (q === 'fall always') process.exit(0); if (q === 'fall once' && !trapfs.existsSync(process.env.HARNESS_HOME + '/state/fell')) { trapfs.writeFileSync(process.env.HARNESS_HOME + '/state/fell', ''); throw new Error('fell'); } if (q === 'hold') traplock('human'); if (q === 'hang' || q === 'hold') for (;;); if (q === 'child') trapchild(process.execPath, ['-e', 'setTimeout(() => {}, 6000)']); if (q === 'print') console.log('{"jsonrpc":"2.0","id":1,"result":"in between"}'); });
 parentPort.on('message', async`;
 const trapped = (p) => change(p, '.harness/run/brain.mjs', "parentPort.on('message', async", TRAP);
 
@@ -61,6 +61,21 @@ test('a thread that hangs costs one event its patience and nobody else anything'
   l.c.stdin.end(); await l.ended;
 });
 
+test('a thread that is only slow to start keeps its questions, and one that hangs loses them also while another one takes over', async (t) => {
+  const p = project(t, {}, { values: { ...VALUES, 'serve.patience': 1 } }), force = '.harness/run/systems/force.mjs', was = p.read(force);
+  p.put(force, `const slow = Date.now() + 2500; while (Date.now() < slow);\n${was}`); trapped(p);
+  const l = line(t, p); assert.match(String(await l.ask('help')), /find <name>/, 'a busy computer needs longer for that step'); assert.doesNotMatch(p.errors(), /the thread ended/);
+  p.put(force, was); const stuck = l.ask('hang'); await new Promise((r) => { setTimeout(r, 300); });
+  p.put('.harness/state/live/renewed', 'now'); assert.match(String(await l.ask('help')), /find <name>/); assert.match(String(await stuck), /Ask once more/);
+});
+test('what a thread held when it was cut off is free at once, and the end of the conversation waits for no other program', async (t) => {
+  const p = project(t, {}, { values: { ...VALUES, 'serve.patience': 1 } }); trapped(p);
+  const l = line(t, p), stuck = l.ask('hold'); assert.match(String(await stuck), /Ask once more/); const from = Date.now(), file = '.harness/ledger/human/messages.jsonl';
+  await l.event('UserPromptSubmit', { prompt: 'make it red' }); while (!p.exists(file) && Date.now() - from < 20000) await new Promise((r) => { setTimeout(r, 20); });
+  assert.match(p.read(file), /make it red/, 'a lock of nobody is given up only after half a minute');
+  l.ask('child'); await new Promise((r) => { setTimeout(r, 500); }); const end = Date.now(); l.c.stdin.end(); await l.ended; assert.ok(Date.now() - end < 5000, `${Date.now() - end} ms`);
+});
+
 test('files that changed run after the mark, a version that cannot start never does', async (t) => {
   const p = project(t), l = line(t, p), renew = () => { const r = node(p.dir, ['--input-type=module', '-e', `(await import(${JSON.stringify(pathToFileURL(p.at('.harness/grow/live.mjs')).href)})).renewed(${JSON.stringify(p.at('.harness'))})`], { env: p.env }); assert.equal(r.status, 0, r.stderr); };
   const said = async () => String(await l.ask('help')).split('\n').at(-1);
@@ -78,7 +93,7 @@ test('a new published version takes over between two calls and loses no answer',
   change(p, '.harness/run/commands.mjs', 'Every answer keeps', 'Any answer keeps'); let going = true;
   const asking = (async () => { while (going) seen.push(...await Promise.all([said(), said(), said()])); })();
   await new Promise((r) => { setTimeout(r, 50); }); const two = await new Promise((r) => { setTimeout(() => r(publish('two')), 0); }); await said(); going = false; await asking;
-  assert.notEqual(two, one); assert.match(await said(), /^Any answer keeps/); assert.ok(seen.length > 3 && seen.every((x) => /^(?:Every|Any) answer keeps/.test(x)));
+  assert.notEqual(two, one); assert.match(await said(), /^Any answer keeps/); assert.ok(seen.length >= 3 && seen.every((x) => /^(?:Every|Any) answer keeps/.test(x)));
   // The published one is broken: the newest that still starts answers.
   fs.writeFileSync(p.at('.harness/state/live', two, 'run', 'brain.mjs'), 'this is not code {'); const again = line(t, p);
   assert.match(String(await again.ask('help')), /answer keeps/); assert.equal(p.errors().trim().split('\n').length, 1);

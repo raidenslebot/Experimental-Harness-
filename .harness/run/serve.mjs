@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
-import { CODE, HOME, now, read, STATE, writeJson } from '../core/util.mjs';
+import { CODE, HOME, now, read, release, STATE, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
 import { blind } from './blind.mjs';
 import { logError } from './memo.mjs';
@@ -23,18 +23,24 @@ function newest() {
 const others = (dir) => { let old = []; try { old = fs.readdirSync(LIVE).map((d) => path.join(LIVE, d)).filter(starts).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs); } catch { /* nothing was published yet */ } return [HOME, ...old].filter((d) => d !== dir); };
 
 let brain = null, starting = null, failed = '', count = 0;
+const threads = new Set(), wait = (ms) => new Promise((done) => { setTimeout(done, ms).unref(); });
+// A start may take this many times the patience for one event, because on a busy computer it is the slowest step of all.
+const START = 30;
 function wake({ dir, mark }) {
-  const w = new Worker(path.join(dir, 'run', 'brain.mjs'), { env: { ...process.env, HARNESS_HOME: HOME }, stdout: true }), b = { dir, mark, w, open: new Map(), heard: Date.now() };
+  const pulse = new SharedArrayBuffer(4), w = new Worker(path.join(dir, 'run', 'brain.mjs'), { env: { ...process.env, HARNESS_HOME: HOME }, stdout: true, workerData: { pulse } }), b = { dir, mark, w, open: new Map(), pulse: new Int32Array(pulse), beats: 0, owes: 0 };
+  const most = value('serve.patience'), late = most ? setTimeout(() => w.terminate(), START * most * 1000) : null;
+  threads.add(w);
   // Whatever the thread prints must not get between the answers.
   w.stdout.on('data', (d) => process.stderr.write(d));
   b.ready = new Promise((ok, no) => {
-    w.on('message', (m) => { b.heard = Date.now(); if (m.ready) { ok(b); return; } const c = b.open.get(m.id); if (c) { b.open.delete(m.id); c.done(m); } if (b.old && !b.open.size) w.terminate(); });
+    w.on('message', (m) => { b.owes = 0; if (m.ready) { clearTimeout(late); b.holder = m.holder; ok(b); return; } b.open.get(m.id)?.end(m); if (b.old && !b.open.size) w.terminate(); });
     const lost = (e) => {
       if (b.gone) return;
-      b.gone = true; no(e); if (brain === b) brain = null;
+      b.gone = true; clearTimeout(late); threads.delete(w); no(e); if (brain === b) brain = null;
       if (!b.old || b.open.size) logError(e, 'serve');
-      // Everyone it still owed an answer asks again. The one it was busy with goes last, in case it was that one's doing.
-      const [first, ...rest] = b.open.values(); b.open.clear(); for (const c of [...rest, first]) c?.lost();
+      // What it held is free again. Nobody else could know that it is gone, because its process lives on.
+      try { release(b.holder); } catch (error) { logError(error, 'serve'); }
+      const left = [...b.open.values()]; b.open.clear(); again(left);
     };
     w.on('error', lost); w.on('exit', (code) => lost(new Error(`the thread ended with ${code}`)));
   });
@@ -57,19 +63,35 @@ async function ready() {
 }
 // Without an answer, what could change something is refused; everything else goes on.
 const nothing = (kind, data, why) => (kind === 'event' ? JSON.stringify(blind(data, why)) : 'The harness had to start again. Ask once more.');
-async function ask(kind, data, again = true) {
-  const b = await ready();
-  return new Promise((done) => {
-    count += 1; const id = count, since = Date.now(), most = value('serve.patience');
-    // Nobody waits for an event that takes too long. If nothing at all was heard since, the thread hangs and is replaced.
-    const timer = kind === 'event' && most && setTimeout(() => { b.open.delete(id); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most} s`), 'serve'); done({ ok: true, text: nothing(kind, data, `it took longer than ${most} s`) }); if (b.heard <= since) b.w.terminate(); }, most * 1000);
-    // A question may take its time, as long as the thread still answers a sign of life in between. Whoever asks does nothing else
-    // until the answer comes, so no event would ever show that the thread hangs.
-    const watch = kind === 'ask' && most && setInterval(() => ask('event', { hook_event_name: 'Alive' }).catch(() => {}), most * 1000);
-    const end = (r) => { clearTimeout(timer); clearInterval(watch); done(r); };
-    b.open.set(id, { done: end, lost: () => end(again ? ask(kind, data, false) : { ok: kind === 'event', text: nothing(kind, data, 'its process ended') }) });
-    b.w.postMessage({ id, kind, data });
+// From the first message without an answer on, a thread owes a sign of life.
+function post(b, m) { if (!b.owes) { b.owes = performance.now(); b.beats = Atomics.load(b.pulse, 0); } b.w.postMessage(m); }
+// It hangs if it has owed one since then, and no long work gave a sign in between.
+function hangs(b, since) {
+  if (!b.owes || b.owes > since) return false;
+  const n = Atomics.load(b.pulse, 0); if (n === b.beats) return true;
+  b.beats = n; b.owes = performance.now(); return false;
+}
+async function hand(q) {
+  let b; try { b = await ready(); } catch (e) { q.fail(e); return; }
+  if (q.over) return;
+  count += 1; q.tries += 1; q.b = b; q.id = count; b.open.set(count, q); post(b, { id: count, kind: q.kind, data: q.data }); q.since = q.kind === 'event' ? performance.now() : 0;
+}
+// A thread is gone, and everyone it still owed an answer asks again: one after the other, so that whoever brought it down
+// takes nobody along, and first of all those it was not busy with. Nobody waits for a slow one longer than for an event.
+async function again([first, ...rest]) {
+  for (const q of [...rest, first]) if (q && !q.over) { if (q.tries > 1) q.end({ ok: q.kind === 'event', text: nothing(q.kind, q.data, 'its process ended') }); else { hand(q); await Promise.race([q.settled, wait((value('serve.patience') || 1) * 1000)]); } }
+}
+function ask(kind, data) {
+  const q = { kind, data, tries: 0, since: 0 }, most = value('serve.patience') * 1000; let timer = null;
+  q.settled = new Promise((done, no) => {
+    const over = (fn) => (x) => { if (q.over) return; q.over = true; clearTimeout(timer); q.b?.open.delete(q.id); fn(x); };
+    q.end = over(done); q.fail = over(no);
+    // Nobody waits for an event that takes too long. A question may take its time, as long as its thread still answers a sign of
+    // life in between: whoever asks does nothing else until the answer comes, so no event would ever show that it hangs.
+    const look = () => { const { b } = q; if (b && !b.gone) { if (hangs(b, q.since)) b.w.terminate(); else if (kind === 'ask') { post(b, { id: 0, kind: 'alive' }); q.since = performance.now(); } } };
+    if (most) timer = kind === 'ask' ? setInterval(look, most) : setTimeout(() => { look(); logError(new Error(`${data.hook_event_name} ${data.tool_name || ''} took longer than ${most / 1000} s`), 'serve'); q.end({ ok: true, text: nothing(kind, data, `it took longer than ${most / 1000} s`) }); }, most);
   });
+  hand(q); return q.settled;
 }
 
 const callers = new Map();
@@ -89,7 +111,8 @@ async function answer(m) {
   return null;
 }
 export function serve() {
-  const beat = () => { try { writeJson(path.join(STATE, 'serve.json'), { pid: process.pid, at: now(), code: brain?.dir || '' }); } catch { /* the folder is busy */ } };
+  // Where the harness was taken out, a conversation that is still open doesn't bring its folder back.
+  const beat = () => { try { if (fs.existsSync(path.join(HOME, 'h.mjs'))) writeJson(path.join(STATE, 'serve.json'), { pid: process.pid, at: now(), code: brain?.dir || '' }); } catch { /* the folder is busy */ } };
   const send = (m) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...m })}\n`);
   beat(); setInterval(beat, 30000).unref(); ready().then(beat, (e) => logError(e, 'serve'));
   let rest = '';
@@ -103,5 +126,10 @@ export function serve() {
       answer(m).then((r) => send(r ? { id: m.id, result: r } : { id: m.id, error: { code: -32601, message: 'Unknown method' } }), (e) => { logError(e, `serve ${m.method}`); send(m.method === 'tools/call' ? { id: m.id, result: { content: [{ type: 'text', text: m.params?.name === 'event' ? nothing('event', m.params.arguments || {}, e) : `The harness itself failed: ${e?.message || e}` }], isError: m.params?.name !== 'event' } } : { id: m.id, error: { code: -32603, message: String(e?.message || e) } }); });
     }
   });
-  return new Promise((done) => { process.stdin.on('end', () => done(0)); process.stdin.on('close', () => done(0)); }).then(() => process.exit(0));
+  return new Promise((done) => { process.stdin.on('end', () => done(0)); process.stdin.on('close', () => done(0)); }).then(leave);
+}
+// The conversation is over. A thread that waits for another program just then can't be ended, and the process would wait with it.
+async function leave() {
+  const all = await Promise.race([Promise.all([...threads].map((w) => w.terminate())), new Promise((done) => { setTimeout(done, 500); })]);
+  if (all) process.exit(0); else process.kill(process.pid, 'SIGKILL');
 }

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parentPort } from 'node:worker_threads';
+import { HOLDER } from '../core/util.mjs';
 import { refresh } from '../lead/panel.mjs';
 import { blind } from './blind.mjs';
 import { lines } from './commands.mjs';
@@ -10,6 +11,7 @@ import { handle } from './events.mjs';
 import { logError } from './memo.mjs';
 
 parentPort.on('message', async ({ id, kind, data }) => {
+  if (kind === 'alive') { parentPort.postMessage({ id }); return; }
   let text = '', ok = true;
   try {
     if (kind === 'event') { const r = await handle(data); text = typeof r === 'string' ? r : r ? JSON.stringify(r) : '{}'; } else if (kind === 'ask') ({ ok, text } = await lines(data.q, data.text, data.who));
@@ -17,6 +19,7 @@ parentPort.on('message', async ({ id, kind, data }) => {
   parentPort.postMessage({ id, ok, text });
   setImmediate(() => { try { refresh(); } catch (e) { logError(e, 'panel'); } });
 });
-parentPort.postMessage({ ready: true });
-// Everything the first event would have to wait for is read while nobody waits yet.
-for (const f of fs.readdirSync(path.join(import.meta.dirname, 'systems'))) import(`./systems/${f}`).catch((e) => logError(e, `brain ${f}`));
+// Everything the first event would have to wait for is read before this counts as ready. On a busy computer that takes seconds,
+// and whoever is only slow must not pass for one that hangs.
+await Promise.all(fs.readdirSync(path.join(import.meta.dirname, 'systems')).map((f) => import(`./systems/${f}`).catch((e) => logError(e, `brain ${f}`))));
+parentPort.postMessage({ ready: true, holder: HOLDER });

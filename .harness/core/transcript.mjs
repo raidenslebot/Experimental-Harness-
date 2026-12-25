@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { read, write } from './store.mjs';
 import { STATE } from './places.mjs';
+import { beat } from './pulse.mjs';
 import { sha } from './text.mjs';
 
 export const textOf = (c) => (typeof c === 'string' ? c : (c || []).map((b) => b.text ?? (typeof b.content === 'string' ? b.content : textOf(b.content))).filter(Boolean).join('\n'));
@@ -17,7 +18,7 @@ export function* linesFrom(file, at = {}) {
     at.size = fs.fstatSync(fd).size; if (at.size < from) at.next = 0;
     const b = Buffer.allocUnsafe(Math.min(PIECE, Math.max(1, at.size - at.next))); let pos = at.next, held = [], size = 0;
     while (pos < at.size) {
-      const n = fs.readSync(fd, b, 0, Math.min(b.length, at.size - pos), pos); if (!n) break;
+      const n = fs.readSync(fd, b, 0, Math.min(b.length, at.size - pos), pos); if (!n) break; beat();
       const piece = b.subarray(0, n); let start = 0;
       for (let end = piece.indexOf(10); end >= 0; end = piece.indexOf(10, start)) {
         const last = piece.subarray(start, end), whole = size + last.length <= LONGEST ? (size ? Buffer.concat([...held, last]) : last).toString('utf8') : '';
