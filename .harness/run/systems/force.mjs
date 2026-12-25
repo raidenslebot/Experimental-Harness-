@@ -6,6 +6,7 @@ import { readJson, STATE } from '../../core/util.mjs';
 import { value } from '../../core/values.mjs';
 import { calls } from '../../prove/shell.mjs';
 import { address, byId, named, resting, stateOf, working } from '../../lead/bank.mjs';
+import { everyone } from '../../lead/places.mjs';
 import { times } from '../memo.mjs';
 
 export const finished = () => readJson(path.join(STATE, 'done.json'), {}).ok === true;
@@ -50,9 +51,35 @@ function mindWork(rest) {
   const tail = String(rest).split(/[.!?\n;]/)[0];
   return MIND.test(tail) || WORKW.test(tail);
 }
-export function endsWork(text) {
+// A bare stop word that starts its sentence and is followed only by a comma or semicolon and one word, then the end: "end, done." or "drop;" is a list, not an order.
+// Only the words judge of a message from above or of an unknown sender (strict) keeps every case.
+function listItem(t, m) {
+  const rest = t.slice(m.index + m[0].length), sentence = t.slice(0, m.index + m[1].length).split(/[.!?\n;:]/).pop();
+  return /^\s*$/.test(sentence) && /^\s*(?:;|,\s*[\w-]+(?:[.!?;]|\s*(?:\n|$)))/.test(rest);
+}
+// Which way a message goes, from the harness's own records (never from the text): above (tier 1, or the mind that started the receiver),
+// up (the receiver is tier 1, or the one that started the sender), level (neither started the other) or unknown.
+export function direction(e, to, id) {
+  const tier1 = /^(?:main|tier 1)$/i.test(String(to ?? '').trim()), rec = (x) => (x ? everyone().get(x) : undefined);
+  if (e.main) return tier1 || !rec(id) ? 'unknown' : 'above';
+  const me = rec(e.agent_id);
+  if (!e.agent_id || !me) return 'unknown';
+  if (tier1) return 'up';
+  const him = rec(id);
+  if (!him || id === e.agent_id) return 'unknown';
+  if (him.parent === e.agent_id) return 'above';
+  if (me.parent === id) return 'up';
+  return 'level';
+}
+// The protocol type counts only as the type of a real protocol message: a JSON object with that type, never a quoted word.
+export function protocol(message, type) {
+  let o = message;
+  if (typeof message === 'string') { try { o = JSON.parse(message); } catch { return false; } }
+  return !!o && typeof o === 'object' && o.type === type;
+}
+export function endsWork(text, strict = false) {
   const t = String(text || '');
-  for (const [re, det] of [[END, false], [END_DET, true]]) for (const m of t.matchAll(re)) { if (listed(t, m.index + m[1].length, m[2])) continue; if (outer(t.slice(m.index + m[0].length))) continue; if (det && !mindWork(t.slice(m.index + m[0].length))) continue; const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
+  for (const [re, det] of [[END, false], [END_DET, true]]) for (const m of t.matchAll(re)) { if (listed(t, m.index + m[1].length, m[2])) continue; if (!strict && listItem(t, m)) continue; if (outer(t.slice(m.index + m[0].length))) continue; if (det && !mindWork(t.slice(m.index + m[0].length))) continue; const before = t.slice(0, m.index + m[1].length); if (!new RegExp(NOT, 'i').test(before) && !/^\s+(?:the|this|that)\s+(?:server|process|service|build|timer|script|container|loop|program|app|animation|music|sound)\b/i.test(t.slice(m.index + m[0].length - (m[0].match(/\s+(?:this|the \w+|that)$/i)?.[0].length || 0)))) return true; }
   return false;
 }
 const WHY = 'What it knows and its warm start would be gone, and the next one would pay for both again.';
@@ -77,8 +104,9 @@ export function before(e) {
   }
   if (e.tool === 'SendMessage') {
     const to = address(a.to), id = to.to, text = typeof a.message === 'string' ? a.message : JSON.stringify(a.message || '');
-    if (/shutdown_request/.test(text) && !finished()) return { kind: 'force', deny: `Nobody shuts another mind down. h rest ${a.to} "<why>" holds it after this step.` };
-    if (working().has(id) && endsWork(text) && !finished()) return { kind: 'force', deny: `This message would end work that is under way, and that is nobody's to decide, tier 1 included. ${WHY} If tokens are short, start less that is new (h values set, slots.*) and let this one finish. If the direction is wrong, send the right direction. To hold it after this step: h rest ${a.to} "<why>"` };
+    if (protocol(a.message, 'shutdown_request') && !finished()) return { kind: 'force', deny: `Nobody shuts another mind down. h rest ${a.to} "<why>" holds it after this step.` };
+    const way = direction(e, a.to, id);
+    if (working().has(id) && (way === 'above' || way === 'unknown') && endsWork(text, way === 'unknown') && !finished()) return { kind: 'force', deny: `This message would end work that is under way, and that is nobody's to decide, tier 1 included. ${WHY} If tokens are short, start less that is new (h values set, slots.*) and let this one finish. If the direction is wrong, send the right direction. To hold it after this step: h rest ${a.to} "<why>"` };
   }
   if (e.tool === 'Agent') {
     const name = /^([^:]{2,40}):/.exec(a.description || '')?.[1], m = name && named().get(name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''));
