@@ -101,6 +101,8 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   if (attempt) {
     const captured = readAttempts(state).find((r) => r.id === attempt);
     if (!captured) throw new Problem(`No captured attempt ${attempt} exists. Run h economy attempts to list turn-boundary records supplied by the DSH bridge.`);
+    const prior = readOutcomes(state).find((r) => r.attempt === attempt);
+    if (prior) throw new Problem(`Attempt ${attempt} already has a recorded verdict: ${prior.result} (${prior.id}). One captured attempt carries one verdict; a correction needs a new captured attempt.`);
     const seats = Array.isArray(captured.seats) && captured.seats.length ? captured.seats : [captured];
     const providers = [...new Set(seats.map((s) => s.provider).filter((p) => typeof p === 'string' && p))];
     const seatsUsed = [...new Set(seats.map((s) => s.model).filter((m) => typeof m === 'string' && m))];

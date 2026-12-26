@@ -190,6 +190,8 @@ test('a captured DSH turn is one attempt; a verdict references it and is priced 
   assert.ok(Math.abs(s.groups[0].costPerAccepted - expected) < 1e-15);
   assert.equal(s.groups[0].toolCalls, 2);
   assert.match(reportText(s), /Harness lookups in decided attempts: 2 calls, 0 failures, 321 returned characters\./);
+  await assert.rejects(() => recordOutcome({ task: 'turn-task', tier: 3, attempt: 'A-turn-1', result: 'rejected' }, { state: dir }), /already has a recorded verdict: accepted/);
+  assert.equal(readOutcomes(dir).length, 1, 'a second verdict for the same captured attempt must not double-count it');
   await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'missing', result: 'accepted' }, { state: dir }), /No captured attempt missing exists/);
   await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'A-turn-1', tokens: 5, result: 'accepted' }, { state: dir }), /Give one source of usage/);
   fs.appendFileSync(attemptsLedger(dir), JSON.stringify(capturedTurn('A-mixed', {
