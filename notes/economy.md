@@ -77,6 +77,21 @@ An alternative workflow becomes an observed candidate only when all gates pass:
 
 Example: direct Tier 1 delivers three tasks at $0.10 each with scores 90/92/94. A cheap draft is rejected on every task for $0.001, then a Tier 1 repair accepts each for $0.04 with delivered scores 91/93/95. The pipeline's stage acceptance is only 50%, but its final acceptance is 3/3, mean/worst final quality 93/91 exceeds 92/90, and total cost is $0.041 per finally accepted task across six decided attempts: 59% cheaper with no final quality regression in this sample. The report calls that a candidate, not a proof about future tasks. If only two drafts were recovered, or one accepted result lacked a score, or one draft's price was unknown, it would be ineligible and the reason would be shown.
 
+## First real reviewed rows — 2026-12-26, round 14
+
+The project ledger `.harness/state/economy/outcomes.jsonl` now contains four actual DSH worker outcomes. Token counts are the totals of each worker session's native `assistant/message` usage records; they include every recorded model call in that worker session. Verdicts and scores are Tier 1's own review, not blind independent scoring. Workflow `delegated-worker`, tier 3, provider `deepseek-account`, model `deepseek-flash`:
+
+| Task | Class | Verdict | Score | Tokens |
+| --- | --- | --- | ---: | ---: |
+| `ah-r8-workflow-integrity` | code-edit | accepted | 94 | 4,433,193 |
+| `ah-r8-bank-hardening` | code-edit | accepted | 93 | 1,680,990 |
+| `ah-r8-durable-agent-research` | research-read | accepted | 90 | 5,643,782 |
+| `ah-r8-agent-menu-slice` | ui-implementation | rejected | 55 | 5,124,778 |
+
+The live `h economy` report: **4 tasks, 3 accepted; 16,882,743 recorded tokens, 5,627,581 tokens per accepted task** (all four costs count, including the rejected UI work); accepted score mean 92.3/100 from three accepted rows. Money is known for **0/4**, because the account balance's movement is not a verified per-task USD price and no reliable attribution was invented. `h economy workflows` returns no eligible candidate: there is no `tier1-direct` baseline and no complete money. This is evidence of worker spending and acceptance, not proof of savings or equivalence.
+
+The accepted rows cover two focused code audits/fixes and one research synthesis; the rejected row is an important quality signal: a tested UI slice can still fail the user's final product standard. These are not a representative benchmark. No provider/model route, budget or policy changed automatically from them.
+
 ## What this enables next
 
 The remaining loop is evidence → choice → result → review. Record every stage under its class, effort and workflow label; record reviewer verdicts against captured attempts; let only final accepted quality and complete cascade cost claim savings. The human's policy is that an intermediate stage need not be lossless: savings from cheap imperfect drafts, compression or routing may fund verification, retries and escalation, provided the delivered result meets the baseline. The gates measure whether that happened in the sample. Automatic verdict capture, verifier-calibrated routing, automatic seat/effort changes and live budget enforcement are still future work; current commands make those policies measurable and testable. Lookup counters are diagnostics, not by themselves evidence of token savings. DSH's live compaction pilot and its measured limits are in `notes/dsh-compaction-pilot-2026-12-26.md`.
