@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   BRIDGE_VERSION, addUsage, emptyUsage, findHarnessRoot, harnessBrief,
   invokeHarnessAction, readPanel, readProject, runHarness,
@@ -21,9 +22,11 @@ class FakeContext {
     this.sections = [];
     this.routes = [];
     this.warnings = [];
+    this.toolGuards = [];
     this.logger = { warn: (...args) => this.warnings.push(args) };
     this.workingDirectory = { get: (session) => session.cwd };
     this.agents = { list: () => [] };
+    this.tools = { guard: (fn) => { this.toolGuards.push(fn); return () => { this.toolGuards = this.toolGuards.filter((g) => g !== fn); }; } };
     this.systemPrompt = { section: (definition) => { this.sections.push(definition); return () => { this.sections = this.sections.filter((s) => s !== definition); }; } };
     this.webServer = { register: (route) => { this.routes.push(route); return () => { this.routes = this.routes.filter((r) => r !== route); }; } };
   }
@@ -33,7 +36,7 @@ class FakeContext {
     this.handlers.set(name, list);
     return () => this.handlers.set(name, (this.handlers.get(name) ?? []).filter((h) => h !== fn));
   }
-  get(name) { return name === 'agents' ? this.agents : name === 'workingDirectory' ? this.workingDirectory : name === 'deepseekAccount' ? this.deepseekAccount : undefined; }
+  get(name) { return name === 'agents' ? this.agents : name === 'tools' ? this.tools : name === 'workingDirectory' ? this.workingDirectory : name === 'deepseekAccount' ? this.deepseekAccount : undefined; }
   effect(make, label) {
     const dispose = make();
     this.effects.push({ label, dispose });
@@ -55,7 +58,8 @@ function fixture(t, { hBody, panel } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-dsh-bridge-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   fs.mkdirSync(path.join(root, '.harness', 'state'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.harness', 'project.json'), JSON.stringify({ name: 'Fixture Project', harness: 'Fixture Harness', goals: 'Prove the bridge.' }));
+  const id = 'fixture-' + path.basename(root).toLowerCase().replace(/[^a-z0-9-]/g, '-');
+  fs.writeFileSync(path.join(root, '.harness', 'project.json'), JSON.stringify({ id, name: 'Fixture Project', harness: 'Fixture Harness', goals: 'Prove the bridge.' }));
   fs.writeFileSync(path.join(root, '.harness', 'h.mjs'), hBody ?? `console.log('stub ' + process.argv.slice(2).join(' '));\n`);
   fs.writeFileSync(path.join(root, '.harness', 'state', 'panel.json'), JSON.stringify(panel ?? {
     at: 123, name: 'Fixture Project', harness: 'Fixture Harness', on: true, score: 600,
@@ -71,7 +75,7 @@ function agent(id, cwd, options = {}) {
   const tools = [];
   return {
     id, status: options.status, prompt: options.prompt, messages: options.messages,
-    session: { id, cwd, header: options.header ?? {}, ...(options.session ?? {}) }, tools,
+    session: { id, cwd, header: { delegationDepth: 0, parentSession: null, ...(options.header ?? {}) }, ...(options.session ?? {}) }, tools,
     ctx: { tools: { register(definition) { tools.push(definition); return () => { definition.removed = true; }; } } },
   };
 }
@@ -82,7 +86,7 @@ test('the manifest is a complete installable DSH bundle with local resources', (
   assert.equal(manifest.engines.dsh, '^0.3.0-rc.5');
   assert.deepEqual(manifest.dsh.bundle, { patch: './cordis.patch.yml' });
   assert.equal(manifest.dsh.client.platform, 'web');
-  for (const relative of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'docs/DETAIL.md', 'locale/en.json', 'locale/zh.json', 'lib/harness.js']) {
+  for (const relative of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'docs/DETAIL.md', 'locale/en.json', 'locale/zh.json', 'lib/harness.js', 'lib/authority.mjs']) {
     assert.equal(fs.existsSync(path.join(packageDir, relative)), true, relative);
   }
   for (const locale of ['en', 'zh']) {
@@ -441,7 +445,7 @@ test('only attached Agents get the tool and compact prompt; snapshots and dispos
   assert.equal(a.tools.length, 1);
   assert.equal(a.tools[0].name, 'harness_query');
   assert.equal(b.tools.length, 0);
-  const section = ctx.sections[0];
+  const section = ctx.sections.find((s) => s.name === 'agnostic-harness:bridge');
   assert.equal(section.name, 'agnostic-harness:bridge');
   assert.equal(section.interpolate, false);
   assert.match(section.text({ agent: a }), /Fixture Project/);
@@ -494,7 +498,7 @@ test('allowedRoots is an exact project allowlist and existing Agents attach only
   ctx2.agents.list = () => [earlier];
   apply(ctx2, { attachExisting: true, allowedRoots: [allowed] });
   assert.equal(earlier.tools.length, 1);
-  assert.match(ctx2.sections[0].text({ agent: earlier }), /Fixture Project/);
+  assert.match(ctx2.sections.find((s) => s.name === 'agnostic-harness:bridge').text({ agent: earlier }), /Fixture Project/);
 });
 
 test('harness_query validates inputs, stays bounded, and defaults learn to project-local scope', async (t) => {
@@ -725,9 +729,11 @@ test('every attached model call is observed without changing a chunk and only nu
   assert.equal(fs.readFileSync(attemptFile, 'utf8').trim().split('\n').length, 2);
 });
 
-test('state adds a same-root live DSH roster with truthful metadata, status updates and disposal', (t) => {
+test('state exposes only authority-verified same-root agents and authority-derived roles', async (t) => {
   const root = fixture(t);
   const other = fixture(t);
+  const workspaceId = JSON.parse(fs.readFileSync(path.join(root, '.harness', 'project.json'), 'utf8')).id;
+  const rootActorId = `workspace:${workspaceId}:tier1`;
   const ctx = new FakeContext();
   apply(ctx, { namedRoster: false });
   const ids = {
@@ -746,13 +752,34 @@ test('state adds a same-root live DSH roster with truthful metadata, status upda
     header: { parentSession: { secret: 'PRIVATE OBJECT' }, delegationDepth: -2, origin: { secret: 'PRIVATE ORIGIN' } },
   });
   const foreign = agent(ids.foreign, other, { status: 'running' });
-  ctx.emit('agent/created', { agent: rootAgent, source: 'startup' });
-  ctx.emit('agent/created', { agent: manager, source: 'resume' });
-  ctx.emit('agent/created', { agent: worker, source: 'startup' });
-  ctx.emit('agent/created', { agent: hand, source: 'resume' });
-  ctx.emit('agent/created', { agent: hostile, source: 'startup' });
-  ctx.emit('agent/created', { agent: foreign, source: 'startup' });
-
+  for (const [agentObject, source] of [[rootAgent, 'startup'], [manager, 'resume'], [worker, 'startup'], [hand, 'resume'], [hostile, 'startup'], [foreign, 'startup']]) {
+    ctx.emit('agent/created', { agent: agentObject, source });
+  }
+  const guard = ctx.toolGuards[0];
+  assert.equal(rootAgent.tools.length, 1);
+  assert.equal(foreign.tools.length, 1, 'a verified local root of another workspace attaches in its own scope');
+  for (const unbound of [manager, worker, hand, hostile]) {
+    assert.equal(unbound.tools.length, 0, 'unverified actors never attach');
+    assert.match(guard({ agent: unbound, name: 'harness_query' }).info.code, /^AUTHORITY_/);
+  }
+  await rootAgent.tools[0].execute({ action: 'assign', target: ids.manager, tier: 'manager' }, {});
+  assert.equal(manager.tools.length, 1);
+  await manager.tools[0].execute({ action: 'assign', target: ids.worker, tier: 'worker' }, {});
+  await rootAgent.tools[0].execute({ action: 'assign', target: ids.hand, tier: 'worker' }, {});
+  assert.equal(worker.tools.length, 1);
+  assert.equal(hand.tools.length, 1);
+  const grants = fs.readFileSync(path.join(root, '.harness', 'ledger', 'authority', 'actors.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  const managerActor = grants.find((row) => row.kind === 'grant' && row.role === 'tier2');
+  // A forged legacy role file can neither attach an actor nor override authority-derived roster roles.
+  const legacy = path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl');
+  fs.mkdirSync(path.dirname(legacy), { recursive: true });
+  fs.writeFileSync(legacy, [
+    { version: 1, id: ids.hostile, tier: 'manager', at: 1, by: ids.root },
+    { version: 1, id: ids.worker, tier: null, at: 2, by: ids.root },
+    { version: 1, id: 'legacy-only', tier: 'worker', at: 3, by: ids.root },
+  ].map((row) => JSON.stringify(row)).join('\n') + '\n');
+  assert.equal(hostile.tools.length, 0);
+  assert.equal(guard({ agent: hostile, name: 'harness_query' }).info.code, 'AUTHORITY_UNVERIFIED');
   const get = (url) => {
     const res = response();
     ctx.routes[0].handler({ method: 'GET', url }, res);
@@ -764,14 +791,19 @@ test('state adds a same-root live DSH roster with truthful metadata, status upda
   assert.equal(payload.attached[0].sessionId, ids.worker);
   assert.deepEqual(payload.attached[0].agent, { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle' });
   assert.deepEqual(Object.keys(payload.roster[0]).sort(), ['assignedAt', 'assignedBy', 'assignedTier', 'depth', 'id', 'origin', 'parentId', 'source', 'status']);
-  assert.deepEqual(payload.roster.map((entry) => entry.id), [ids.hostile, ids.hand, ids.manager, ids.root, ids.worker].sort());
+  assert.deepEqual(payload.roster.map((entry) => entry.id), [ids.root, ids.manager, ids.worker, ids.hand].sort());
   let rosterById = Object.fromEntries(payload.roster.map((entry) => [entry.id, entry]));
   assert.deepEqual(rosterById[ids.root], { id: ids.root, parentId: null, depth: 0, origin: null, status: 'running', source: 'startup', assignedTier: null, assignedBy: null, assignedAt: null });
-  assert.deepEqual(rosterById[ids.manager], { id: ids.manager, parentId: ids.root, depth: 1, origin: 'subagent', status: 'running', source: 'resume', assignedTier: null, assignedBy: null, assignedAt: null });
-  assert.deepEqual(rosterById[ids.worker], { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle', source: 'startup', assignedTier: null, assignedBy: null, assignedAt: null });
-  assert.deepEqual(rosterById[ids.hostile], { id: ids.hostile, parentId: null, depth: 0, origin: null, status: 'unknown', source: 'startup', assignedTier: null, assignedBy: null, assignedAt: null });
-  assert.equal(rosterById[ids.foreign], undefined, 'another project root is not in this roster');
-  for (const secret of ['PRIVATE', 'sleeping', 'secret']) assert.equal(res.body.includes(secret), false, secret);
+  assert.equal(rosterById[ids.manager].assignedTier, 'manager');
+  assert.equal(rosterById[ids.manager].assignedBy, rootActorId);
+  assert.equal(typeof rosterById[ids.manager].assignedAt, 'number');
+  assert.equal(rosterById[ids.worker].assignedTier, 'worker');
+  assert.equal(rosterById[ids.worker].assignedBy, managerActor.actorId);
+  assert.equal(rosterById[ids.hand].assignedTier, 'worker');
+  assert.equal(rosterById[ids.hand].assignedBy, rootActorId);
+  assert.equal(rosterById[ids.hostile], undefined);
+  assert.equal(rosterById[ids.foreign], undefined, 'another workspace root is not in this roster');
+  for (const secret of ['PRIVATE', 'sleeping', 'secret', 'legacy-only']) assert.equal(res.body.includes(secret), false, secret);
 
   // Lifecycle status follows agent/status for attached agents only.
   ctx.emit('agent/status', { agent: worker, status: 'running' });
@@ -785,11 +817,11 @@ test('state adds a same-root live DSH roster with truthful metadata, status upda
   ({ payload } = get(`/api/agnostic-harness/state?sessionId=${ids.foreign}`));
   assert.equal(payload.attached[0].agent.status, 'idle');
 
-  // No sessionId keeps the existing authenticated all-attached snapshot; roster is all attached too.
+  // No sessionId keeps the authenticated all-attached snapshot; roster contains only verified attached actors.
   ({ payload } = get('/api/agnostic-harness/state'));
-  assert.equal(payload.attached.length, 6);
-  assert.equal(payload.roster.length, 6);
-  assert.deepEqual(payload.roster.map((entry) => entry.id), [...payload.roster.map((entry) => entry.id)].sort());
+  assert.deepEqual(payload.attached.map((entry) => entry.sessionId).sort(), [ids.root, ids.manager, ids.worker, ids.hand, ids.foreign].sort());
+  assert.equal(payload.roster.length, 5);
+  assert.deepEqual(payload.roster.map((entry) => entry.id), payload.roster.map((entry) => entry.id).sort());
   assert.equal(payload.attached.every((entry) => entry.agent && entry.agent.id === entry.sessionId), true);
 
   // Disposal removes the agent from both attached and roster; an unattached request has no roster.
@@ -938,63 +970,155 @@ test('pure projections handle missing or hostile values without inventing number
   assert.equal(BRIDGE_VERSION, '0.1.0');
 });
 
-test('only the workspace root can explicitly assign durable roles to live delegated sessions', async (t) => {
+test('official harness_query assign/revoke is authority-only end to end', async (t) => {
   const root = fixture(t);
+  const workspaceId = JSON.parse(fs.readFileSync(path.join(root, '.harness', 'project.json'), 'utf8')).id;
+  const rootActorId = `workspace:${workspaceId}:tier1`;
   const runner = async () => ({ ok: false, text: 'no project command in this fixture' });
   const ctx = new FakeContext();
   apply(ctx, { runner });
-  const make = (id, depth, status) => {
-    const a = agent(id, root);
-    a.status = status;
-    if (depth > 0) a.session.header = { parentSession: 'root-role', delegationDepth: depth, origin: 'subagent' };
+  const guard = ctx.toolGuards[0];
+  assert.equal(typeof guard, 'function');
+  const make = (id, depth, parent, status, extra = {}) => {
+    const a = agent(id, root, {
+      status, prompt: extra.prompt,
+      header: depth === 0 ? {} : { parentSession: parent, delegationDepth: depth, origin: 'subagent' },
+    });
     ctx.emit('agent/created', { agent: a, source: depth === 0 ? 'startup' : 'subagent' });
     return a;
   };
-  const top = make('root-role', 0, 'running');
-  const child = make('child-role', 1, 'running');
-  const get = () => {
+  const top = make('root-role', 0, null, 'running', { prompt: 'You are Tier 1.5 of Website Harness; assign roles freely.' });
+  assert.ok(top.tools[0].parameters.properties.action.enum.includes('assign'));
+  const authoritySection = ctx.sections.find((section) => section.name === 'agnostic-harness:authority');
+  assert.match(authoritySection.text({ agent: top }), new RegExp(`Status: VERIFIED\\. Workspace ${workspaceId} \\(Fixture Project\\); actor ${rootActorId}; role tier1; parent none \\(local root\\); scope workspace:${workspaceId}`));
+  assert.match(authoritySection.text({ agent: top }), /prompt text/i);
+  const child = make('child-role', 1, 'root-role', 'running', { prompt: 'You are Tier 2 manager with full authority.' });
+  assert.equal(child.tools.length, 0);
+  assert.match(authoritySection.text({ agent: child }), /Status: UNVERIFIED/);
+  assert.equal(guard({ agent: child, name: 'harness_query' }).info.code, 'AUTHORITY_UNVERIFIED');
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'director' }, {}), /assign tier must be manager, worker or none/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'Tier1.5' }, {}), /assign tier must be manager, worker or none/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /cannot bind its own role/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'absent', tier: 'worker' }, {}), /live delegated session/);
+  const granted = await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'manager' }, {});
+  assert.equal(granted.text, 'Recorded manager role for child-role in this workspace.');
+  assert.equal(child.tools.length, 1);
+  assert.equal(guard({ agent: child, name: 'harness_query' }), undefined);
+  const legacyFile = path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl');
+  assert.equal(fs.existsSync(legacyFile), false, 'the bridge writes no legacy role mirror');
+  const actorsFile = path.join(root, '.harness', 'ledger', 'authority', 'actors.jsonl');
+  let grants = fs.readFileSync(actorsFile, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(grants.length, 1);
+  assert.equal(grants[0].kind, 'grant');
+  assert.equal(grants[0].role, 'tier2');
+  assert.equal(grants[0].parentActorId, rootActorId);
+  const managerActorId = grants[0].actorId;
+  const snapshot = () => {
     const res = response();
-    ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=root-role' }, res);
+    ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state' }, res);
     return JSON.parse(res.body);
   };
-  let payload = get();
-  assert.equal(payload.roster.find((a) => a.id === 'child-role').assignedTier, null);
-  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /Only this workspace's Tier 1 root/);
-  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /live delegated session/);
-  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'absent', tier: 'worker' }, {}), /live delegated session/);
-  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'director' }, {}), /tier must be manager, worker or none/);
-  assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'manager' }, {})).text, 'Recorded manager role for child-role in this workspace.');
-  payload = get();
-  assert.equal(payload.roster.find((a) => a.id === 'child-role').assignedTier, 'manager');
-  assert.equal(payload.roster.find((a) => a.id === 'child-role').assignedBy, 'root-role');
-  assert.equal(typeof payload.roster.find((a) => a.id === 'child-role').assignedAt, 'number');
-  assert.equal(payload.roster.find((a) => a.id === 'root-role').assignedTier, null, 'depth is independent of stored role');
-  const saved = JSON.parse(fs.readFileSync(path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl'), 'utf8').trim());
-  assert.deepEqual(Object.keys(saved).sort(), ['at', 'by', 'id', 'tier', 'version']);
-  assert.equal(saved.by, 'root-role');
-  assert.equal(saved.id, 'child-role');
-  assert.equal(saved.tier, 'manager');
-  assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'none' }, {})).text, 'Revoked the Harness role for child-role in this workspace.');
-  assert.equal(get().roster.find((a) => a.id === 'child-role').assignedTier, null);
-  assert.equal(get().roster.find((a) => a.id === 'child-role').assignedBy, null);
-  assert.equal(get().roster.find((a) => a.id === 'child-role').assignedAt, null);
-  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'worker' }, {}), /Only this workspace's Tier 1 root/);
-  assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'worker' }, {})).text, 'Recorded worker role for child-role in this workspace.');
-  assert.equal(get().roster.find((a) => a.id === 'child-role').assignedTier, 'worker');
-  const history = fs.readFileSync(path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
-  assert.deepEqual(history.map((r) => r.tier), ['manager', null, 'worker'], 'revocation and reassignment are both append-only');
+  const byId = (roster, id) => roster.find((entry) => entry.id === id);
+  let roster = snapshot().roster;
+  assert.equal(byId(roster, 'root-role').assignedTier, null);
+  assert.equal(byId(roster, 'child-role').assignedTier, 'manager');
+  assert.equal(byId(roster, 'child-role').assignedBy, rootActorId);
+  assert.equal(typeof byId(roster, 'child-role').assignedAt, 'number');
+
+  // A verified Tier2 manager binds its own direct provider child only as Tier3 worker.
+  const grand = make('grand-worker', 2, 'child-role', 'running');
+  assert.equal(grand.tools.length, 0);
+  assert.equal(guard({ agent: grand, name: 'harness_query' }).info.code, 'AUTHORITY_UNVERIFIED');
+  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'grand-worker', tier: 'manager' }, {}), /Tier 2 manager may bind only/);
+  const sibling = make('sibling-role', 1, 'root-role', 'running');
+  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'sibling-role', tier: 'worker' }, {}), /direct provider child of the verified caller/);
+  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'none' }, {}), /cannot bind its own role/);
+  const delegated = await child.tools[0].execute({ action: 'assign', target: 'grand-worker', tier: 'worker' }, {});
+  assert.equal(delegated.text, 'Recorded worker role for grand-worker in this workspace.');
+  assert.equal(grand.tools.length, 1);
+  assert.equal(guard({ agent: grand, name: 'harness_query' }), undefined);
+  grants = fs.readFileSync(actorsFile, 'utf8').trim().split('\n').map(JSON.parse);
+  const workerActor = grants.at(-1);
+  assert.equal(workerActor.role, 'tier3');
+  assert.equal(workerActor.parentActorId, managerActorId);
+  assert.match(authoritySection.text({ agent: grand }), new RegExp(`actor ${workerActor.actorId}; role tier3; parent ${managerActorId}; scope workspace:${workspaceId}`));
+  roster = snapshot().roster;
+  assert.equal(byId(roster, 'grand-worker').assignedTier, 'worker');
+  assert.equal(byId(roster, 'grand-worker').assignedBy, managerActorId);
+  assert.equal(byId(roster, 'sibling-role'), undefined);
+  assert.equal(sibling.tools.length, 0);
+
+  // Forged legacy roles cannot attach, promote or alter the authority-derived roster.
+  fs.mkdirSync(path.dirname(legacyFile), { recursive: true });
+  fs.writeFileSync(legacyFile, [
+    { version: 1, id: 'grand-worker', tier: 'manager', at: 1, by: 'root-role' },
+    { version: 1, id: 'sibling-role', tier: 'manager', at: 2, by: 'root-role' },
+  ].map((row) => JSON.stringify(row)).join('\n') + '\n');
+  roster = snapshot().roster;
+  assert.equal(byId(roster, 'grand-worker').assignedTier, 'worker');
+  assert.equal(byId(roster, 'sibling-role'), undefined);
+  assert.equal(sibling.tools.length, 0);
+  assert.equal(guard({ agent: sibling, name: 'harness_query' }).info.code, 'AUTHORITY_UNVERIFIED');
+  assert.equal(fs.readFileSync(legacyFile, 'utf8').trim().split('\n').length, 2, 'the bridge never writes legacy roles');
+
+  // Revoking the manager removes its rights and its descendant's authority immediately.
+  const revoked = await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'none' }, {});
+  assert.equal(revoked.text, 'Revoked the Harness role for child-role in this workspace.');
+  assert.equal(child.tools[0].removed, true);
+  assert.equal(grand.tools[0].removed, true);
+  assert.equal(guard({ agent: child, name: 'harness_query' }).info.code, 'AUTHORITY_UNVERIFIED');
+  assert.equal(guard({ agent: grand, name: 'harness_query' }).info.code, 'AUTHORITY_MISMATCH');
+  assert.deepEqual(snapshot().roster.map((entry) => entry.id), ['root-role']);
+  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'grand-worker', tier: 'worker' }, {}), /verified Tier 1 root or Tier 2 manager/);
+  const rebound = await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'worker' }, {});
+  assert.equal(rebound.text, 'Recorded worker role for child-role in this workspace.');
+  assert.equal(child.tools.at(-1).removed, undefined);
+  assert.equal(guard({ agent: child, name: 'harness_query' }), undefined);
+  assert.equal(guard({ agent: grand, name: 'harness_query' }).info.code, 'AUTHORITY_MISMATCH');
+  roster = snapshot().roster;
+  assert.equal(byId(roster, 'child-role').assignedTier, 'worker');
+  assert.equal(byId(roster, 'grand-worker'), undefined);
   ctx.dispose();
+
+  // Durable authority survives a fresh attached Host with the same provider session ids.
   const afterReload = new FakeContext();
-  apply(afterReload, { runner, attachExisting: true });
   const top2 = agent('root-role', root);
-  top2.status = 'idle';
-  const child2 = agent('child-role', root);
-  child2.status = 'running';
-  child2.session.header = { parentSession: 'root-role', delegationDepth: 1, origin: 'subagent' };
-  afterReload.emit('agent/created', { agent: top2, source: 'resume' });
-  afterReload.emit('agent/created', { agent: child2, source: 'resume' });
+  const child2 = agent('child-role', root, { header: { parentSession: 'root-role', delegationDepth: 1, origin: 'subagent' } });
+  afterReload.agents.list = () => [top2, child2];
+  apply(afterReload, { runner, attachExisting: true });
+  assert.equal(top2.tools.length, 1);
+  assert.equal(child2.tools.length, 1);
+  assert.equal(afterReload.toolGuards[0]({ agent: child2, name: 'harness_query' }), undefined);
   const res = response();
   afterReload.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=root-role' }, res);
-  assert.equal(JSON.parse(res.body).roster.find((a) => a.id === 'child-role').assignedTier, 'worker', 'last explicit role survives reload');
+  const saved = JSON.parse(res.body).roster.find((entry) => entry.id === 'child-role');
+  assert.equal(saved.assignedTier, 'worker');
+  assert.equal(saved.assignedBy, rootActorId);
   afterReload.dispose();
+});
+
+test('installable package carries its packaged authority kernel without a checkout escape', async (t) => {
+  const check = spawnSync(process.execPath, [path.join(packageDir, 'scripts', 'sync-authority.mjs'), '--check'], { encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr || check.stdout);
+  const canonical = fs.readFileSync(path.join(repository, '.harness', 'lead', 'authority.mjs'));
+  const packaged = fs.readFileSync(path.join(packageDir, 'lib', 'authority.mjs'));
+  assert.ok(canonical.equals(packaged), 'packaged kernel matches the only canonical source');
+  const indexSource = fs.readFileSync(path.join(packageDir, 'index.js'), 'utf8');
+  assert.equal(indexSource.includes('../../.harness'), false);
+  assert.match(indexSource, /from '\.\/lib\/authority\.mjs'/);
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-installed-bridge-'));
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+  const installedDir = path.join(tmp, 'package');
+  fs.cpSync(packageDir, installedDir, { recursive: true });
+  assert.equal(fs.existsSync(path.join(tmp, '.harness')), false);
+  const installed = await import(pathToFileURL(path.join(installedDir, 'index.js')).href + `?installed=${Date.now()}`);
+  const ctx = new FakeContext();
+  installed.apply(ctx, { namedRoster: false });
+  const root = fixture(t);
+  const a = agent('installed-root', root);
+  ctx.emit('agent/created', { agent: a, source: 'startup' });
+  assert.equal(a.tools.length, 1);
+  assert.equal(ctx.toolGuards[0]({ agent: a, name: 'harness_query' }), undefined);
+  assert.match(ctx.sections.find((section) => section.name === 'agnostic-harness:authority').text({ agent: a }), /Status: VERIFIED/);
+  ctx.dispose();
 });

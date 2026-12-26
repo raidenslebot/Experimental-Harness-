@@ -81,6 +81,8 @@ function normalizeActor(row) {
     actorId, workspaceId, role: row.role,
     parentActorId: cleanId(row.parentActorId),
     scope: Object.freeze([...new Set(scope)]),
+    grantedBy: cleanId(row.grantedBy),
+    grantedAt: Number.isFinite(row.grantedAt) ? row.grantedAt : null,
   });
 }
 
@@ -127,7 +129,10 @@ export class AuthorityKernel {
       if (row.kind === 'bind') {
         const actorId = cleanId(row.actorId);
         const workspaceId = cleanId(row.workspaceId);
-        if (actorId && workspaceId) bindings.set(key, { provider, sessionId, actorId, workspaceId });
+        if (actorId && workspaceId) bindings.set(key, {
+          provider, sessionId, actorId, workspaceId,
+          boundBy: cleanId(row.boundBy), boundAt: Number.isFinite(row.boundAt) ? row.boundAt : null,
+        });
       } else if (row.kind === 'unbind') bindings.delete(key);
     }
     return { actors, bindings };
@@ -143,7 +148,7 @@ export class AuthorityKernel {
       boundBy: actor.actorId, boundAt: this.at(), reason: 'workspace-root-session',
     };
     this.append(this.bindingsFile, record);
-    state.bindings.set(key, { provider: this.provider, sessionId, actorId: actor.actorId, workspaceId: actor.workspaceId });
+    state.bindings.set(key, { provider: this.provider, sessionId, actorId: actor.actorId, workspaceId: actor.workspaceId, boundBy: actor.actorId, boundAt: record.boundAt });
   }
 
   /** Resolve one provider session to its authoritative workspace actor, or deny it. */
@@ -187,6 +192,10 @@ export class AuthorityKernel {
     if (!parentBinding || parentBinding.actorId !== actor.parentActorId) {
       return { ...base, status: 'mismatch', code: 'parent-mismatch', reason: 'The provider parent does not match the recorded actor parent.' };
     }
+    const rootActorId = `workspace:${ws.id}:tier1`;
+    if (parentBinding.actorId !== rootActorId && !state.actors.has(parentBinding.actorId)) {
+      return { ...base, status: 'mismatch', code: 'parent-not-active', reason: 'The recorded parent actor is revoked or inactive.' };
+    }
     return { ...base, status: 'verified', code: 'delegated-actor', reason: null, actor };
   }
 
@@ -197,12 +206,13 @@ export class AuthorityKernel {
     if (identity.status !== 'verified') throw new Error('Workspace identity is not authoritative: ' + identity.reason);
     const ws = identity.workspace;
     const caller = this.resolve({ sessionId: bySessionId, parentSession: byParentSession, depth: byDepth });
-    if (caller.status !== 'verified' || caller.actor?.role !== 'tier1') throw new Error('Only a verified local Tier 1 root may bind Harness roles.');
+    if (caller.status !== 'verified' || !['tier1', 'tier2'].includes(caller.actor?.role)) throw new Error('Only a verified Tier 1 root or Tier 2 manager may bind Harness roles.');
+    if (!caller.actor.scope.includes(`workspace:${ws.id}`)) throw new Error('Caller scope does not include this workspace.');
     const target = cleanSession(targetSessionId);
     if (!target) throw new Error('assign target must be a live session id.');
-    if (target === caller.sessionId) throw new Error('A Tier 1 root cannot bind its own role.');
+    if (target === caller.sessionId) throw new Error('An actor cannot bind its own role.');
     if (!Number.isInteger(targetDepth) || targetDepth < 1) throw new Error('assign target must be a live delegated session.');
-    if (cleanSession(targetParentSession) !== caller.sessionId) throw new Error('assign target parent does not match the verified Tier 1 session.');
+    if (cleanSession(targetParentSession) !== caller.sessionId) throw new Error('assign target must be a direct provider child of the verified caller.');
     const state = this.state();
     const key = `${this.provider}\u0000${target}`;
     const old = state.bindings.get(key);
@@ -215,6 +225,7 @@ export class AuthorityKernel {
     }
     const role = tier === 'manager' ? 'tier2' : tier === 'worker' ? 'tier3' : null;
     if (!role) throw new Error('Delegated authority role must be manager or worker; Tier 1 and Tier 1.5 are not delegatable role names.');
+    if (caller.actor.role === 'tier2' && role !== 'tier3') throw new Error('A Tier 2 manager may bind only its own direct children as worker (tier3).');
     let actorId = cleanId(this.idFactory(role));
     if (!actorId) actorId = `actor-${role}-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     if (state.actors.has(actorId)) actorId = `${actorId}-${at.toString(36)}`;
@@ -233,6 +244,20 @@ export class AuthorityKernel {
     }
     return { ok: true, action: 'assigned', actor: normalizeActor(actor), targetSessionId: target };
   }
+
+  /** Current authority-derived display projection for one provider session. */
+  assignmentFor(sessionId) {
+    const sid = cleanSession(sessionId);
+    if (!sid) return null;
+    const state = this.state();
+    const binding = state.bindings.get(`${this.provider}\u0000${sid}`);
+    if (!binding) return null;
+    const actor = state.actors.get(binding.actorId);
+    if (!actor || actor.workspaceId !== binding.workspaceId) return null;
+    const tier = actor.role === 'tier2' ? 'manager' : actor.role === 'tier3' ? 'worker' : null;
+    if (!tier) return null;
+    return Object.freeze({ tier, role: actor.role, actorId: actor.actorId, by: actor.grantedBy ?? binding.boundBy ?? null, at: actor.grantedAt ?? binding.boundAt ?? null });
+  }
 }
 
 /** Non-optional model-visible contract; it is advisory text paired with the guard. */
@@ -245,9 +270,9 @@ export function authorityContract(verdict) {
   }
   const actor = verdict.actor;
   const duty = actor.role === 'tier1'
-    ? 'You are this workspace\'s local Tier 1 root. Only you may bind existing direct child sessions as manager (tier2) or worker (tier3) through the recorded authority path. You cannot delegate Tier 1 or Tier 1.5 by prompt, title or provider parentage.'
+    ? 'You are this workspace\'s local Tier 1 root. Only you may bind or unbind your own direct provider children as manager (tier2) or worker (tier3) through the recorded authority path. You cannot delegate Tier 1 or Tier 1.5 by prompt, title or provider parentage.'
     : actor.role === 'tier2'
-      ? 'You are a delegated tier2 manager under the recorded parent. You may not assign, revoke or enlarge any role or workspace scope.'
+      ? 'You are a delegated tier2 manager under the recorded parent. You may bind or unbind only your own direct provider children as worker (tier3) within your existing workspace scope. You may not bind a manager, Tier 1, Tier 1.5, yourself, a sibling or another workspace, and cannot enlarge scope.'
       : 'You are a delegated tier3 worker under the recorded parent. You may not assign, revoke or enlarge any role or workspace scope.';
   return `${head}\nStatus: VERIFIED. Workspace ${verdict.workspace.id} (${verdict.workspace.name}); actor ${actor.actorId}; role ${actor.role}; parent ${actor.parentActorId || 'none (local root)'}; scope ${actor.scope.join(', ')}. ${duty} This contract is present on every step and tool execution is checked against it by the DSH tool guard.`;
 }
@@ -285,7 +310,7 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
   const tools = typeof ctx?.get === 'function' ? ctx.get('tools') : undefined;
   if (!tools || typeof tools.guard !== 'function' || typeof ctx?.on !== 'function') {
     return Object.freeze({
-      enforceable: false, getVerdict: () => null, getAgent: () => null,
+      enforceable: false, getVerdict: () => null, getAgent: () => null, assignment: () => null,
       assign: () => { throw new Error('The DSH authority tool guard is unavailable; no role was recorded.'); },
     });
   }
@@ -334,7 +359,9 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
 
   const guard = (exec) => {
     const sid = cleanSession(exec?.agent?.id);
-    if (sid && !verdicts.has(sid) && exec.agent) resolveAgent(exec.agent);
+    // Re-resolve on every dispatch so revocation of this actor or its parent
+    // takes effect on the very next call rather than trusting a stale cache.
+    if (sid && exec.agent) resolveAgent(exec.agent);
     const verdict = sid ? verdicts.get(sid) : undefined;
     if (!verdict) return deny('AUTHORITY_UNVERIFIED', 'No authoritative actor resolution exists for this session.', sid);
     if (verdict.status !== 'verified') {
@@ -360,6 +387,13 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
     enforceable: true,
     getVerdict: (sessionId) => verdicts.get(cleanSession(sessionId)) ?? null,
     getAgent: (sessionId) => agents.get(cleanSession(sessionId)) ?? null,
+    assignment(sessionId) {
+      const sid = cleanSession(sessionId);
+      const verdict = verdicts.get(sid);
+      const info = contexts.get(sid);
+      if (!verdict || verdict.status !== 'verified' || !info) return null;
+      return info.kernel.assignmentFor(sid);
+    },
     assign({ bySessionId, targetSessionId, tier } = {}) {
       const bySid = cleanSession(bySessionId);
       const targetSid = cleanSession(targetSessionId);
@@ -367,14 +401,18 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
       const byContext = contexts.get(bySid);
       const target = verdicts.get(targetSid);
       const targetContext = contexts.get(targetSid);
-      if (!by || by.status !== 'verified' || by.actor?.role !== 'tier1' || !byContext) throw new Error('Only a verified local Tier 1 root may bind Harness roles.');
+      if (!by || by.status !== 'verified' || !['tier1', 'tier2'].includes(by.actor?.role) || !byContext) throw new Error('Only a verified Tier 1 root or Tier 2 manager may bind Harness roles.');
       if (!agents.has(targetSid) || !target || !targetContext) throw new Error('assign target must be a live delegated session in this workspace.');
       if (!target.workspace || target.workspace.id !== by.workspace.id || targetContext.root !== byContext.root) throw new Error('assign target must originate in the same authoritative workspace.');
       const result = targetContext.kernel.assign({
         bySessionId: bySid, byDepth: byContext.depth, byParentSession: byContext.parentSession,
         targetSessionId: targetSid, targetDepth: targetContext.depth, targetParentSession: targetContext.parentSession, tier,
       });
-      resolveAgent(targetContext.agent);
+      // Refresh every live actor in the workspace: revoking a manager also
+      // invalidates its descendants, whose recorded parent is now inactive.
+      for (const [sid, agent] of [...agents.entries()]) {
+        if (contexts.get(sid)?.root === byContext.root) resolveAgent(agent);
+      }
       return result;
     },
   };

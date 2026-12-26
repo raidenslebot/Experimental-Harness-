@@ -6,6 +6,11 @@
   "type": "module",
   "license": "MIT",
   "engines": { "dsh": "^0.3.0-rc.5" },
+  "scripts": {
+    "build:authority": "node scripts/sync-authority.mjs",
+    "check:authority": "node scripts/sync-authority.mjs --check",
+    "prepack": "node scripts/sync-authority.mjs"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

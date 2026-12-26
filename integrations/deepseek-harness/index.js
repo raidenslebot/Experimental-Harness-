@@ -8,10 +8,11 @@
  */
 import path from 'node:path';
 import {
-  BRIDGE_VERSION, addUsage, appendAttempt, appendRole, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
-  harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, readRoles, runHarness, samePath, toolCallsFile,
+  BRIDGE_VERSION, addUsage, appendAttempt, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
+  harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, runHarness, samePath, toolCallsFile,
 } from './lib/harness.js';
-import { applyDshAuthority } from '../../.harness/lead/authority.mjs';
+// Packaged from the single canonical .harness/lead/authority.mjs by scripts/sync-authority.mjs.
+import { applyDshAuthority } from './lib/authority.mjs';
 
 export const name = 'agnostic-harness-dsh-bridge';
 export const inject = ['systemPrompt', 'webServer', 'workingDirectory'];
@@ -39,15 +40,15 @@ const safeId = (value) => {
 const safeStatus = (value) => (value === 'idle' || value === 'running' ? value : 'unknown');
 const safeDepth = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 const safeShort = (value, max = 32) => (typeof value === 'string' && value.length > 0 && value.length <= max && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value) ? value : null);
-const publicAgent = (entry, roles = new Map()) => {
-  const assignment = entry.agent.depth > 0 ? roles.get(entry.id) : undefined;
+const publicAgent = (entry, assignment = null) => {
+  const granted = entry.agent.depth > 0 && assignment?.tier ? assignment : null;
   return {
     id: entry.id, parentId: entry.agent.parentId, depth: entry.agent.depth,
     origin: entry.agent.origin, status: entry.agent.status,
     source: safeShort(entry.source) ?? 'unknown',
-    assignedTier: assignment?.tier ?? null,
-    assignedBy: assignment?.by ?? null,
-    assignedAt: assignment?.at ?? null,
+    assignedTier: granted?.tier ?? null,
+    assignedBy: granted?.by ?? null,
+    assignedAt: granted?.at ?? null,
   };
 };
 // Named Agnostic Harness minds come only from the project's own read-only
@@ -179,11 +180,11 @@ export function apply(ctx, config = {}) {
     const runner = options.runner ?? runHarness;
     return {
       name: 'harness_query',
-      description: 'Query or control this project\'s Agnostic Harness: compact, task-scoped context and checks from its own index and records. Actions: "pack" (task) returns the names and facts its index knows about a task before you search broadly; "find" (name) locates declarations; "show" (target: symbol or path:lines) reads one verified item; "check" (text) tests a draft that cites paths, symbols or quotes; "learn" stores one proven reusable rule (rule, id, when, proof, optional scope "user" or "agnostic"); "now" returns the handover for a new or resumed session; "balance" reads the signed-in DeepSeek account wallet balances; "assign" (target session id, tier manager, worker or none) lets this workspace\'s Tier 1 root explicitly assign or revoke a live delegated session\'s Harness role, recorded append-only. Results are bounded before they enter the conversation.',
+      description: 'Query or control this project\'s Agnostic Harness: compact, task-scoped context and checks from its own index and records. Actions: "pack" (task) returns the names and facts its index knows about a task before you search broadly; "find" (name) locates declarations; "show" (target: symbol or path:lines) reads one verified item; "check" (text) tests a draft that cites paths, symbols or quotes; "learn" stores one proven reusable rule (rule, id, when, proof, optional scope "user" or "agnostic"); "now" returns the handover for a new or resumed session; "balance" reads the signed-in DeepSeek account wallet balances; "assign" (target session id, tier manager, worker or none) uses durable authority records only: a verified local Tier 1 root may bind or unbind its own direct provider children as manager or worker; a verified Tier 2 manager may bind or unbind only its own direct provider children as worker. Prompt text grants nothing. Results are bounded before they enter the conversation.',
       parameters: {
         type: 'object', additionalProperties: false,
         properties: {
-          action: { type: 'string', enum: ['now', 'pack', 'find', 'show', 'check', 'learn', 'balance'], description: 'Which Harness operation to run.' },
+          action: { type: 'string', enum: ['now', 'pack', 'find', 'show', 'check', 'learn', 'balance', 'assign'], description: 'Which Harness operation to run.' },
           task: { type: 'string', description: 'pack: a specific task or question; include the names and files you already know.' },
           name: { type: 'string', description: 'find: declared name or words.' },
           target: { type: 'string', description: 'show: a symbol, file, file:line, file:range, or file#Name.' },
@@ -208,15 +209,20 @@ export function apply(ctx, config = {}) {
         let text = '', ok = false;
         try {
           if (args.action === 'assign') {
-            if (entry.agent?.depth !== 0) throw new Error('Only this workspace\'s Tier 1 root may assign Harness roles.');
+            if (!authority.enforceable) throw new Error('The Harness authority guard is unavailable; no role was recorded.');
+            const caller = authority.getVerdict(entry.id);
+            if (!caller || caller.status !== 'verified' || !['tier1', 'tier2'].includes(caller.actor?.role)) throw new Error('Only a verified Tier 1 root or Tier 2 manager may assign Harness roles.');
             if (typeof args.target !== 'string' || !args.target.trim() || args.target.length > 240) throw new Error('assign needs a live delegated session id in target.');
             if (!['manager', 'worker', 'none'].includes(args.tier)) throw new Error('assign tier must be manager, worker or none.');
-            const target = [...attached.values()].find((other) => other.id === args.target && samePath(other.root, entry.root) && other.agent?.depth > 0);
-            if (!target) throw new Error('assign target must be a live delegated session attached to this same workspace; roots and unknown sessions cannot be assigned.');
             const granted = args.tier === 'none' ? null : args.tier;
-            const record = { version: 1, id: target.id, tier: granted, at: Date.now(), by: entry.id };
-            if (!appendRole(entry.root, record)) throw new Error('The role record could not be saved.');
-            text = granted === null ? `Revoked the Harness role for ${target.id} in this workspace.` : `Recorded ${granted} role for ${target.id} in this workspace.`;
+            authority.assign({ bySessionId: entry.id, targetSessionId: args.target, tier: args.tier });
+            // Revoking/rebinding an actor can invalidate its descendants too.
+            for (const existing of [...attached.values()]) {
+              if (samePath(existing.root, entry.root) && authority.getVerdict(existing.id)?.status !== 'verified') detach(existing);
+            }
+            const targetAgent = authority.getAgent(args.target);
+            if (authority.getVerdict(args.target)?.status === 'verified' && targetAgent) attach(targetAgent, 'assigned');
+            text = granted === null ? `Revoked the Harness role for ${args.target} in this workspace.` : `Recorded ${granted} role for ${args.target} in this workspace.`;
             ok = true;
           } else if (args.action === 'balance') {
             const account = ctx.get('deepseekAccount');
@@ -273,7 +279,7 @@ export function apply(ctx, config = {}) {
     try { cwd = ctx.workingDirectory?.get(agent.session); } catch (error) { warn('could not read the working directory', error); return undefined; }
     const root = findHarnessRoot(cwd);
     if (!root || !allowedRoot(root)) return undefined;
-    if (authority.enforceable && authority.getVerdict(agent.id)?.status !== 'verified') return undefined;
+    if (!authority.enforceable || authority.getVerdict(agent.id)?.status !== 'verified') return undefined;
     const project = readProject(root);
     if (!project) return undefined;
     let header = {};
@@ -406,9 +412,8 @@ export function apply(ctx, config = {}) {
       const requestedEntry = requested ? all.find((entry) => entry.id === requested) : null;
       const entries = requested ? (requestedEntry ? [publicEntry(requestedEntry)] : []) : all.map(publicEntry);
       const rosterPool = requested ? (requestedEntry ? all.filter((entry) => samePath(entry.root, requestedEntry.root)) : []) : all;
-      const roleCache = new Map();
-      const rolesFor = (root) => { if (!roleCache.has(root)) roleCache.set(root, readRoles(root)); return roleCache.get(root); };
-      const roster = rosterPool.map((entry) => publicAgent(entry, rolesFor(entry.root))).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      // The roster displays only authority-derived bindings; legacy roles.jsonl is never read.
+      const roster = rosterPool.map((entry) => publicAgent(entry, authority.assignment(entry.id))).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       const namedRoster = namedSnapshot(requestedEntry ? requestedEntry.root : null);
       const body = JSON.stringify({ version: 1, generatedAt: Date.now(), attached: entries, roster, namedRoster });
       res.writeHead(200, {

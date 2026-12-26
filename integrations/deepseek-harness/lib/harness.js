@@ -127,37 +127,6 @@ export function toolCallsFile(root) {
   return path.join(root, '.harness', 'state', 'dsh-bridge', 'tools.jsonl');
 }
 
-export function rolesFile(root) {
-  return path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl');
-}
-
-/** Last explicit Tier 1 assignment per delegated DSH session; no topology inference. */
-export function readRoles(root) {
-  const roles = new Map();
-  let lines = [];
-  try { lines = fs.readFileSync(rolesFile(root), 'utf8').split('\n'); } catch { return roles; }
-  for (const line of lines) {
-    if (!line.trim()) continue;
-    try {
-      const row = JSON.parse(line);
-      if (row?.version === 1 && typeof row.id === 'string' && row.id && ['manager', 'worker', null].includes(row.tier)) {
-        if (row.tier === null) roles.delete(row.id);
-        else roles.set(row.id, { tier: row.tier, by: typeof row.by === 'string' ? row.by : null, at: Number.isFinite(row.at) ? row.at : null });
-      }
-    } catch { /* ignore a torn or malformed row, never invent authority */ }
-  }
-  return roles;
-}
-
-export function appendRole(root, record) {
-  try {
-    const file = rolesFile(root);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.appendFileSync(file, JSON.stringify(record) + '\n', 'utf8');
-    return true;
-  } catch { return false; }
-}
-
 /** Append one completed DSH turn's usage. A verdict is recorded later in outcomes.jsonl. */
 export function appendAttempt(root, record) {
   try {
