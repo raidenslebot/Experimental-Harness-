@@ -514,12 +514,18 @@ export async function economyCommand(args) {
     }
     return workflowReportText(result);
   }
-  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --input-tokens <n> --cache-read-tokens <n> --cache-write-tokens <n> --output-tokens <n> [--reasoning-tokens <n>] | --tokens <n>] [--provider "<name>"] [--class <kind>] [--workflow <id>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
+  if (!['report', 'list', 'export'].includes(action)) throw new Problem('economy [report] | economy export [--task <id>] [--class <kind>] [--days <n>] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --input-tokens <n> --cache-read-tokens <n> --cache-write-tokens <n> --output-tokens <n> [--reasoning-tokens <n>] | --tokens <n>] [--provider "<name>"] [--class <kind>] [--workflow <id>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
   const days = args.days === undefined ? null : nonNegative(args.days, 'days');
   const since = days === null ? 0 : Date.now() - days * 864e5;
   let rows = readOutcomes().filter((r) => r.at >= since);
   if (args.task) rows = rows.filter((r) => r.task === String(args.task));
+  if (args.class) rows = rows.filter((r) => (r.class || 'unclassified') === String(args.class).toLowerCase());
   const summary = summarize(rows);
+  if (action === 'export') return JSON.stringify({
+    version: 1, generatedAt: Date.now(),
+    filter: { days: days === null ? null : days, task: args.task ? String(args.task) : null, class: args.class ? String(args.class).toLowerCase() : null },
+    totals: summary.totals, groups: summary.groups, outcomes: rows,
+  });
   if (action === 'list') return rows.length ? rows.map((r) => `${r.id} ${new Date(r.at).toISOString().slice(0, 10)} ${r.task} · T${r.tier} ${r.provider ? `${r.provider}/` : ''}${r.model} · ${r.result}${r.score === null || r.score === undefined ? '' : ` ${r.score}/100`}${r.workflow ? ` · workflow ${r.workflow}` : ''}${r.usage ? ` · ${short(r.usage.totalTokens)} tokens` : ''}${typeof r.usd === 'number' ? ` · ${dollars(r.usd)}` : ''}`).join('\n') : 'No outcomes recorded.';
   return reportText(summary);
 }

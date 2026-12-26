@@ -42,6 +42,8 @@ h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|r
 
 `h economy list [--task <id>]` lists the append-only decisions. `h economy --days <n>` filters reports to recent records; `--task` filters before summarizing.
 
+`h economy export [--task <id>] [--class <kind>] [--days <n>]` returns a machine-readable JSON document `{version, generatedAt, filter, totals, groups, outcomes}` for bridge, panel or provider adapters. It uses the same append-only records and filters; unknown cost/tokens remain null, never zero. It has no side effects and performs no automatic routing.
+
 Decisions are stored in `.harness/state/economy/outcomes.jsonl`; captured automatic attempts live beside them in `attempts.jsonl`. Both are local to the project and outside git. They are not protected against forgery; treat them with the same trust boundary as the other local Harness records.
 
 ## Route evidence
@@ -96,6 +98,8 @@ The live `h economy` report: **4 tasks, 3 accepted; 16,882,743 recorded tokens, 
 The accepted rows cover two focused code audits/fixes and one research synthesis; the rejected row is an important quality signal: a tested UI slice can still fail the user's final product standard. These are not a representative benchmark. No provider/model route, budget or policy changed automatically from them.
 
 Round 15 added caller-supplied disjoint bucket recording for future exports; the four existing rows above were already written with totals only and are not rewritten. Append-only corrections with new verdicts would be separate attempts, not silent edits.
+
+Round 16 dogfooded the JSON export against the real ledger: four outcomes, three accepted tasks, 16,882,743 tokens, zero priced rows. Tests cover class/task filters, a zero-day empty window, invalid negative window and preservation of an unknown versus explicitly recorded cost.
 
 ## What this enables next
 

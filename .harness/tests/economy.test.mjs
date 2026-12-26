@@ -519,6 +519,36 @@ test('the real CLI accepts provider-native token buckets without inventing price
   assert.equal(p.errors(), '');
 });
 
+test('economy export is machine-readable, filtered, append-only and preserves unknown money', async (t) => {
+  const p = project(t);
+  assert.equal(p.h(['economy', 'record', 'task-a', '--tier', '3', '--provider', 'lab', '--model', 'm', '--result', 'accepted', '--score', '91', '--class', 'code-edit', '--workflow', 'delegated-worker', '--input-tokens', '100', '--output-tokens', '25', '--by', 'lead']).code, 0);
+  assert.equal(p.h(['economy', 'record', 'task-b', '--tier', '3', '--provider', 'lab', '--model', 'm', '--result', 'rejected', '--score', '41', '--class', 'research-read', '--workflow', 'delegated-worker', '--tokens', '50', '--usd', '0.004', '--by', 'lead']).code, 0);
+  const exported = p.h(['economy', 'export', '--class', 'code-edit']);
+  assert.equal(exported.code, 0, `${exported}`);
+  const payload = JSON.parse(`${exported}`);
+  assert.equal(payload.version, 1);
+  assert.equal(typeof payload.generatedAt, 'number');
+  assert.deepEqual(payload.filter, { days: null, task: null, class: 'code-edit' });
+  assert.equal(payload.outcomes.length, 1);
+  assert.equal(payload.outcomes[0].task, 'task-a');
+  assert.equal(payload.outcomes[0].usage.totalTokens, 125);
+  assert.equal(payload.outcomes[0].usage.inputTokens, 100);
+  assert.equal(payload.outcomes[0].usd, null);
+  assert.equal(payload.totals.tasks, 1);
+  assert.equal(payload.totals.tokens, 125);
+  assert.equal(payload.totals.costRows, 0);
+  const all = JSON.parse(`${p.h(['economy', 'export', '--task', 'task-b'])}`);
+  assert.equal(all.outcomes.length, 1);
+  assert.equal(all.outcomes[0].usd, 0.004);
+  assert.equal(all.outcomes[0].usage.totalTokens, 50);
+  assert.equal(all.totals.costRows, 1);
+  const empty = JSON.parse(`${p.h(['economy', 'export', '--days', '0'])}`);
+  assert.equal(empty.outcomes.length, 0);
+  assert.equal(empty.totals.tokens, 0);
+  assert.equal(p.h(['economy', 'export', '--days', '-1']).code, 1);
+  assert.equal(p.errors(), '');
+});
+
 test('workflow evidence grades only terminal verdicts and counts only true recoveries as restored', () => {
   const mk = (workflow, task, result, score, usd) => ({ task, class: 'edit', workflow, tier: result === 'accepted' ? 1 : 3, provider: 'lab', model: result === 'accepted' ? 'strong' : 'cheap', result, score, usd, usage: { totalTokens: 100 } });
   const rows = [
