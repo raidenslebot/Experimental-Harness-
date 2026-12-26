@@ -89,6 +89,10 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   if (result !== 'accepted' && result !== 'rejected') throw new Problem('result must be accepted or rejected.');
   const tier = nonNegative(input.tier, 'tier', true);
   if (tier < 1 || tier > 3) throw new Problem('tier must be 1, 2, or 3.');
+  const taskClass = input.class === undefined ? null : text(input.class, 'class', 64).toLowerCase();
+  if (taskClass !== null && !/^[a-z0-9][a-z0-9_.-]*$/.test(taskClass)) throw new Problem('class must start with a letter or digit and use only lowercase letters, digits, dots, hyphens or underscores (at most 64 characters).');
+  const effort = input.effort === undefined ? null : text(input.effort, 'effort', 24).toLowerCase();
+  if (effort !== null && !/^(?:low|medium|high|xhigh|max)$/.test(effort)) throw new Problem('effort must be low, medium, high, xhigh, or max.');
   const session = text(input.session, 'session', 240, false);
   const attempt = text(input.attempt, 'attempt', 160, false);
   const explicitTokens = input.tokens === undefined ? null : nonNegative(input.tokens, 'tokens', true);
@@ -136,7 +140,7 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   if (input.usd === undefined && attempt) usd = priceAttempt(readAttempts(state).find((r) => r.id === attempt), priceList);
   else if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
   const row = {
-    version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, tier, provider, model,
+    version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, class: taskClass, effort, tier, provider, model,
     result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source,
   };
   appendLine(outcomesFile(state), row);
@@ -149,8 +153,8 @@ const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / val
 export function summarize(rows) {
   const groups = new Map(), tasks = new Map();
   for (const row of rows.filter((r) => r && typeof r === 'object')) {
-    const key = `${row.tier}\u0000${row.provider || ''}\u0000${row.model || ''}`;
-    const g = groups.get(key) || { tier: row.tier, provider: row.provider || null, model: row.model || null, attempts: 0, accepted: 0, tokens: 0, tokenRows: 0, usd: 0, costRows: 0, scores: [], durationMs: 0 };
+    const key = `${row.tier}\u0000${row.provider || ''}\u0000${row.model || ''}\u0000${row.effort || ''}`;
+    const g = groups.get(key) || { tier: row.tier, provider: row.provider || null, model: row.model || null, effort: row.effort || null, attempts: 0, accepted: 0, tokens: 0, tokenRows: 0, usd: 0, costRows: 0, scores: [], durationMs: 0 };
     g.attempts += 1;
     if (row.result === 'accepted') { g.accepted += 1; if (typeof row.score === 'number' && Number.isFinite(row.score)) g.scores.push(row.score); }
     const tokens = row.usage && Number.isFinite(row.usage.totalTokens) && row.usage.totalTokens >= 0 ? row.usage.totalTokens : null;
@@ -200,7 +204,7 @@ export function reportText(summary) {
   out.push(`Tokens are known for ${t.tokenRows}/${t.attempts} attempts: ${short(t.tokens)} recorded${t.tokenRows === t.attempts && t.acceptedTasks ? `, ${short(t.tokens / t.acceptedTasks)} tokens per accepted task` : ''}. Money is recorded for ${t.costRows}/${t.attempts} attempts: ${t.costRows ? dollars(t.usd) : 'unknown'}${t.costRows === t.attempts && t.acceptedTasks ? `, ${dollars(t.usd / t.acceptedTasks)} per accepted task` : ''}.`);
   if (t.scoredAccepted) out.push(`Accepted quality: mean reviewer score ${(t.meanAcceptedScore).toFixed(1)}/100 from ${t.scoredAccepted} scored accepted attempt${t.scoredAccepted === 1 ? '' : 's'}.`);
   for (const g of groups) {
-    const label = `Tier ${g.tier} ${g.provider ? `${g.provider}/` : ''}${g.model || 'seat unknown'}`;
+    const label = `Tier ${g.tier} ${g.provider ? `${g.provider}/` : ''}${g.model || 'seat unknown'}${g.effort ? ` [effort ${g.effort}]` : ''}`;
     const bits = [`${plural(g.attempts, 'attempt')}`, `${g.accepted} accepted (${pct(g.accepted, g.attempts)})`];
     bits.push(`tokens ${g.tokenRows === g.attempts ? short(g.tokens) : `known for ${g.tokenRows}/${g.attempts}, ${short(g.tokens)} recorded`}`);
     if (g.tokensPerAccepted !== null) bits.push(`${short(g.tokensPerAccepted)}/accepted`);
@@ -212,12 +216,83 @@ export function reportText(summary) {
   return out.join('\n');
 }
 
+const routeLabel = (g) => `Tier ${g.tier} ${g.provider ? `${g.provider}/` : ''}${g.model || 'seat unknown'}${g.effort ? ` [effort ${g.effort}]` : ''}`;
+
+/**
+ * Conservative evidence gates for replacing part of Tier 1's direct work with a
+ * cheaper tier. A candidate must clear sample, quality, score and complete-cost
+ * gates independently for its task class. This ranks observations; it is not
+ * statistical proof of equivalence and never changes a live route by itself.
+ */
+export function evaluateRoutes(rows, { minAttempts = 5 } = {}) {
+  if (!Number.isInteger(minAttempts) || minAttempts < 1) throw new Problem('minAttempts must be a positive whole number.');
+  const byClass = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const key = typeof row.class === 'string' && row.class ? row.class : 'unclassified';
+    if (!byClass.has(key)) byClass.set(key, []);
+    byClass.get(key).push(row);
+  }
+  const classes = [];
+  for (const [name, list] of [...byClass].sort(([a], [b]) => a.localeCompare(b))) {
+    const routes = summarize(list).groups;
+    const baselines = routes.filter((g) => g.tier === 1 && g.attempts >= minAttempts && g.accepted > 0 && g.scoredAccepted > 0);
+    const baseline = baselines.slice().sort((a, b) => (b.meanAcceptedScore - a.meanAcceptedScore) || (b.passRate - a.passRate) || (b.attempts - a.attempts))[0] ?? null;
+    const annotated = routes.map((g) => {
+      const reasons = [];
+      if (g.tier === 1) return { ...g, reasons: [], eligible: false };
+      if (!baseline) reasons.push('no Tier 1 baseline with enough scored accepted attempts');
+      if (g.attempts < minAttempts) reasons.push(`${g.attempts}/${minAttempts} decided attempts`);
+      if (g.accepted === 0) reasons.push('no accepted attempt');
+      if (!g.costComplete) reasons.push('money incomplete');
+      if (!g.scoredAccepted) reasons.push('no accepted quality score');
+      if (baseline) {
+        if (!baseline.costComplete || baseline.costPerAccepted === null) reasons.push('baseline money incomplete');
+        if (g.passRate < baseline.passRate) reasons.push(`acceptance ${pct(g.accepted, g.attempts)} below baseline ${pct(baseline.accepted, baseline.attempts)}`);
+        if (g.scoredAccepted && baseline.scoredAccepted && g.meanAcceptedScore < baseline.meanAcceptedScore) reasons.push(`accepted score ${g.meanAcceptedScore.toFixed(1)} below baseline ${baseline.meanAcceptedScore.toFixed(1)}`);
+        if (g.costPerAccepted !== null && baseline.costPerAccepted !== null && g.costPerAccepted >= baseline.costPerAccepted) reasons.push(`not cheaper per accepted task than baseline (${dollars(g.costPerAccepted)} vs ${dollars(baseline.costPerAccepted)})`);
+      }
+      return { ...g, reasons, eligible: reasons.length === 0 };
+    });
+    const eligible = annotated.filter((g) => g.eligible).sort((a, b) => (a.costPerAccepted - b.costPerAccepted) || (b.attempts - a.attempts));
+    let status = 'candidate-observed';
+    if (!baseline) status = 'no-verified-baseline';
+    else if (!annotated.some((g) => g.tier > 1)) status = 'no-cheaper-tier-observed';
+    else if (!eligible.length) status = 'no-cheaper-route-verified';
+    classes.push({ class: name, status, baseline, cheapest: eligible[0] ?? null, eligible, routes: annotated });
+  }
+  return { minAttempts, classes };
+}
+
+export function routeReportText(result) {
+  const { minAttempts, classes } = result;
+  if (!classes.length) return 'No outcomes recorded for route comparison.';
+  const out = [`Route evidence (at least ${plural(minAttempts, 'decided attempt')} per route; complete money; accepted quality score). Tier 1 baseline is the observed highest accepted-score route, then pass rate. This is measured evidence, not an automatic route change or proof of equivalence beyond these samples.`];
+  for (const item of classes) {
+    const b = item.baseline;
+    if (!b) {
+      out.push(`  ${item.class}: no Tier 1 baseline clears the sample and score gates (${item.routes.filter((g) => g.tier === 1).map(routeLabel).join(', ') || 'none recorded'}). No cheaper route is eligible.`);
+      continue;
+    }
+    const candidates = item.routes.filter((g) => g.tier > 1);
+    if (!item.cheapest) {
+      const why = candidates.length ? ` No cheaper route clears every gate: ${candidates.map((g) => `${routeLabel(g)} (${g.reasons.join('; ')})`).join(' | ')}.` : ' No Tier 2 or Tier 3 route has been recorded for this class.';
+      out.push(`  ${item.class}: baseline ${routeLabel(b)} — ${b.accepted}/${b.attempts} accepted (${pct(b.accepted, b.attempts)}), score ${b.meanAcceptedScore.toFixed(1)}/100, ${b.costComplete ? `${dollars(b.costPerAccepted)}/accepted` : 'money incomplete'}.${why}`);
+      continue;
+    }
+    const c = item.cheapest;
+    out.push(`  ${item.class}: baseline ${routeLabel(b)} ${b.accepted}/${b.attempts} accepted, score ${b.meanAcceptedScore.toFixed(1)}/100, ${dollars(b.costPerAccepted)}/accepted → cheapest observed candidate ${routeLabel(c)} ${c.accepted}/${c.attempts} accepted, score ${c.meanAcceptedScore.toFixed(1)}/100, ${dollars(c.costPerAccepted)}/accepted.`);
+  }
+  out.push('Candidates are observations to test under review, not a switch. Missing money or scores never count as success.');
+  return out.join('\n');
+}
+
 export async function economyCommand(args) {
   const action = args._[0] || 'report';
   if (action === 'record') {
     const pick = (key) => args[key];
     const row = await recordOutcome({
-      task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'),
+      task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'), class: pick('class'), effort: pick('effort'),
       attempt: pick('attempt'), session: pick('session'), tokens: pick('tokens'), usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
     }, { priceList: prices() });
     return `Recorded ${row.id}: task ${row.task}, tier ${row.tier}, ${row.provider ? `${row.provider}/` : ''}${row.model}, ${row.result}${row.score === null ? '' : `, score ${row.score}/100`}${row.usage ? `, ${short(row.usage.totalTokens)} tokens${row.usage.calls ? ` over ${plural(row.usage.calls, 'recorded call')}` : ''}` : ', no token record'}${row.usd === null ? '' : `, ${dollars(row.usd)}`}.`;
@@ -234,7 +309,16 @@ export async function economyCommand(args) {
       return `${r.id} ${new Date(r.at).toISOString()} turn ${r.turn ?? '?'} · ${r.provider ?? 'mixed route'}${r.model ? `/${r.model}` : ''} · ${plural(r.calls ?? 0, 'recorded call')}, ${short(r.totalTokens ?? 0)} tokens${priced === null ? '' : `, ${dollars(priced)}`} · ${outcome ? `${outcome.result} (${outcome.id})` : 'awaiting verdict'}`;
     }).join('\n');
   }
-  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
+  if (action === 'routes') {
+    const minAttempts = args['min-attempts'] === undefined ? 5 : nonNegative(args['min-attempts'], 'min-attempts', true);
+    if (minAttempts < 1) throw new Problem('--min-attempts must be at least 1.');
+    const days = args.days === undefined ? null : nonNegative(args.days, 'days');
+    const since = days === null ? 0 : Date.now() - days * 864e5;
+    let rows = readOutcomes().filter((r) => r.at >= since);
+    if (args.class) rows = rows.filter((r) => (r.class || 'unclassified') === String(args.class).toLowerCase());
+    return routeReportText(evaluateRoutes(rows, { minAttempts }));
+  }
+  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--class <kind>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
   const days = args.days === undefined ? null : nonNegative(args.days, 'days');
   const since = days === null ? 0 : Date.now() - days * 864e5;
   let rows = readOutcomes().filter((r) => r.at >= since);

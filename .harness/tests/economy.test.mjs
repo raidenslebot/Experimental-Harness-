@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { aggregateDshUsage, attemptsLedger, outcomesFile, priceAttempt, priceDshSession, readAttempts, readOutcomes, recordOutcome, reportText, summarize } from '../lead/economy.mjs';
+import { aggregateDshUsage, attemptsLedger, evaluateRoutes, outcomesFile, priceAttempt, priceDshSession, readAttempts, readOutcomes, recordOutcome, reportText, routeReportText, summarize } from '../lead/economy.mjs';
 import { project } from './helper.mjs';
 
 function state(t) {
@@ -205,9 +205,86 @@ test('record validation rejects missing, impossible or ambiguous facts without w
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: '1.5' }, /whole number/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', usd: 'free' }, /at least 0/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: 2, session: 's' }, /Give one source of usage/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', class: 'bad class' }, /class must start/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', effort: 'extreme' }, /effort must be low/],
   ];
   for (const [input, pattern] of bad) await assert.rejects(() => recordOutcome(input, { state: dir }), pattern);
   assert.equal(fs.existsSync(outcomesFile(dir)), false);
+});
+
+test('task class and effort are recorded explicitly and split quality/cost evidence by effort', async (t) => {
+  const dir = state(t);
+  const row = await recordOutcome({ task: 'a', tier: 3, provider: 'Provider', model: 'seat-a', result: 'accepted', score: 90, tokens: 1000, usd: 0.01, class: 'Code-Edit', effort: 'HIGH' }, { state: dir });
+  assert.equal(row.class, 'code-edit');
+  assert.equal(row.effort, 'high');
+  await recordOutcome({ task: 'b', tier: 3, provider: 'Provider', model: 'seat-a', result: 'accepted', score: 96, tokens: 3000, usd: 0.05, class: 'code-edit', effort: 'max' }, { state: dir });
+  const s = summarize(readOutcomes(dir));
+  assert.equal(s.groups.length, 2);
+  assert.deepEqual(s.groups.map((g) => g.effort).sort(), ['high', 'max']);
+  assert.match(reportText(s), /Tier 3 Provider\/seat-a \[effort high\]: 1 attempt; 1 accepted \(100%\); tokens 1\.0k;/);
+  assert.match(reportText(s), /Tier 3 Provider\/seat-a \[effort max\]: 1 attempt; 1 accepted \(100%\); tokens 3\.0k;/);
+});
+
+test('route evidence admits a cheaper seat only after sample, acceptance, score, complete-money and savings gates', () => {
+  const mk = (model, result, score, tokens, usd, extra = {}) => ({ task: `t-${model}-${Math.random()}`, class: 'code-edit', tier: 3, provider: 'lab', model, effort: 'medium', result, score, usage: { totalTokens: tokens }, usd, ...extra });
+  const rows = [
+    { task: 'base-1', class: 'code-edit', tier: 1, provider: 'strong', model: 'lead', effort: 'high', result: 'accepted', score: 90, usage: { totalTokens: 1000 }, usd: 0.1 },
+    { task: 'base-2', class: 'code-edit', tier: 1, provider: 'strong', model: 'lead', effort: 'high', result: 'accepted', score: 92, usage: { totalTokens: 1000 }, usd: 0.1 },
+    { task: 'base-3', class: 'code-edit', tier: 1, provider: 'strong', model: 'lead', effort: 'high', result: 'accepted', score: 94, usage: { totalTokens: 1000 }, usd: 0.1 },
+    ...[[92, 0.01], [93, 0.01], [91, 0.01], [94, 0.01], [92, 0.01]].map(([score, usd]) => mk('cheap', 'accepted', score, 1000, usd)),
+    ...[[93, 0.03], [93, 0.03], [93, 0.03], [93, 0.03], [93, 0.03]].map(([score, usd]) => ({ ...mk('middle', 'accepted', score, 1000, usd), tier: 2 })),
+    ...[[99, 0.005], [98, 0.005], [97, 0.005]].map(([s, u]) => mk('low-accept', 'accepted', s, 1000, u)),
+    ...Array.from({ length: 2 }, () => mk('low-accept', 'rejected', null, 1000, 0.005)),
+    ...Array.from({ length: 5 }, (_, i) => mk('unpriced', 'accepted', 95, 800, i === 4 ? null : 0.005)),
+    ...Array.from({ length: 5 }, () => mk('pricey', 'accepted', 95, 1000, 0.12)),
+    ...Array.from({ length: 5 }, () => mk('weaker-score', 'accepted', 85, 1000, 0.001)),
+    ...Array.from({ length: 2 }, () => mk('too-few', 'accepted', 99, 1000, 0.001)),
+  ];
+  const result = evaluateRoutes(rows, { minAttempts: 3 });
+  assert.equal(result.minAttempts, 3);
+  assert.equal(result.classes.length, 1);
+  const item = result.classes[0];
+  assert.equal(item.class, 'code-edit');
+  assert.equal(item.status, 'candidate-observed');
+  assert.equal(item.baseline.model, 'lead');
+  assert.equal(item.baseline.meanAcceptedScore, 92);
+  assert.equal(item.cheapest.model, 'cheap');
+  assert.equal(item.cheapest.attempts, 5);
+  assert.equal(item.cheapest.accepted, 5);
+  assert.deepEqual(item.eligible.map((g) => g.model), ['cheap', 'middle']);
+  assert.ok(Math.abs(item.cheapest.costPerAccepted - 0.05 / 5) < 1e-12);
+  const reason = (model) => item.routes.find((g) => g.model === model).reasons.join('; ');
+  assert.match(reason('low-accept'), /acceptance 60% below baseline 100%/);
+  assert.match(reason('unpriced'), /money incomplete/);
+  assert.match(reason('pricey'), /not cheaper per accepted task than baseline \(\$0\.120 vs \$0\.100\)/);
+  assert.match(reason('weaker-score'), /accepted score 85\.0 below baseline 92\.0/);
+  assert.match(reason('too-few'), /2\/3 decided attempts/);
+  assert.equal(item.routes.find((g) => g.model === 'low-accept').eligible, false);
+  const text = routeReportText(result);
+  assert.match(text, /Route evidence \(at least 3 decided attempts per route; complete money; accepted quality score\)/);
+  assert.match(text, /code-edit: baseline Tier 1 strong\/lead .* score 92\.0\/100, \$0\.100\/accepted → cheapest observed candidate Tier 3 lab\/cheap .* score 92\.4\/100, \$0\.010\/accepted\./);
+  assert.match(text, /Candidates are observations to test under review, not a switch\. Missing money or scores never count as success\./);
+});
+
+test('route evidence refuses an under-sampled or unpriced Tier 1 baseline and leaves unknown classes alone', () => {
+  const rows = [
+    { task: 'a', class: 'small', tier: 1, provider: 'p', model: 'lead', result: 'accepted', score: 92, usage: { totalTokens: 100 }, usd: 0.1 },
+    { task: 'b', class: 'small', tier: 3, provider: 'q', model: 'cheap', result: 'accepted', score: 93, usage: { totalTokens: 50 }, usd: 0.001 },
+    ...Array.from({ length: 3 }, (_, i) => ({ task: `c${i}`, class: 'unpriced-base', tier: 1, provider: 'p', model: 'lead', result: 'accepted', score: 92, usage: { totalTokens: 100 }, usd: null })),
+    ...Array.from({ length: 3 }, (_, i) => ({ task: `u${i}`, class: 'unpriced-base', tier: 3, provider: 'q', model: 'cheap', result: 'accepted', score: 93, usage: { totalTokens: 50 }, usd: 0.001 })),
+    { task: 'd', class: 'no-baseline', tier: 3, provider: 'q', model: 'cheap', result: 'accepted', score: 93, usage: { totalTokens: 50 }, usd: 0.001 },
+  ];
+  const three = evaluateRoutes(rows, { minAttempts: 3 });
+  assert.equal(three.classes.find((c) => c.class === 'small').status, 'no-verified-baseline');
+  const unpriced = three.classes.find((c) => c.class === 'unpriced-base');
+  assert.equal(unpriced.status, 'no-cheaper-route-verified');
+  assert.match(unpriced.routes.find((g) => g.tier === 3).reasons.join('; '), /baseline money incomplete/);
+  assert.equal(three.classes.find((c) => c.class === 'no-baseline').status, 'no-verified-baseline');
+  const report = routeReportText(three);
+  assert.match(report, /small: no Tier 1 baseline clears the sample and score gates/);
+  assert.match(report, /unpriced-base: baseline Tier 1 p\/lead .*No cheaper route clears every gate/);
+  assert.equal(routeReportText(evaluateRoutes([], { minAttempts: 3 })), 'No outcomes recorded for route comparison.');
+  assert.throws(() => evaluateRoutes(rows, { minAttempts: 0 }), /positive whole number/);
 });
 
 test('the real h economy command records from a DSH ledger and reports reproducible numbers', async (t) => {
@@ -238,5 +315,22 @@ test('the real h economy command records from a DSH ledger and reports reproduci
   assert.match(`${p.h(['economy', 'attempts'])}`, /A-cli-turn .* · accepted \(E-/);
   assert.equal(p.h(['economy', 'record', 'missing', '--tier', '3', '--result', 'accepted', '--attempt', 'A-nope', '--model', 'x']).code, 1);
   assert.equal(readOutcomes(p.at('.harness/state')).length, 2);
+  assert.equal(p.errors(), '');
+});
+
+test('the real h economy command reports class/effort evidence and a candidate without changing any settings', async (t) => {
+  const p = project(t);
+  assert.equal(p.h(['economy', 'record', 'baseline-1', '--tier', '1', '--provider', 'strong', '--model', 'lead', '--effort', 'high', '--class', 'unit.kind', '--result', 'accepted', '--score', '90', '--tokens', '1000', '--usd', '0.1']).code, 0);
+  assert.equal(p.h(['economy', 'record', 'candidate-1', '--tier', '3', '--provider', 'lab', '--model', 'worker', '--effort', 'medium', '--class', 'unit.kind', '--result', 'accepted', '--score', '92', '--tokens', '500', '--usd', '0.01']).code, 0);
+  const routes = p.h(['economy', 'routes', '--class', 'unit.kind', '--min-attempts', '1']);
+  assert.equal(routes.code, 0, `${routes}`);
+  assert.match(`${routes}`, /Route evidence \(at least 1 decided attempt per route; complete money; accepted quality score\)/);
+  assert.match(`${routes}`, /unit\.kind: baseline Tier 1 strong\/lead \[effort high\] 1\/1 accepted, score 90\.0\/100, \$0\.100\/accepted → cheapest observed candidate Tier 3 lab\/worker \[effort medium\] 1\/1 accepted, score 92\.0\/100, \$0\.010\/accepted\./);
+  const report = p.h(['economy']);
+  assert.match(`${report}`, /Tier 1 strong\/lead \[effort high\]: 1 attempt; 1 accepted \(100%\);/);
+  assert.match(`${report}`, /Tier 3 lab\/worker \[effort medium\]: 1 attempt; 1 accepted \(100%\);/);
+  assert.equal(p.h(['economy', 'routes']).code, 0);
+  assert.match(`${p.h(['economy', 'routes'])}`, /No cheaper route is eligible|No Tier 1 baseline clears/);
+  assert.equal(p.h(['economy', 'routes', '--min-attempts', '0']).code, 1);
   assert.equal(p.errors(), '');
 });
