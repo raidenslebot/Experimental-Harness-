@@ -1,0 +1,197 @@
+// Outcome ledger for the tiered agent economy. Usage alone is not quality: this
+// joins explicit reviewer/human verdicts to the token and money cost of the
+// attempts that produced them. It never invents a verdict, price or token count.
+import path from 'node:path';
+import { appendLine, now, plural, Problem, readLines, short, STATE } from '../core/util.mjs';
+import { costOf, prices } from './meter.mjs';
+
+export const outcomesFile = (state = STATE) => path.join(state, 'economy', 'outcomes.jsonl');
+export const dshUsageFile = (state = STATE) => path.join(state, 'dsh-bridge', 'usage.jsonl');
+export const readOutcomes = (state = STATE) => readLines(outcomesFile(state)).filter((r) => r && typeof r === 'object' && typeof r.task === 'string');
+
+const nonNegative = (value, name, integer = false) => {
+  const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0 || (integer && !Number.isInteger(n))) throw new Problem(`${name} must be a ${integer ? 'whole ' : ''}number of at least 0.`);
+  return n;
+};
+const text = (value, name, max, required = true) => {
+  if (value === undefined || value === null || value === true) {
+    if (required) throw new Problem(`${name} is required.`);
+    return null;
+  }
+  const s = String(value).trim();
+  if (!s) { if (required) throw new Problem(`${name} is required.`); return null; }
+  if (s.length > max) throw new Problem(`${name} must be at most ${max} characters.`);
+  return s;
+};
+
+/** Aggregate the bridge's append-only DSH usage records for one DSH session. */
+export function aggregateDshUsage(sessionId, state = STATE) {
+  const rows = readLines(dshUsageFile(state)).filter((r) => r && r.sessionId === String(sessionId) && r.usage && typeof r.usage === 'object');
+  const calls = rows.length;
+  if (!calls) return null;
+  const sums = { calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, reasoningTokens: 0, totalTokens: 0, durationMs: 0, errors: 0 };
+  const providers = new Set(), models = new Set();
+  for (const row of rows) {
+    const u = row.usage;
+    sums.calls += 1;
+    sums.inputTokens += nonNegative(u.inputTokens ?? 0, 'inputTokens', true);
+    sums.cacheReadTokens += nonNegative(u.cacheReadTokens ?? 0, 'cacheReadTokens', true);
+    sums.cacheWriteTokens += nonNegative(u.cacheWriteTokens ?? 0, 'cacheWriteTokens', true);
+    sums.outputTokens += nonNegative(u.outputTokens ?? 0, 'outputTokens', true);
+    sums.reasoningTokens += nonNegative(u.reasoningTokens ?? 0, 'reasoningTokens', true);
+    const computed = nonNegative(u.inputTokens ?? 0, 'inputTokens', true) + nonNegative(u.cacheReadTokens ?? 0, 'cacheReadTokens', true) + nonNegative(u.cacheWriteTokens ?? 0, 'cacheWriteTokens', true) + nonNegative(u.outputTokens ?? 0, 'outputTokens', true);
+    sums.totalTokens += u.totalTokens == null ? computed : nonNegative(u.totalTokens, 'totalTokens', true);
+    sums.durationMs += nonNegative(row.durationMs ?? 0, 'durationMs', true);
+    if (row.error === true) sums.errors += 1;
+    if (typeof row.provider === 'string') providers.add(row.provider);
+    if (typeof row.model === 'string') models.add(row.model);
+  }
+  return { ...sums, provider: providers.size === 1 ? [...providers][0] : null, model: models.size === 1 ? [...models][0] : null, providers: [...providers].sort(), models: [...models].sort() };
+}
+
+/** Price every recorded call in one DSH session from the shared price table. Null unless every call is priced. */
+export function priceDshSession(sessionId, state = STATE, priceList = []) {
+  const rows = readLines(dshUsageFile(state)).filter((r) => r && r.sessionId === String(sessionId));
+  if (!rows.length) return null;
+  let total = 0;
+  for (const row of rows) {
+    const u = row.usage;
+    if (!u || typeof u !== 'object' || !row.model) return null;
+    const cost = costOf(row.model, { input: u.inputTokens ?? 0, read: u.cacheReadTokens ?? 0, write: u.cacheWriteTokens ?? 0, output: u.outputTokens ?? 0 }, priceList);
+    if (cost === null || !Number.isFinite(cost)) return null;
+    total += cost;
+  }
+  return total;
+}
+
+/** Append one decided attempt. `result` is the verdict; no attempt is assumed accepted. */
+export async function recordOutcome(input, { state = STATE, at = Date.now(), priceList = [] } = {}) {
+  if (!input || typeof input !== 'object') throw new Problem('An outcome needs a task, tier, answering seat, and result.');
+  const task = text(input.task, 'task', 240);
+  const result = input.result;
+  if (result !== 'accepted' && result !== 'rejected') throw new Problem('result must be accepted or rejected.');
+  const tier = nonNegative(input.tier, 'tier', true);
+  if (tier < 1 || tier > 3) throw new Problem('tier must be 1, 2, or 3.');
+  const session = text(input.session, 'session', 240, false);
+  const explicitTokens = input.tokens === undefined ? null : nonNegative(input.tokens, 'tokens', true);
+  if (session && explicitTokens !== null) throw new Problem('Give either --session (usage comes from its DSH records) or --tokens, not both.');
+  let usage = null, source = null, provider = text(input.provider, 'provider', 120, false), model = text(input.model, 'model', 160, false);
+  if (session) {
+    const dsh = aggregateDshUsage(session, state);
+    if (!dsh) throw new Problem(`No DSH usage records exist for session ${session}. Record the answered calls through the DeepSeek Harness bridge first, or give --tokens explicitly.`);
+    if (dsh.models.length > 1 || (model && !dsh.models.includes(model)) || (provider && dsh.providers.length && !dsh.providers.includes(provider))) {
+      throw new Problem(`Session ${session} cannot be attributed to one provider/seat (found ${dsh.providers.join(', ') || 'provider unknown'} / ${dsh.models.join(', ') || 'seat unknown'}). Record this attempt with explicit usage instead.`);
+    }
+    model ||= dsh.model;
+    provider ||= dsh.provider;
+    usage = {
+      calls: dsh.calls, inputTokens: dsh.inputTokens, cacheReadTokens: dsh.cacheReadTokens, cacheWriteTokens: dsh.cacheWriteTokens,
+      outputTokens: dsh.outputTokens, reasoningTokens: dsh.reasoningTokens, totalTokens: dsh.totalTokens, durationMs: dsh.durationMs, errors: dsh.errors,
+    };
+    source = 'dsh-bridge';
+  } else if (explicitTokens !== null) {
+    usage = { totalTokens: explicitTokens };
+    source = 'caller';
+  }
+  if (!model) throw new Problem('The answering seat is required when no unambiguous DSH session supplies it.');
+  const score = input.score === undefined ? null : nonNegative(input.score, 'score');
+  if (score !== null && score > 100) throw new Problem('score must be between 0 and 100.');
+  let usd = input.usd === undefined ? null : nonNegative(input.usd, 'usd');
+  if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
+  const row = {
+    version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, tier, provider, model,
+    result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, usage, usd, source,
+  };
+  appendLine(outcomesFile(state), row);
+  return row;
+}
+
+const mean = (values) => values.length ? values.reduce((a, b) => a + b, 0) / values.length : null;
+
+/** Pure outcome-per-cost aggregation over rows already in the ledger. */
+export function summarize(rows) {
+  const groups = new Map(), tasks = new Map();
+  for (const row of rows.filter((r) => r && typeof r === 'object')) {
+    const key = `${row.tier}\u0000${row.provider || ''}\u0000${row.model || ''}`;
+    const g = groups.get(key) || { tier: row.tier, provider: row.provider || null, model: row.model || null, attempts: 0, accepted: 0, tokens: 0, tokenRows: 0, usd: 0, costRows: 0, scores: [], durationMs: 0 };
+    g.attempts += 1;
+    if (row.result === 'accepted') { g.accepted += 1; if (typeof row.score === 'number' && Number.isFinite(row.score)) g.scores.push(row.score); }
+    const tokens = row.usage && Number.isFinite(row.usage.totalTokens) && row.usage.totalTokens >= 0 ? row.usage.totalTokens : null;
+    if (tokens !== null) { g.tokens += tokens; g.tokenRows += 1; }
+    if (typeof row.usd === 'number' && Number.isFinite(row.usd) && row.usd >= 0) { g.usd += row.usd; g.costRows += 1; }
+    if (row.usage && Number.isFinite(row.usage.durationMs)) g.durationMs += row.usage.durationMs;
+    groups.set(key, g);
+    const t = tasks.get(row.task) || { attempts: 0, accepted: false, tiers: new Set(), models: new Set() };
+    t.attempts += 1; t.accepted ||= row.result === 'accepted'; t.tiers.add(row.tier); if (row.model) t.models.add(row.model);
+    tasks.set(row.task, t);
+  }
+  const list = [...groups.values()].map((g) => ({
+    ...g,
+    passRate: g.attempts ? g.accepted / g.attempts : null,
+    tokensComplete: g.tokenRows === g.attempts,
+    tokensPerAccepted: g.tokenRows === g.attempts && g.accepted ? g.tokens / g.accepted : null,
+    costComplete: g.costRows === g.attempts,
+    costPerAccepted: g.costRows === g.attempts && g.accepted ? g.usd / g.accepted : null,
+    meanAcceptedScore: mean(g.scores), scoredAccepted: g.scores.length,
+  })).sort((a, b) => (a.tier - b.tier) || (b.tokens - a.tokens) || String(a.model).localeCompare(String(b.model)));
+  const accepted = rows.filter((r) => r.result === 'accepted');
+  const taskList = [...tasks.values()];
+  const acceptedTasks = taskList.filter((t) => t.accepted);
+  const acceptedScores = accepted.filter((r) => typeof r.score === 'number' && Number.isFinite(r.score)).map((r) => r.score);
+  return {
+    totals: {
+      attempts: rows.length, accepted: accepted.length, tasks: taskList.length, acceptedTasks: acceptedTasks.length,
+      firstPassAcceptedTasks: acceptedTasks.filter((t) => t.attempts === 1).length,
+      multiAttemptTasks: taskList.filter((t) => t.attempts > 1).length,
+      acceptedFirstTry: accepted.filter((r) => tasks.get(r.task).attempts === 1).length,
+      tokens: list.reduce((s, g) => s + g.tokens, 0), tokenRows: list.reduce((s, g) => s + g.tokenRows, 0),
+      usd: list.reduce((s, g) => s + g.usd, 0), costRows: list.reduce((s, g) => s + g.costRows, 0),
+      meanAcceptedScore: mean(acceptedScores), scoredAccepted: acceptedScores.length,
+    },
+    groups: list, tasks: taskList,
+  };
+}
+
+const pct = (a, b) => b ? `${Math.round((a / b) * 1000) / 10}%` : 'unknown';
+const dollars = (n) => n === 0 ? '$0' : `$${n < 0.01 ? n.toFixed(4) : n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
+
+export function reportText(summary) {
+  const { totals: t, groups } = summary;
+  if (!t.attempts) return 'No outcomes recorded. After a reviewer or the human accepts or rejects an attempt: h economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"]';
+  const out = [];
+  out.push(`Economy: ${plural(t.tasks, 'task')}, ${t.acceptedTasks} accepted; ${plural(t.attempts, 'decided attempt')}, ${t.accepted} accepted (${pct(t.accepted, t.attempts)}). ${t.firstPassAcceptedTasks} task${t.firstPassAcceptedTasks === 1 ? '' : 's'} accepted on the first attempt; ${t.multiAttemptTasks} had more than one decided attempt.`);
+  out.push(`Tokens are known for ${t.tokenRows}/${t.attempts} attempts: ${short(t.tokens)} recorded${t.tokenRows === t.attempts && t.acceptedTasks ? `, ${short(t.tokens / t.acceptedTasks)} tokens per accepted task` : ''}. Money is recorded for ${t.costRows}/${t.attempts} attempts: ${t.costRows ? dollars(t.usd) : 'unknown'}${t.costRows === t.attempts && t.acceptedTasks ? `, ${dollars(t.usd / t.acceptedTasks)} per accepted task` : ''}.`);
+  if (t.scoredAccepted) out.push(`Accepted quality: mean reviewer score ${(t.meanAcceptedScore).toFixed(1)}/100 from ${t.scoredAccepted} scored accepted attempt${t.scoredAccepted === 1 ? '' : 's'}.`);
+  for (const g of groups) {
+    const label = `Tier ${g.tier} ${g.provider ? `${g.provider}/` : ''}${g.model || 'seat unknown'}`;
+    const bits = [`${plural(g.attempts, 'attempt')}`, `${g.accepted} accepted (${pct(g.accepted, g.attempts)})`];
+    bits.push(`tokens ${g.tokenRows === g.attempts ? short(g.tokens) : `known for ${g.tokenRows}/${g.attempts}, ${short(g.tokens)} recorded`}`);
+    if (g.tokensPerAccepted !== null) bits.push(`${short(g.tokensPerAccepted)}/accepted`);
+    if (g.costComplete) bits.push(`${dollars(g.usd)}${g.costPerAccepted !== null ? `, ${dollars(g.costPerAccepted)}/accepted` : ''}`);
+    else bits.push(`money known for ${g.costRows}/${g.attempts}`);
+    if (g.scoredAccepted) bits.push(`accepted score mean ${g.meanAcceptedScore.toFixed(1)}/100 (${g.scoredAccepted})`);
+    out.push(`  ${label}: ${bits.join('; ')}.`);
+  }
+  return out.join('\n');
+}
+
+export async function economyCommand(args) {
+  const action = args._[0] || 'report';
+  if (action === 'record') {
+    const pick = (key) => args[key];
+    const row = await recordOutcome({
+      task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'),
+      session: pick('session'), tokens: pick('tokens'), usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
+    }, { priceList: prices() });
+    return `Recorded ${row.id}: task ${row.task}, tier ${row.tier}, ${row.provider ? `${row.provider}/` : ''}${row.model}, ${row.result}${row.score === null ? '' : `, score ${row.score}/100`}${row.usage ? `, ${short(row.usage.totalTokens)} tokens${row.usage.calls ? ` over ${plural(row.usage.calls, 'recorded call')}` : ''}` : ', no token record'}${row.usd === null ? '' : `, ${dollars(row.usd)}`}.`;
+  }
+  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"]');
+  const days = args.days === undefined ? null : nonNegative(args.days, 'days');
+  const since = days === null ? 0 : Date.now() - days * 864e5;
+  let rows = readOutcomes().filter((r) => r.at >= since);
+  if (args.task) rows = rows.filter((r) => r.task === String(args.task));
+  const summary = summarize(rows);
+  if (action === 'list') return rows.length ? rows.map((r) => `${r.id} ${new Date(r.at).toISOString().slice(0, 10)} ${r.task} · T${r.tier} ${r.provider ? `${r.provider}/` : ''}${r.model} · ${r.result}${r.score === null || r.score === undefined ? '' : ` ${r.score}/100`}${r.usage ? ` · ${short(r.usage.totalTokens)} tokens` : ''}${typeof r.usd === 'number' ? ` · ${dollars(r.usd)}` : ''}`).join('\n') : 'No outcomes recorded.';
+  return reportText(summary);
+}

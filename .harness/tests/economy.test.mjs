@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { aggregateDshUsage, outcomesFile, priceDshSession, readOutcomes, recordOutcome, reportText, summarize } from '../lead/economy.mjs';
+import { project } from './helper.mjs';
+
+function state(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-economy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+const dshRecord = (sessionId, u, extra = {}) => ({
+  version: 1, at: 1798303023370, durationMs: 2886, sessionId, provider: 'deepseek-account', model: 'deepseek-flash',
+  purpose: null, finish: 'stop', error: false, usage: u, ...extra,
+});
+
+test('with no outcomes the ledger says so and invents no totals', async (t) => {
+  const dir = state(t);
+  const summary = summarize(readOutcomes(dir));
+  assert.equal(summary.totals.attempts, 0);
+  assert.equal(summary.totals.usd, 0);
+  assert.match(reportText(summary), /^No outcomes recorded\./);
+});
+
+test('accepted quality is joined to attempts, first-pass rate, tokens, money and cost per accepted task', async (t) => {
+  const dir = state(t);
+  await recordOutcome({ task: 'fix-one', tier: 3, provider: 'deepseek', model: 'cheap-worker', result: 'accepted', score: '90', tokens: '1000', usd: '0.01', by: 'reviewer' }, { state: dir, at: 100 });
+  await recordOutcome({ task: 'fix-two', tier: 3, provider: 'deepseek', model: 'cheap-worker', result: 'rejected', tokens: 800, usd: 0.008, note: 'missed a reference' }, { state: dir, at: 200 });
+  await recordOutcome({ task: 'fix-two', tier: 3, provider: 'deepseek', model: 'cheap-worker', result: 'accepted', tokens: 600, usd: 0.006 }, { state: dir, at: 300 });
+  await recordOutcome({ task: 'fix-three', tier: 1, provider: 'anthropic', model: 'strong-lead', result: 'accepted', score: 92, tokens: 5000, usd: 0.1 }, { state: dir, at: 400 });
+  const rows = readOutcomes(dir);
+  assert.equal(rows.length, 4);
+  assert.equal(new Set(rows.map((r) => r.id)).size, 4);
+  const summary = summarize(rows);
+  assert.equal(summary.totals.attempts, 4);
+  assert.equal(summary.totals.accepted, 3);
+  assert.equal(summary.totals.tasks, 3);
+  assert.equal(summary.totals.acceptedTasks, 3);
+  assert.equal(summary.totals.firstPassAcceptedTasks, 2);
+  assert.equal(summary.totals.multiAttemptTasks, 1);
+  assert.equal(summary.totals.tokens, 7400);
+  assert.equal(summary.totals.tokenRows, 4);
+  assert.ok(Math.abs(summary.totals.usd - 0.124) < 1e-12);
+  assert.equal(summary.totals.scoredAccepted, 2);
+  assert.equal(summary.totals.meanAcceptedScore, 91);
+  const worker = summary.groups.find((g) => g.model === 'cheap-worker');
+  assert.equal(worker.attempts, 3);
+  assert.equal(worker.accepted, 2);
+  assert.equal(worker.tokenRows, 3);
+  assert.equal(worker.tokens, 2400);
+  assert.equal(worker.tokensPerAccepted, 1200);
+  assert.equal(worker.costComplete, true);
+  assert.ok(Math.abs(worker.costPerAccepted - 0.012) < 1e-12);
+  assert.equal(worker.meanAcceptedScore, 90);
+  assert.equal(worker.scoredAccepted, 1);
+  const lead = summary.groups.find((g) => g.tier === 1);
+  assert.equal(lead.tokensPerAccepted, 5000);
+  assert.ok(Math.abs(lead.costPerAccepted - 0.1) < 1e-12);
+  const report = reportText(summary);
+  assert.match(report, /Economy: 3 tasks, 3 accepted; 4 decided attempts, 3 accepted \(75%\)\. 2 tasks accepted on the first attempt; 1 had more than one decided attempt\./);
+  assert.match(report, /Tokens are known for 4\/4 attempts: 7\.4k recorded, 2\.5k tokens per accepted task\. Money is recorded for 4\/4 attempts: \$0\.124, \$0\.041 per accepted task\./);
+  assert.match(report, /Accepted quality: mean reviewer score 91\.0\/100 from 2 scored accepted attempts\./);
+  assert.match(report, /Tier 3 deepseek\/cheap-worker: 3 attempts; 2 accepted \(66\.7%\); tokens 2\.4k; 1\.2k\/accepted; \$0\.024, \$0\.012\/accepted; accepted score mean 90\.0\/100 \(1\)\./);
+  assert.match(report, /Tier 1 anthropic\/strong-lead: 1 attempt; 1 accepted \(100%\); tokens 5\.0k; 5\.0k\/accepted/);
+});
+
+test('unknown usage or money stays unknown and is never reported as zero', async (t) => {
+  const dir = state(t);
+  await recordOutcome({ task: 'a', tier: 2, model: 'manager', result: 'accepted' }, { state: dir, at: 1 });
+  await recordOutcome({ task: 'b', tier: 2, model: 'manager', result: 'rejected', tokens: 500 }, { state: dir, at: 2 });
+  const s = summarize(readOutcomes(dir));
+  assert.equal(s.totals.tokenRows, 1);
+  assert.equal(s.totals.costRows, 0);
+  assert.equal(s.groups[0].tokensPerAccepted, null);
+  assert.equal(s.groups[0].costPerAccepted, null);
+  const text = reportText(s);
+  assert.match(text, /Tokens are known for 1\/2 attempts: 500 recorded\. Money is recorded for 0\/2 attempts: unknown\./);
+  assert.match(text, /tokens known for 1\/2, 500 recorded; money known for 0\/2/);
+  assert.doesNotMatch(text, /\$0(?:\.00)?\/accepted/);
+});
+
+test('a DSH session contributes its real disjoint token buckets, duration, provider and model', async (t) => {
+  const dir = state(t);
+  fs.mkdirSync(path.join(dir, 'dsh-bridge'), { recursive: true });
+  const usage = [
+    dshRecord('s-dsh', { inputTokens: 681, outputTokens: 221, totalTokens: 714118, cacheReadTokens: 713216, cacheWriteTokens: 0, reasoningTokens: 0 }),
+    dshRecord('s-dsh', { inputTokens: 317, outputTokens: 198, totalTokens: 723331, cacheReadTokens: 722816, cacheWriteTokens: 0, reasoningTokens: 0 }, { durationMs: 2055 }),
+    dshRecord('another', { inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+  ];
+  fs.writeFileSync(path.join(dir, 'dsh-bridge', 'usage.jsonl'), usage.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const aggregate = aggregateDshUsage('s-dsh', dir);
+  assert.equal(aggregate.calls, 2);
+  assert.equal(aggregate.inputTokens, 998);
+  assert.equal(aggregate.cacheReadTokens, 1436032);
+  assert.equal(aggregate.outputTokens, 419);
+  assert.equal(aggregate.totalTokens, 1437449);
+  assert.equal(aggregate.durationMs, 4941);
+  assert.equal(aggregate.provider, 'deepseek-account');
+  assert.equal(aggregate.model, 'deepseek-flash');
+  const row = await recordOutcome({ task: 'dsh-task', tier: 3, session: 's-dsh', result: 'accepted', score: 88, by: 'reviewer' }, { state: dir, at: 10 });
+  assert.equal(row.provider, 'deepseek-account');
+  assert.equal(row.model, 'deepseek-flash');
+  assert.equal(row.source, 'dsh-bridge');
+  assert.equal(row.usage.calls, 2);
+  assert.equal(row.usage.inputTokens, 998);
+  assert.equal(row.usage.cacheReadTokens, 1436032);
+  assert.equal(row.usage.totalTokens, 1437449);
+  assert.equal(row.usage.durationMs, 4941);
+  const s = summarize(readOutcomes(dir));
+  assert.equal(s.groups[0].tokensPerAccepted, 1437449);
+  assert.match(reportText(s), /Tier 3 deepseek-account\/deepseek-flash: 1 attempt; 1 accepted \(100%\); tokens 1\.4m; 1\.4m\/accepted/);
+});
+
+test('a DSH session with mixed or missing evidence refuses an invented attribution', async (t) => {
+  const dir = state(t);
+  fs.mkdirSync(path.join(dir, 'dsh-bridge'), { recursive: true });
+  const rows = [
+    dshRecord('mixed', { inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+    dshRecord('mixed', { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, { model: 'deepseek-reasoner' }),
+  ];
+  fs.writeFileSync(path.join(dir, 'dsh-bridge', 'usage.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  assert.equal(aggregateDshUsage('missing', dir), null);
+  await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, session: 'missing', result: 'accepted' }, { state: dir }), /No DSH usage records exist/);
+  await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, session: 'mixed', result: 'accepted' }, { state: dir }), /cannot be attributed to one provider\/seat/);
+  await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, session: 'mixed', model: 'deepseek-flash', result: 'accepted' }, { state: dir }), /cannot be attributed/);
+  assert.equal(fs.existsSync(outcomesFile(dir)), false);
+});
+
+test('a DSH session is priced from the shared price table only when every recorded call is priced', async (t) => {
+  const dir = state(t);
+  fs.mkdirSync(path.join(dir, 'dsh-bridge'), { recursive: true });
+  const rows = [
+    dshRecord('priced', { inputTokens: 1000, outputTokens: 100, totalTokens: 1100 }),
+    dshRecord('priced', { inputTokens: 200, outputTokens: 50, totalTokens: 250 }, { durationMs: 10 }),
+  ];
+  fs.writeFileSync(path.join(dir, 'dsh-bridge', 'usage.jsonl'), rows.map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const table = [{ at: 'fixture', model: 'deepseek-flash', in: 1, read: 0.1, write: 0.2, out: 2, source: 'fixture' }];
+  assert.equal(priceDshSession('priced', dir, []), null);
+  const expected = (1000 * 1 + 100 * 2 + 200 * 1 + 50 * 2) / 1e6;
+  assert.ok(Math.abs(priceDshSession('priced', dir, table) - expected) < 1e-15);
+  const unpriced = await recordOutcome({ task: 'unpriced', tier: 3, session: 'priced', result: 'accepted' }, { state: dir });
+  assert.equal(unpriced.usd, null);
+  const priced = await recordOutcome({ task: 'priced', tier: 3, session: 'priced', result: 'accepted' }, { state: dir, priceList: table });
+  assert.ok(Math.abs(priced.usd - expected) < 1e-15);
+  const explicit = await recordOutcome({ task: 'explicit', tier: 3, session: 'priced', result: 'accepted', usd: 0.5 }, { state: dir, priceList: table });
+  assert.equal(explicit.usd, 0.5, 'an explicit amount wins over the table');
+  const s = summarize([priced]);
+  assert.equal(s.groups[0].costComplete, true);
+  assert.ok(Math.abs(s.groups[0].costPerAccepted - expected) < 1e-15);
+});
+
+test('record validation rejects missing, impossible or ambiguous facts without writing a row', async (t) => {
+  const dir = state(t);
+  const bad = [
+    [{ tier: 3, model: 'm', result: 'accepted' }, /task is required/],
+    [{ task: 'x', tier: 0, model: 'm', result: 'accepted' }, /tier must be 1, 2, or 3/],
+    [{ task: 'x', tier: 4, model: 'm', result: 'accepted' }, /tier must be 1, 2, or 3/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'done' }, /result must be accepted or rejected/],
+    [{ task: 'x', tier: 3, result: 'accepted' }, /answering seat is required/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', score: 101 }, /between 0 and 100/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: -1 }, /at least 0/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: '1.5' }, /whole number/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', usd: 'free' }, /at least 0/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: 2, session: 's' }, /either --session.*or --tokens/],
+  ];
+  for (const [input, pattern] of bad) await assert.rejects(() => recordOutcome(input, { state: dir }), pattern);
+  assert.equal(fs.existsSync(outcomesFile(dir)), false);
+});
+
+test('the real h economy command records from a DSH ledger and reports reproducible numbers', async (t) => {
+  const p = project(t);
+  p.lines(p.at('.harness/state/dsh-bridge/usage.jsonl'), [
+    dshRecord('dsh-cli', { inputTokens: 681, outputTokens: 221, totalTokens: 714118, cacheReadTokens: 713216, cacheWriteTokens: 0, reasoningTokens: 0 }),
+    dshRecord('dsh-cli', { inputTokens: 317, outputTokens: 198, totalTokens: 723331, cacheReadTokens: 722816, cacheWriteTokens: 0, reasoningTokens: 0 }, { durationMs: 2055 }),
+  ]);
+  p.lines(p.at('.harness/prices.jsonl'), [{ at: '2026-12-26T00:00:00Z', model: 'deepseek-flash', in: 1, read: 0.1, write: 1, out: 2, source: 'https://example.invalid/prices' }]);
+  const recorded = p.h(['economy', 'record', 'real-task', '--tier', '3', '--result', 'accepted', '--session', 'dsh-cli', '--score', '88', '--by', 'reviewer']);
+  assert.equal(recorded.code, 0, `${recorded}`);
+  assert.match(`${recorded}`, /Recorded E-.*: task real-task, tier 3, deepseek-account\/deepseek-flash, accepted, score 88\/100, 1\.4m tokens over 2 recorded calls, \$0\.145\./);
+  const report = p.h(['economy']);
+  assert.equal(report.code, 0, `${report}`);
+  assert.match(`${report}`, /Economy: 1 task, 1 accepted; 1 decided attempt, 1 accepted \(100%\)\. 1 task accepted on the first attempt; 0 had more than one decided attempt\./);
+  assert.match(`${report}`, /Tokens are known for 1\/1 attempts: 1\.4m recorded, 1\.4m tokens per accepted task\. Money is recorded for 1\/1 attempts: \$0\.145, \$0\.145 per accepted task\./);
+  assert.match(`${report}`, /Accepted quality: mean reviewer score 88\.0\/100 from 1 scored accepted attempt\./);
+  const listed = p.h(['economy', 'list', '--task', 'real-task']);
+  assert.match(`${listed}`, /real-task · T3 deepseek-account\/deepseek-flash · accepted 88\/100 · 1\.4m tokens/);
+  assert.equal(p.h(['economy', 'record', 'bad', '--tier', '9', '--model', 'm', '--result', 'accepted']).code, 1);
+  assert.equal(p.errors(), '');
+});
