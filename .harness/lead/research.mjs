@@ -31,6 +31,35 @@ export const EVIDENCE_SCHEMA = Object.freeze({
   fields: { claimIds: 'material claim ids this evidence addresses', claim: 'atomic factual claim', value: 'extracted value', quote: 'verbatim supporting excerpt', url: 'source URL', locator: 'section/paragraph/line/anchor', publisher: 'publisher or author', publishedAt: 'ISO publication date', primary: 'boolean: primary source' },
 });
 
+/**
+ * Bridge to the official in-process Host web service contract (`ctx.web`).
+ * This only exposes search/fetch; it never reads credentials, selects or
+ * registers providers, or changes any profile state. The returned transport
+ * is a retrieval primitive for a real reasoning adapter, not a collector.
+ */
+export function createHostWebTransport(web, { llmProvider = undefined, maxResults = 5 } = {}) {
+  if (!web || typeof web.search !== 'function' || typeof web.fetch !== 'function') throw new TypeError('createHostWebTransport needs the official in-process Host web service with search and fetch methods.');
+  const limit = Number.isInteger(maxResults) && maxResults > 0 ? maxResults : 5;
+  const text = (value) => (typeof value === 'string' ? value : null);
+  return Object.freeze({
+    service: 'dsh.host.web',
+    async search(query, { maxResults: override } = {}) {
+      if (typeof query !== 'string' || !query.trim()) throw new TypeError('Host web search needs a non-empty query.');
+      const request = { query, maxResults: Number.isInteger(override) && override > 0 ? override : limit };
+      if (llmProvider) request.llmProvider = llmProvider;
+      const result = await web.search(request);
+      if (!result || !Array.isArray(result.sources)) throw new TypeError('Host web search returned no sources array.');
+      return { content: text(result.content), truncated: result.truncated === true, sources: result.sources.map((source) => ({ url: String(source.url), title: text(source.title), snippet: text(source.snippet), summary: text(source.summary), publishedAt: text(source.publishedAt) })) };
+    },
+    async fetch(url) {
+      if (typeof url !== 'string' || !url.trim()) throw new TypeError('Host web fetch needs a URL.');
+      const result = await web.fetch({ url });
+      if (!result || typeof result.url !== 'string' || typeof result.statusCode !== 'number' || !result.body || typeof result.body.content !== 'string') throw new TypeError('Host web fetch returned an unexpected result shape.');
+      return { url: result.url, statusCode: result.statusCode, bodyKind: result.body.kind, content: result.body.content, truncated: result.truncated === true };
+    },
+  });
+}
+
 function researchPolicy(over = {}) {
   const tiers = { tier3: { ...RESEARCH_DEFAULTS.tiers.tier3, routes: [...RESEARCH_DEFAULTS.tiers.tier3.routes] }, tier2: { ...RESEARCH_DEFAULTS.tiers.tier2, routes: [...RESEARCH_DEFAULTS.tiers.tier2.routes] } };
   for (const tier of ['tier3', 'tier2']) {

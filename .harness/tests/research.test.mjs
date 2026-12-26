@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ResearchController, EvidenceCache, triageResearch, verifyEvidence, runResearch } from '../lead/research.mjs';
+import { ResearchController, EvidenceCache, triageResearch, verifyEvidence, runResearch, createHostWebTransport } from '../lead/research.mjs';
 import { Lake } from '../lead/lake.mjs';
 import { LakeRunner } from '../lead/lake-runner.mjs';
 
@@ -383,4 +383,22 @@ test('lake dispatch runs automatic triage before worker routing and books verifi
     assert.equal(Object.keys(cache.urls).length, 2);
     assert.equal(Object.keys(cache.queries).length, 2);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('official ctx.web bridge uses only search/fetch contracts and preserves returned source metadata', async () => {
+  const requests = [];
+  const service = {
+    async search(request) { requests.push(['search', request]); return { content: null, truncated: false, sources: [{ url: 'https://example.test/doc', title: 'Doc', snippet: 'Excerpt', publishedAt: '2024-10-07T00:00:00Z', ignoredExtra: 'not copied' }] }; },
+    async fetch(request) { requests.push(['fetch', request]); return { url: request.url, statusCode: 200, body: { kind: 'html', content: '<main>Source body</main>' }, truncated: false }; },
+    registerSearchProvider() { throw new Error('transport must never register providers'); },
+    registerFetchProvider() { throw new Error('transport must never register providers'); },
+    async listProviders() { throw new Error('transport must never enumerate providers'); },
+  };
+  const transport = createHostWebTransport(service, { llmProvider: 'route-from-request', maxResults: 3 });
+  assert.equal(transport.service, 'dsh.host.web');
+  assert.deepEqual(await transport.search('official release date'), { content: null, truncated: false, sources: [{ url: 'https://example.test/doc', title: 'Doc', snippet: 'Excerpt', summary: null, publishedAt: '2024-10-07T00:00:00Z' }] });
+  assert.deepEqual(await transport.fetch('https://example.test/doc'), { url: 'https://example.test/doc', statusCode: 200, bodyKind: 'html', content: '<main>Source body</main>', truncated: false });
+  assert.deepEqual(requests, [['search', { query: 'official release date', maxResults: 3, llmProvider: 'route-from-request' }], ['fetch', { url: 'https://example.test/doc' }]]);
+  assert.throws(() => createHostWebTransport({}), /official in-process Host web service/);
+  await assert.rejects(() => transport.fetch('https://example.test/doc').then(() => createHostWebTransport({ search: async () => ({}), fetch: async () => ({ nope: true }) }).fetch('https://example.test/doc')), /unexpected result shape/);
 });
