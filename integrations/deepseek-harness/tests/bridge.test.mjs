@@ -309,6 +309,48 @@ test('every attached model call is observed without changing a chunk and only nu
   for await (const chunk of observe({ sessionId: 'not-attached', provider: 'deepseek', model: 'deepseek-chat' }, ordinary)) out.push(chunk);
   assert.equal(out.length, 1);
   assert.equal(fs.readFileSync(logFile, 'utf8').trim().split('\n').length, 2);
+
+  // Closing the attached turn turns the observed calls into one attributable attempt.
+  const attemptFile = path.join(root, '.harness', 'state', 'economy', 'attempts.jsonl');
+  assert.equal(fs.existsSync(attemptFile), false, 'nothing is captured before a turn boundary');
+  ctx.emit('agent/turn-stopping', { agent: a, turn: 2 });
+  const attempts = fs.readFileSync(attemptFile, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(attempts.length, 1);
+  const attempt = attempts[0];
+  assert.equal(attempt.sessionId, 'session-usage');
+  assert.equal(attempt.turn, 2);
+  assert.equal(attempt.source, 'dsh-agent-turn');
+  assert.equal(attempt.provider, 'deepseek');
+  assert.equal(attempt.model, 'deepseek-chat');
+  assert.equal(attempt.calls, 2);
+  assert.equal(attempt.errors, 1);
+  assert.equal(attempt.inputTokens, 1000);
+  assert.equal(attempt.outputTokens, 120);
+  assert.equal(attempt.cacheReadTokens, 600);
+  assert.equal(attempt.totalTokens, 1120);
+  assert.equal(attempt.seats.length, 1);
+  assert.equal(attempt.seats[0].durationMs >= 0, true);
+  assert.equal(JSON.stringify(attempt).includes('private answer'), false);
+  res = response();
+  ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-usage' }, res);
+  assert.equal(JSON.parse(res.body).attached[0].lastAttemptId, attempt.id);
+
+  // A second turn starts its own delta rather than carrying the first turn's totals.
+  async function* nextTurn() { yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }; yield { type: 'finish', reason: 'stop' }; }
+  for await (const _ of observe({ sessionId: 'session-usage', provider: 'deepseek', model: 'deepseek-chat' }, nextTurn)) { /* drain */ }
+  ctx.emit('agent/turn-stopping', { agent: a, turn: 3 });
+  const two = fs.readFileSync(attemptFile, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(two.length, 2);
+  assert.equal(two[1].calls, 1);
+  assert.equal(two[1].totalTokens, 15);
+  assert.equal(two[1].turn, 3);
+  assert.notEqual(two[1].id, two[0].id);
+  // An empty turn boundary, a disposed Agent, and an unattached session write nothing.
+  ctx.emit('agent/turn-stopping', { agent: a, turn: 4 });
+  ctx.emit('agent/disposed', { agent: a });
+  ctx.emit('agent/turn-stopping', { agent: a, turn: 5 });
+  ctx.emit('agent/turn-stopping', { agent: { id: 'not-attached' }, turn: 1 });
+  assert.equal(fs.readFileSync(attemptFile, 'utf8').trim().split('\n').length, 2);
 });
 
 test('pure projections handle missing or hostile values without inventing numbers', (t) => {

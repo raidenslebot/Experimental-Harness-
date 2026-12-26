@@ -119,6 +119,20 @@ export function appendUsage(root, record) {
   } catch { return false; }
 }
 
+export function attemptsFile(root) {
+  return path.join(root, '.harness', 'state', 'economy', 'attempts.jsonl');
+}
+
+/** Append one completed DSH turn's usage. A verdict is recorded later in outcomes.jsonl. */
+export function appendAttempt(root, record) {
+  try {
+    const file = attemptsFile(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify(record) + '\n', 'utf8');
+    return true;
+  } catch { return false; }
+}
+
 export function limitText(text, max) {
   const s = String(text ?? '');
   if (s.length <= max) return s;

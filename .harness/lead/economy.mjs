@@ -6,8 +6,10 @@ import { appendLine, now, plural, Problem, readLines, short, STATE } from '../co
 import { costOf, prices } from './meter.mjs';
 
 export const outcomesFile = (state = STATE) => path.join(state, 'economy', 'outcomes.jsonl');
+export const attemptsLedger = (state = STATE) => path.join(state, 'economy', 'attempts.jsonl');
 export const dshUsageFile = (state = STATE) => path.join(state, 'dsh-bridge', 'usage.jsonl');
 export const readOutcomes = (state = STATE) => readLines(outcomesFile(state)).filter((r) => r && typeof r === 'object' && typeof r.task === 'string');
+export const readAttempts = (state = STATE) => readLines(attemptsLedger(state)).filter((r) => r && typeof r === 'object' && typeof r.id === 'string');
 
 const nonNegative = (value, name, integer = false) => {
   const n = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
@@ -65,6 +67,20 @@ export function priceDshSession(sessionId, state = STATE, priceList = []) {
   return total;
 }
 
+/** Price each observed seat in a captured turn from the shared price table. Null unless every seat is priced. */
+export function priceAttempt(record, priceList = []) {
+  const seats = Array.isArray(record?.seats) && record.seats.length ? record.seats : [record];
+  if (!seats.length) return null;
+  let total = 0;
+  for (const seat of seats) {
+    if (!seat || typeof seat.model !== 'string' || !seat.model) return null;
+    const cost = costOf(seat.model, { input: seat.inputTokens ?? 0, read: seat.cacheReadTokens ?? 0, write: seat.cacheWriteTokens ?? 0, output: seat.outputTokens ?? 0 }, priceList);
+    if (cost === null || !Number.isFinite(cost)) return null;
+    total += cost;
+  }
+  return total;
+}
+
 /** Append one decided attempt. `result` is the verdict; no attempt is assumed accepted. */
 export async function recordOutcome(input, { state = STATE, at = Date.now(), priceList = [] } = {}) {
   if (!input || typeof input !== 'object') throw new Problem('An outcome needs a task, tier, answering seat, and result.');
@@ -74,10 +90,29 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   const tier = nonNegative(input.tier, 'tier', true);
   if (tier < 1 || tier > 3) throw new Problem('tier must be 1, 2, or 3.');
   const session = text(input.session, 'session', 240, false);
+  const attempt = text(input.attempt, 'attempt', 160, false);
   const explicitTokens = input.tokens === undefined ? null : nonNegative(input.tokens, 'tokens', true);
-  if (session && explicitTokens !== null) throw new Problem('Give either --session (usage comes from its DSH records) or --tokens, not both.');
+  if ([session, attempt, explicitTokens !== null].filter(Boolean).length > 1) throw new Problem('Give one source of usage: an --attempt captured at a DSH turn boundary, a --session with bridge records, or --tokens. They cannot be combined.');
   let usage = null, source = null, provider = text(input.provider, 'provider', 120, false), model = text(input.model, 'model', 160, false);
-  if (session) {
+  if (attempt) {
+    const captured = readAttempts(state).find((r) => r.id === attempt);
+    if (!captured) throw new Problem(`No captured attempt ${attempt} exists. Run h economy attempts to list turn-boundary records supplied by the DSH bridge.`);
+    const seats = Array.isArray(captured.seats) && captured.seats.length ? captured.seats : [captured];
+    const providers = [...new Set(seats.map((s) => s.provider).filter((p) => typeof p === 'string' && p))];
+    const seatsUsed = [...new Set(seats.map((s) => s.model).filter((m) => typeof m === 'string' && m))];
+    if (seatsUsed.length !== 1 || (model && !seatsUsed.includes(model)) || (provider && providers.length && !providers.includes(provider))) {
+      throw new Problem(`Attempt ${attempt} cannot be attributed to one provider/seat (found ${providers.join(', ') || 'provider unknown'} / ${seatsUsed.join(', ') || 'seat unknown'}).`);
+    }
+    model ||= seatsUsed[0];
+    provider ||= providers.length === 1 ? providers[0] : captured.provider ?? null;
+    usage = {
+      calls: nonNegative(captured.calls, 'captured calls', true), inputTokens: nonNegative(captured.inputTokens ?? 0, 'inputTokens', true),
+      cacheReadTokens: nonNegative(captured.cacheReadTokens ?? 0, 'cacheReadTokens', true), cacheWriteTokens: nonNegative(captured.cacheWriteTokens ?? 0, 'cacheWriteTokens', true),
+      outputTokens: nonNegative(captured.outputTokens ?? 0, 'outputTokens', true), reasoningTokens: nonNegative(captured.reasoningTokens ?? 0, 'reasoningTokens', true),
+      totalTokens: nonNegative(captured.totalTokens, 'totalTokens', true), durationMs: nonNegative(captured.durationMs ?? 0, 'durationMs', true), errors: nonNegative(captured.errors ?? 0, 'errors', true),
+    };
+    source = 'dsh-attempt';
+  } else if (session) {
     const dsh = aggregateDshUsage(session, state);
     if (!dsh) throw new Problem(`No DSH usage records exist for session ${session}. Record the answered calls through the DeepSeek Harness bridge first, or give --tokens explicitly.`);
     if (dsh.models.length > 1 || (model && !dsh.models.includes(model)) || (provider && dsh.providers.length && !dsh.providers.includes(provider))) {
@@ -98,10 +133,11 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   const score = input.score === undefined ? null : nonNegative(input.score, 'score');
   if (score !== null && score > 100) throw new Problem('score must be between 0 and 100.');
   let usd = input.usd === undefined ? null : nonNegative(input.usd, 'usd');
-  if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
+  if (input.usd === undefined && attempt) usd = priceAttempt(readAttempts(state).find((r) => r.id === attempt), priceList);
+  else if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
   const row = {
     version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, tier, provider, model,
-    result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, usage, usd, source,
+    result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source,
   };
   appendLine(outcomesFile(state), row);
   return row;
@@ -158,7 +194,7 @@ const dollars = (n) => n === 0 ? '$0' : `$${n < 0.01 ? n.toFixed(4) : n < 1 ? n.
 
 export function reportText(summary) {
   const { totals: t, groups } = summary;
-  if (!t.attempts) return 'No outcomes recorded. After a reviewer or the human accepts or rejects an attempt: h economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"]';
+  if (!t.attempts) return 'No outcomes recorded. After a reviewer or the human accepts or rejects an attempt: h economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"]';
   const out = [];
   out.push(`Economy: ${plural(t.tasks, 'task')}, ${t.acceptedTasks} accepted; ${plural(t.attempts, 'decided attempt')}, ${t.accepted} accepted (${pct(t.accepted, t.attempts)}). ${t.firstPassAcceptedTasks} task${t.firstPassAcceptedTasks === 1 ? '' : 's'} accepted on the first attempt; ${t.multiAttemptTasks} had more than one decided attempt.`);
   out.push(`Tokens are known for ${t.tokenRows}/${t.attempts} attempts: ${short(t.tokens)} recorded${t.tokenRows === t.attempts && t.acceptedTasks ? `, ${short(t.tokens / t.acceptedTasks)} tokens per accepted task` : ''}. Money is recorded for ${t.costRows}/${t.attempts} attempts: ${t.costRows ? dollars(t.usd) : 'unknown'}${t.costRows === t.attempts && t.acceptedTasks ? `, ${dollars(t.usd / t.acceptedTasks)} per accepted task` : ''}.`);
@@ -182,11 +218,23 @@ export async function economyCommand(args) {
     const pick = (key) => args[key];
     const row = await recordOutcome({
       task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'),
-      session: pick('session'), tokens: pick('tokens'), usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
+      attempt: pick('attempt'), session: pick('session'), tokens: pick('tokens'), usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
     }, { priceList: prices() });
     return `Recorded ${row.id}: task ${row.task}, tier ${row.tier}, ${row.provider ? `${row.provider}/` : ''}${row.model}, ${row.result}${row.score === null ? '' : `, score ${row.score}/100`}${row.usage ? `, ${short(row.usage.totalTokens)} tokens${row.usage.calls ? ` over ${plural(row.usage.calls, 'recorded call')}` : ''}` : ', no token record'}${row.usd === null ? '' : `, ${dollars(row.usd)}`}.`;
   }
-  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"]');
+  if (action === 'attempts') {
+    const limit = args.limit === undefined ? 20 : nonNegative(args.limit, 'limit', true);
+    const all = readAttempts().filter((r) => !args.session || r.sessionId === String(args.session));
+    const shown = all.slice(-limit);
+    if (!shown.length) return 'No captured attempts. The DeepSeek Harness bridge appends one when an attached turn closes after at least one observed call.';
+    const decided = new Map(readOutcomes().filter((r) => r.attempt).map((r) => [r.attempt, r]));
+    return shown.map((r) => {
+      const outcome = decided.get(r.id);
+      const priced = priceAttempt(r, prices());
+      return `${r.id} ${new Date(r.at).toISOString()} turn ${r.turn ?? '?'} · ${r.provider ?? 'mixed route'}${r.model ? `/${r.model}` : ''} · ${plural(r.calls ?? 0, 'recorded call')}, ${short(r.totalTokens ?? 0)} tokens${priced === null ? '' : `, ${dollars(priced)}`} · ${outcome ? `${outcome.result} (${outcome.id})` : 'awaiting verdict'}`;
+    }).join('\n');
+  }
+  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
   const days = args.days === undefined ? null : nonNegative(args.days, 'days');
   const since = days === null ? 0 : Date.now() - days * 864e5;
   let rows = readOutcomes().filter((r) => r.at >= since);

@@ -6,15 +6,16 @@
 
 ```text
 h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|rejected
-    [--session <dsh-session-id> | --tokens <n>]
+    [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>]
     [--provider "<name>"] [--score <0-100>] [--usd <amount>]
     [--by "<who>"] [--note "<why>"]
 ```
 
 - `task-id` joins attempts on the same piece of work. Use a new ID for each task so retries and escalation are visible.
 - `tier` is the role of the attempt: 1 for the quality standard/judgment, 2 for a manager's work, 3 for delegated hands-on work. An attempt is classified by what it did, not by who paid for it.
-- With `--session`, usage is read from `.harness/state/dsh-bridge/usage.jsonl` for that DSH session. The bridge must already have observed the calls. Mixed seats/providers in one session are refused rather than guessed. One session should therefore stand for one seat's attempt; split work needing separate verdicts into separate sessions.
-- With `--session` and no `--usd`, each recorded call is priced from the shared `.harness/prices.jsonl` table (the same table as `h price`). The attempt gets a money cost only when **every** call in that session has a recorded price; otherwise money stays unknown. `--usd` explicitly overrides the table.
+- With `--attempt`, usage comes from one record in `.harness/state/economy/attempts.jsonl`, appended automatically by the bridge at an attached DSH turn boundary. It carries the session, turn, observed call count, token buckets, duration and errors. Choose this over `--session` when a session contains multiple tasks or verdicts, because it does not mix turns. Mixed seats/providers are refused rather than guessed. `h economy attempts [--session <id>] [--limit <n>]` lists captured turns as `awaiting verdict` or with their recorded outcome. Attempts are evidence, never acceptance.
+- With `--session`, usage is read from `.harness/state/dsh-bridge/usage.jsonl` for all calls observed in that DSH session. The bridge must already have observed the calls. Mixed seats/providers in one session are refused rather than guessed. One session should therefore stand for one seat's attempt; prefer captured `--attempt` IDs when one session holds several turns.
+- With `--attempt` or `--session` and no `--usd`, every recorded call or seat is priced from the shared `.harness/prices.jsonl` table (the same table as `h price`). The verdict gets a money cost only when **every** call or seat has a recorded price; otherwise money stays unknown. `--usd` explicitly overrides the table.
 - Without a DSH session, `--tokens` records only a total supplied by the caller. Nothing is estimated. `--usd` is optional; when absent, cost is unknown.
 - `--score 0..100` is an optional reviewer quality score. It is included only for accepted attempts; accepted count and score count are shown separately.
 - `--by` and `--note` say who decided and why. `--result rejected` is a real, useful outcome—not a failed tool call. A record is never overwritten. Corrections are another decided attempt on the same task.
@@ -33,7 +34,7 @@ h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|r
 
 `h economy list [--task <id>]` lists the append-only decisions. `h economy --days <n>` filters reports to recent records; `--task` filters before summarizing.
 
-The store is `.harness/state/economy/outcomes.jsonl`, local to the project and outside git. It is not protected against forgery; treat it with the same trust boundary as the other local Harness records.
+Decisions are stored in `.harness/state/economy/outcomes.jsonl`; captured automatic attempts live beside them in `attempts.jsonl`. Both are local to the project and outside git. They are not protected against forgery; treat them with the same trust boundary as the other local Harness records.
 
 ## What this enables next
 

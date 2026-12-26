@@ -8,7 +8,7 @@
  */
 import path from 'node:path';
 import {
-  BRIDGE_VERSION, addUsage, appendUsage, emptyUsage, findHarnessRoot,
+  BRIDGE_VERSION, addUsage, appendAttempt, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
   harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, runHarness, samePath,
 } from './lib/harness.js';
 
@@ -22,6 +22,7 @@ export function apply(ctx, config = {}) {
     prompt: true,
     queryTool: true,
     accounting: true,
+    captureAttempts: true,
     commandTimeoutMs: 20000,
     maxOutputChars: 12000,
     nodeExecutable: process.execPath,
@@ -42,6 +43,7 @@ export function apply(ctx, config = {}) {
     name: entry.project.name,
     harness: entry.project.harness,
     goal: entry.project.goal,
+    lastAttemptId: entry.lastAttemptId ?? null,
     panel: readPanel(entry.root),
     usage: {
       ...entry.usage,
@@ -94,7 +96,7 @@ export function apply(ctx, config = {}) {
     if (!root || !allowedRoot(root)) return undefined;
     const project = readProject(root);
     if (!project) return undefined;
-    const entry = { id: agent.id, root, project, source, usage: emptyUsage(), panel: readPanel(root), disposeTool: null };
+    const entry = { id: agent.id, root, project, source, usage: emptyUsage(), panel: readPanel(root), disposeTool: null, turnSeats: new Map(), lastAttemptId: null };
     try {
       if (options.queryTool && agent.ctx?.tools?.register) entry.disposeTool = agent.ctx.tools.register(makeTool(entry));
     } catch (error) { warn('query tool registration failed', error); }
@@ -148,11 +150,17 @@ export function apply(ctx, config = {}) {
         const finishName = typeof finish === 'string' ? finish : finish && typeof finish === 'object' ? String(finish.kind ?? finish.type ?? '') : '';
         const errorFlag = failed || finishName === 'error' || finishName === 'aborted';
         addUsage(entry.usage, reported, { at, error: errorFlag });
+        const provider = typeof settings?.provider === 'string' ? settings.provider : null;
+        const seatModel = typeof settings?.model === 'string' ? settings.model : null;
+        const key = JSON.stringify([provider, seatModel]);
+        let seat = entry.turnSeats.get(key);
+        if (!seat) { seat = { provider, model: seatModel, ...emptyUsage(), durationMs: 0 }; entry.turnSeats.set(key, seat); }
+        addUsage(seat, reported, { at, error: errorFlag });
+        seat.durationMs += at - started;
         entry.panel = readPanel(entry.root);
         appendUsage(entry.root, {
           version: 1, at, durationMs: at - started, sessionId: entry.id,
-          provider: typeof settings?.provider === 'string' ? settings.provider : null,
-          model: typeof settings?.model === 'string' ? settings.model : null,
+          provider, model: seatModel,
           purpose: typeof settings?.purpose === 'string' ? settings.purpose : null,
           finish: finishName || null, error: errorFlag,
           usage: reported && typeof reported === 'object' ? {
@@ -162,6 +170,33 @@ export function apply(ctx, config = {}) {
           } : null,
         });
       }
+    });
+    ctx.on('agent/turn-stopping', ({ agent, turn }) => {
+      const entry = attached.get(agent?.id);
+      if (!entry || !entry.turnSeats?.size) return undefined;
+      if (options.captureAttempts === false) { entry.turnSeats.clear(); return undefined; }
+      const seats = [...entry.turnSeats.values()].map(({ provider, model, ...u }) => ({ provider, model, ...u }));
+      entry.turnSeats.clear();
+      const totals = emptyUsage();
+      let durationMs = 0;
+      for (const seat of seats) {
+        for (const field of ['calls', 'inputTokens', 'outputTokens', 'totalTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens', 'errors']) totals[field] += seat[field];
+        durationMs += seat.durationMs;
+      }
+      const single = seats.length === 1 ? seats[0] : null;
+      const id = `A-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      const record = {
+        version: 1, id, at: Date.now(), sessionId: entry.id, turn: Number.isInteger(turn) ? turn : null, source: 'dsh-agent-turn',
+        provider: single?.provider ?? null, model: single?.model ?? null,
+        seats: seats.map((s) => ({
+          provider: s.provider, model: s.model, calls: s.calls, inputTokens: s.inputTokens, outputTokens: s.outputTokens, totalTokens: s.totalTokens,
+          cacheReadTokens: s.cacheReadTokens, cacheWriteTokens: s.cacheWriteTokens, reasoningTokens: s.reasoningTokens, errors: s.errors, durationMs: s.durationMs,
+        })),
+        calls: totals.calls, inputTokens: totals.inputTokens, outputTokens: totals.outputTokens, totalTokens: totals.totalTokens,
+        cacheReadTokens: totals.cacheReadTokens, cacheWriteTokens: totals.cacheWriteTokens, reasoningTokens: totals.reasoningTokens, errors: totals.errors, durationMs,
+      };
+      if (appendAttempt(entry.root, record)) entry.lastAttemptId = id;
+      return undefined;
     });
   }
 
@@ -188,4 +223,4 @@ export function apply(ctx, config = {}) {
 }
 
 /** Pure helpers exported for tests and other bridges. */
-export { findHarnessRoot, readPanel, readProject, harnessBrief, invokeHarnessAction, runHarness };
+export { attemptsFile, findHarnessRoot, readPanel, readProject, harnessBrief, invokeHarnessAction, runHarness };

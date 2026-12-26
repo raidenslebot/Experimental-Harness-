@@ -15,6 +15,7 @@ The bridge makes a DeepSeek Harness session a first-class citizen of the Agnosti
 
   Output is capped (12,000 characters by default) so a tool call cannot flood the context window.
 - **Accounts for every attached model call.** It wraps DSH's `llm/stream` waterfall, passes every chunk through unchanged, and records provider, model, purpose, finish reason, duration and token usage to `.harness/state/dsh-bridge/usage.jsonl`. No prompt or response text is recorded. A failure in accounting never alters model output.
+- **Captures observed turns for outcome measurement.** At `agent/turn-stopping`, calls since the previous boundary are summed into one record in `.harness/state/economy/attempts.jsonl` (session, turn, per-seat usage, errors, duration), then the per-turn delta resets. No calls means no record. This is usage evidence, never a success verdict; `h economy record --attempt <id>` attaches a reviewer's later decision and price to it. `captureAttempts: false` turns this off.
 - **Shows live state in the composer dock.** For an attached session, a compact pill displays the Harness, project name, token total and cache-hit share. Pressing it opens the project goal, this session's model-call accounting and live Tier 1/2/3 activity from the Harness panel. It uses only DSH host theme tokens and registers English and Simplified Chinese text through the Client locale service.
 
 ## Configuration
@@ -28,12 +29,13 @@ The bundle inserts one row, `agnostic-harness-dsh-bridge`. Its config fields are
 | `prompt` | `true` | Add the compact prompt guidance to attached Agents. |
 | `queryTool` | `true` | Register `harness_query` for attached Agents. |
 | `accounting` | `true` | Observe attached model calls and append usage records. |
+| `captureAttempts` | `true` | Write one outcome-ledger attempt at each attached turn boundary that observed calls. |
 | `commandTimeoutMs` | `20000` | Limit on one `h` command. |
 | `maxOutputChars` | `12000` | Limit on the text one `harness_query` result may add to context. |
 | `nodeExecutable` | DSH's own executable | Runs `.harness/h.mjs` as Node (with `ELECTRON_RUN_AS_NODE=1` in Desktop). |
 
 ## Verified scope and limits
 
-This first release is deliberately honest about its boundary. It supplies the deep transport surface — project discovery, Agent-scoped tools and prompt context, every model call observed, and live UI — on top of the existing Harness commands. It does **not** yet choose or override the model route, nor automatically reject an unchecked final answer. Those policies belong in the next layer and must be measured before they are enabled. The Harness's own existing rules continue to operate for Claude Code; DSH sessions get the bridge's native controls listed above.
+This first release is deliberately honest about its boundary. It supplies the deep transport surface — project discovery, Agent-scoped tools and prompt context, every model call observed, turn-boundary attempts for the economy ledger, and live UI — on top of the existing Harness commands. It does **not** yet assign acceptance, choose or override the model route, nor automatically reject an unchecked final answer. Those policies belong in the next layer and must be measured before they are enabled. The Harness's own existing rules continue to operate for Claude Code; DSH sessions get the bridge's native controls listed above.
 
 The package uses only Node built-ins and DSH extension points; it has no build step or third-party dependencies.

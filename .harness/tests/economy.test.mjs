@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { aggregateDshUsage, outcomesFile, priceDshSession, readOutcomes, recordOutcome, reportText, summarize } from '../lead/economy.mjs';
+import { aggregateDshUsage, attemptsLedger, outcomesFile, priceAttempt, priceDshSession, readAttempts, readOutcomes, recordOutcome, reportText, summarize } from '../lead/economy.mjs';
 import { project } from './helper.mjs';
 
 function state(t) {
@@ -152,6 +152,46 @@ test('a DSH session is priced from the shared price table only when every record
   assert.ok(Math.abs(s.groups[0].costPerAccepted - expected) < 1e-15);
 });
 
+const capturedTurn = (id = 'A-turn-1', extra = {}) => ({
+  version: 1, id, at: 1798303200000, sessionId: 's-turn', turn: 7, source: 'dsh-agent-turn',
+  provider: 'deepseek-account', model: 'deepseek-flash',
+  seats: [{ provider: 'deepseek-account', model: 'deepseek-flash', calls: 2, errors: 0, durationMs: 4941, inputTokens: 998, outputTokens: 419, totalTokens: 1437449, cacheReadTokens: 1436032, cacheWriteTokens: 0, reasoningTokens: 0 }],
+  calls: 2, errors: 0, durationMs: 4941, inputTokens: 998, outputTokens: 419, totalTokens: 1437449, cacheReadTokens: 1436032, cacheWriteTokens: 0, reasoningTokens: 0, ...extra,
+});
+
+test('a captured DSH turn is one attempt; a verdict references it and is priced from its seats', async (t) => {
+  const dir = state(t);
+  fs.mkdirSync(path.join(dir, 'economy'), { recursive: true });
+  fs.writeFileSync(attemptsLedger(dir), JSON.stringify(capturedTurn()) + '\n');
+  const table = [{ at: 'fixture', model: 'deepseek-flash', in: 1, read: 0.1, write: 1, out: 2, source: 'fixture' }];
+  const captured = readAttempts(dir);
+  assert.equal(captured.length, 1);
+  const expected = (998 * 1 + 1436032 * 0.1 + 419 * 2) / 1e6;
+  assert.ok(Math.abs(priceAttempt(captured[0], table) - expected) < 1e-15);
+  const row = await recordOutcome({ task: 'turn-task', tier: 3, attempt: 'A-turn-1', result: 'accepted', score: 93, by: 'reviewer' }, { state: dir, priceList: table });
+  assert.equal(row.attempt, 'A-turn-1');
+  assert.equal(row.source, 'dsh-attempt');
+  assert.equal(row.provider, 'deepseek-account');
+  assert.equal(row.model, 'deepseek-flash');
+  assert.equal(row.usage.calls, 2);
+  assert.equal(row.usage.durationMs, 4941);
+  assert.equal(row.usage.totalTokens, 1437449);
+  assert.ok(Math.abs(row.usd - expected) < 1e-15);
+  assert.equal(row.session, null);
+  assert.equal(readOutcomes(dir)[0].attempt, 'A-turn-1');
+  const s = summarize(readOutcomes(dir));
+  assert.equal(s.groups[0].tokensPerAccepted, 1437449);
+  assert.ok(Math.abs(s.groups[0].costPerAccepted - expected) < 1e-15);
+  await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'missing', result: 'accepted' }, { state: dir }), /No captured attempt missing exists/);
+  await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'A-turn-1', tokens: 5, result: 'accepted' }, { state: dir }), /Give one source of usage/);
+  fs.appendFileSync(attemptsLedger(dir), JSON.stringify(capturedTurn('A-mixed', {
+    provider: null, model: null,
+    seats: [{ provider: 'deepseek-account', model: 'deepseek-flash', calls: 1, inputTokens: 1, outputTokens: 1, totalTokens: 2, errors: 0, durationMs: 1 }, { provider: 'other', model: 'other-seat', calls: 1, inputTokens: 1, outputTokens: 1, totalTokens: 2, errors: 0, durationMs: 1 }],
+  })) + '\n');
+  await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'A-mixed', result: 'accepted' }, { state: dir }), /cannot be attributed to one provider\/seat/);
+  assert.equal(readOutcomes(dir).length, 1);
+});
+
 test('record validation rejects missing, impossible or ambiguous facts without writing a row', async (t) => {
   const dir = state(t);
   const bad = [
@@ -164,7 +204,7 @@ test('record validation rejects missing, impossible or ambiguous facts without w
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: -1 }, /at least 0/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: '1.5' }, /whole number/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', usd: 'free' }, /at least 0/],
-    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: 2, session: 's' }, /either --session.*or --tokens/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: 2, session: 's' }, /Give one source of usage/],
   ];
   for (const [input, pattern] of bad) await assert.rejects(() => recordOutcome(input, { state: dir }), pattern);
   assert.equal(fs.existsSync(outcomesFile(dir)), false);
@@ -188,5 +228,15 @@ test('the real h economy command records from a DSH ledger and reports reproduci
   const listed = p.h(['economy', 'list', '--task', 'real-task']);
   assert.match(`${listed}`, /real-task · T3 deepseek-account\/deepseek-flash · accepted 88\/100 · 1\.4m tokens/);
   assert.equal(p.h(['economy', 'record', 'bad', '--tier', '9', '--model', 'm', '--result', 'accepted']).code, 1);
+  p.lines(p.at('.harness/state/economy/attempts.jsonl'), [capturedTurn('A-cli-turn')]);
+  const pending = p.h(['economy', 'attempts']);
+  assert.equal(pending.code, 0, `${pending}`);
+  assert.match(`${pending}`, /A-cli-turn .* turn 7 · deepseek-account\/deepseek-flash · 2 recorded calls, 1\.4m tokens, \$0\.145 · awaiting verdict/);
+  const fromTurn = p.h(['economy', 'record', 'turn-task', '--tier', '3', '--result', 'accepted', '--attempt', 'A-cli-turn', '--by', 'reviewer']);
+  assert.equal(fromTurn.code, 0, `${fromTurn}`);
+  assert.match(`${fromTurn}`, /task turn-task, tier 3, deepseek-account\/deepseek-flash, accepted, 1\.4m tokens over 2 recorded calls, \$0\.145\./);
+  assert.match(`${p.h(['economy', 'attempts'])}`, /A-cli-turn .* · accepted \(E-/);
+  assert.equal(p.h(['economy', 'record', 'missing', '--tier', '3', '--result', 'accepted', '--attempt', 'A-nope', '--model', 'x']).code, 1);
+  assert.equal(readOutcomes(p.at('.harness/state')).length, 2);
   assert.equal(p.errors(), '');
 });

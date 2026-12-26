@@ -40,6 +40,12 @@ Every attached model call crosses the bridge's `llm/stream` observer. The observ
 
 No prompt or response content is written. Counts follow DSH's disjoint-bucket rule: `inputTokens` is uncached input, cache read/write are separate, and reasoning tokens are already inside output tokens. Cache-hit share is `cacheRead / (uncachedInput + cacheRead + cacheWrite)`.
 
+### From observed calls to an outcome
+
+When an attached Agent reaches `agent/turn-stopping`, the calls observed since its previous boundary are summed into one append-only record in `.harness/state/economy/attempts.jsonl` (default `captureAttempts: true`). It contains the session, turn number, provider/seat mix, call count, disjoint token buckets, errors and duration. A boundary with no calls writes nothing. The per-turn delta resets, so a later turn never inherits an earlier turn's usage. The usage observer remains pass-through.
+
+An attempt is evidence, **not** acceptance. A reviewer later runs `h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|rejected --attempt <id>`. The economy command prices the captured seats from the shared price table when complete and links the decision to exactly that turn. `h economy attempts` lists captured attempts and whether a verdict exists.
+
 ## Configure
 
 Override the row's config in the profile:
@@ -51,6 +57,7 @@ Override the row's config in the profile:
 | `prompt` | `true` | Add the compact system guidance |
 | `queryTool` | `true` | Offer `harness_query` |
 | `accounting` | `true` | Observe model calls and append usage |
+| `captureAttempts` | `true` | Append one economy attempt at each attached turn boundary that observed calls |
 | `commandTimeoutMs` | `20000` | One `h` command's timeout |
 | `maxOutputChars` | `12000` | Tool-result cap returned to the model |
 | `nodeExecutable` | running executable | Runs `h.mjs` as Node; Desktop reuses its Electron executable |
@@ -61,8 +68,8 @@ Override the row's config in the profile:
 node --test integrations/deepseek-harness/tests/bridge.test.mjs
 ```
 
-`tests/bridge.test.mjs` covers manifest/resources, browser registration, root discovery, Agent scoping, allowlist, disposal, tool validation and bounds, real child-process `h` execution, stream pass-through, usage persistence, failure handling, and hostile/missing panel values. `.harness/tests/dsh-bridge.test.mjs` includes the same tests in the core suite.
+`tests/bridge.test.mjs` covers manifest/resources, browser registration, root discovery, Agent scoping, allowlist, disposal, tool validation and bounds, real child-process `h` execution, stream pass-through, usage persistence, turn-boundary attempt capture and delta reset, failure handling, and hostile/missing panel values. `.harness/tests/dsh-bridge.test.mjs` includes the same tests in the core suite.
 
 ## Current boundary
 
-Version 0.1.0 is the transport and observation layer. It does **not** yet override model selection, enforce a spend budget, or force a verification retry before a turn closes. Those are separate, measurable policies for the tier-economy layer; claiming them here would be false. Visual verification in the running desktop window remains outstanding because Screen access was not granted; live DSH Slot inspection confirms the composer entry is active.
+Version 0.1.0 is the transport and observation layer. It captures attempts and usage, but does **not** yet assign a verdict, override model selection, enforce a spend budget, or force a verification retry before a turn closes. Those are separate, measurable policies for the tier-economy layer; claiming them here would be false. Visual verification in the running desktop window remains outstanding because Screen access was not granted; live DSH Slot inspection confirms the composer entry is active.
