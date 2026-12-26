@@ -21,6 +21,7 @@ Established product invariant, restated by the human on 2026-12-26. This is an a
 ## Current bridge boundary after round 9
 
 - The DSH Session-header `Agents` menu shows actual attached DSH agents in the requested session's workspace plus non-banked named minds returned by that workspace's own `h roster`. Those named minds are local to the project invoking the command.
+- Round 10: `h roster` now returns a versioned document with `workspace: { name, harness, folder }` from that installation's own `project.json` and folder, alongside `agents`. The names are local to that workspace; the document carries no cross-workspace bond or parent-lead claim.
 - The bridge's attached roster is scoped to attached agents sharing the normalized project root. It is not a cross-workspace registry.
 - The current composer dock is still the legacy compact text box. The full 3D workspace is deferred for cost, by direct human decision. It must not be built by flattening or inventing this hierarchy.
 - The DSH root in this work session had a RimWorld working directory while editing the Agnostic checkout through tools. Its UI must not be treated as an agent owned by the Agnostic workspace merely because it changed files there.

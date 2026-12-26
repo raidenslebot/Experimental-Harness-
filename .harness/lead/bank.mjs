@@ -416,6 +416,20 @@ export function roster() {
     };
   }).sort((a, b) => a.tierNumber - b.tierNumber || a.name.localeCompare(b.name));
 }
+// Self-describing scope for consumers: these minds belong to THIS installed
+// workspace. Cross-workspace Tier 1.5 bonds need their own explicit records.
+export function rosterDocument() {
+  const project = readJson(path.join(HOME, 'project.json'), {}) || {};
+  return {
+    version: 1,
+    workspace: {
+      name: typeof project.name === 'string' ? project.name.slice(0, 160) : path.basename(path.dirname(HOME)),
+      harness: typeof project.harness === 'string' ? project.harness.slice(0, 160) : 'Agnostic Harness installed workspace',
+      folder: path.basename(path.dirname(HOME)),
+    },
+    agents: roster(),
+  };
+}
 export function list() {
   const busy = working(), all = [...named().values()].filter((m) => !['deleted', 'merged'].includes(m.state)), s = slots();
   const every = value('bank.review'), reports = all.reduce((n, m) => n + m.reports.length, 0);

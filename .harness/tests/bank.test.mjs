@@ -154,7 +154,13 @@ test('the live roster exposes actual named characters and states without transcr
   const p = project(t);
   lived(p, 'Athena', 'n1', 'manager', 'private transcript detail');
   call(p, 'Hephaestus', 'worker', 'building');
-  const rows = JSON.parse(ok(p, 'roster'));
+  const document = JSON.parse(ok(p, 'roster'));
+  assert.equal(document.version, 1);
+  assert.deepEqual(Object.keys(document.workspace).sort(), ['folder', 'harness', 'name']);
+  assert.equal(typeof document.workspace.name, 'string');
+  assert.equal(typeof document.workspace.harness, 'string');
+  assert.equal(document.workspace.folder.length > 0, true);
+  const rows = document.agents;
   assert.equal(rows.length, 2);
   const athena = rows.find((x) => x.name === 'Athena');
   assert.equal(athena.tier, 'manager');
