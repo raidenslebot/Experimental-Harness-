@@ -144,11 +144,21 @@ export class LakeRunner {
       } finally { releaseResearch(); }
     }
     const worker = this.resolve(lease, policy);
+    // Objective work receipts for this real child-process attempt. Instruction
+    // and lease alone remain QUEUED; only the spawned PID can make it RUNNING.
+    const { WorkLedger } = await import('./work.mjs');
+    const workLedger = new WorkLedger({ dir: path.join(path.dirname(this.lake.stateDir), 'work') });
+    const workId = `lake:${lease.itemId}:attempt-${lease.attempt}`;
+    const workTitle = `Lake ${lease.owner} work ${lease.itemId} attempt ${lease.attempt}`;
+    workLedger.dispatch({ workId, owner: lease.owner, title: workTitle, by: workerName(lease, worker), source: 'lake-lease' });
+    let childPid = null;
     this.spawned += 1;
     const job = { protocol: 1, runnerPid: process.pid, lease, item };
     const raw = await invokeWorkerCommand(worker, job, {
       env: this.env, cwd: ROOT, timeoutMs: this.timeoutMs, maxOutputBytes: this.maxOutputBytes,
       onChild: (child) => {
+        childPid = child.pid;
+        workLedger.spawned({ workId, pid: child.pid, startedAt: Date.now(), runDir: worker.runDir || worker.env?.HARNESS_RUN_DIR || null, owner: lease.owner, title: workTitle });
         this.children.set(lease.leaseId, child);
         // Only while a worker is active: notice durable cancellation from another process and kill it.
         const timer = setInterval(() => {
@@ -165,10 +175,14 @@ export class LakeRunner {
     const timer = this.cancelPolls.get(lease.leaseId); if (timer) clearInterval(timer); this.cancelPolls.delete(lease.leaseId); this.children.delete(lease.leaseId);
     if (this.cancelledLeases.has(lease.leaseId) || this.lake.snapshot({ policy }).items.get(lease.itemId)?.status === 'cancelled') {
       this.cancelledLeases.delete(lease.leaseId);
+      workLedger.recordResult({ workId, ok: false, kind: 'cancelled', evidence: 'durable lake cancellation' });
+      if (childPid) workLedger.recordExit({ workId, pid: childPid, exitCode: raw.code ?? null, signal: raw.signal ?? null });
       return { cancelled: true, ok: false, error: 'cancelled' };
     }
     const parsed = parseWorkerOutput(raw);
     const usage = resolveWorkerUsage(parsed.usage, { stateDir: this.economyStateDir, priceList: this.priceList });
+    workLedger.recordResult({ workId, ok: parsed.ok === true, kind: 'lake-worker-result', evidence: parsed.ok ? (parsed.quality == null ? 'worker accepted result' : `worker accepted result quality ${parsed.quality}`) : 'worker result reported failure' });
+    if (childPid) workLedger.recordExit({ workId, pid: childPid, exitCode: raw.code ?? null, signal: raw.signal ?? null });
     return parsed.ok
       ? { ok: true, evidence: parsed.evidence, actualUsd: usage.actualUsd, actualTokens: usage.actualTokens, quality: parsed.quality, usageResolution: usage }
       : { ok: false, error: parsed.error, actualUsd: usage.actualUsd, actualTokens: usage.actualTokens, retryable: parsed.retryable, usageResolution: usage };
@@ -201,6 +215,8 @@ export class LakeRunner {
     return { handled: result.handled, waiting: result.waiting, spawned: this.spawned - before, report: result.report };
   }
 }
+
+function workerName(lease, worker) { return worker?.name || worker?.id || lease.owner || 'lake-worker'; }
 
 let sharedRunner = null;
 export const runOnce = (options) => (sharedRunner ??= new LakeRunner()).runOnce(options);

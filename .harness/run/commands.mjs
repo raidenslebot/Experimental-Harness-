@@ -100,6 +100,21 @@ export const commands = {
     if (a.json) return JSON.stringify({ ...report, reportFile: file });
     return `Research ${report.status}: ${report.stopReason}${report.stopDetail ? ` (${report.stopDetail})` : ''}; material coverage ${report.materialCoverage.covered}/${report.materialCoverage.total}; accepted evidence ${report.evidence.length}; residual gaps ${report.gaps.length}; actual USD ${report.spend.usdUnknownCalls ? `${report.spend.actualUsdKnown} known + ${report.spend.usdUnknownCalls} unknown` : report.spend.actualUsdKnown}; charged USD ${report.spend.chargedUsd}; report ${file}`;
   } },
+  // Truthful work receipts: intent is queued, only an OS PID / exit / good done marker / tool result can prove more.
+  work: { use: 'work status [--json] [--repo <path> ...] | work dispatch <id> --to <owner> --title "<what>"', flags: ['json'], run: async (a) => {
+    const m = await part('work'), action = a._[0] ?? 'status';
+    if (action === 'dispatch') {
+      const id = a._[1]; if (!id) throw new Problem('work dispatch needs a work id.');
+      const e = new m.WorkLedger().dispatch({ workId: id, owner: a.to && a.to !== true ? String(a.to) : null, title: said(a, 2) || (a.title && a.title !== true ? String(a.title) : id), by: 'root', source: 'instruction' });
+      return `Work ${e.workId}: QUEUED — not started. Instruction/dispatch recorded only; no process/test evidence exists yet.`;
+    }
+    if (action === 'status') {
+      const extra = Array.isArray(a.repo) ? a.repo : a.repo && a.repo !== true ? [a.repo] : [];
+      const p = m.safeWorkProjection({ repos: [ROOT, ...extra.filter((r) => typeof r === 'string' && r.trim())] });
+      return a.json ? JSON.stringify(p) : m.workText(p);
+    }
+    throw new Problem(commands.work.use);
+  } },
   // Many steps in one, and only the result comes back
   do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(await given(), a) },
   // Finding things without guessing or reading whole files
