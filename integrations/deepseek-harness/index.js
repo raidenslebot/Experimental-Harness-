@@ -38,12 +38,17 @@ const safeId = (value) => {
 const safeStatus = (value) => (value === 'idle' || value === 'running' ? value : 'unknown');
 const safeDepth = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 const safeShort = (value, max = 32) => (typeof value === 'string' && value.length > 0 && value.length <= max && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value) ? value : null);
-const publicAgent = (entry, roles = new Map()) => ({
-  id: entry.id, parentId: entry.agent.parentId, depth: entry.agent.depth,
-  origin: entry.agent.origin, status: entry.agent.status,
-  source: safeShort(entry.source) ?? 'unknown',
-  assignedTier: entry.agent.depth > 0 && roles.has(entry.id) ? roles.get(entry.id).tier : null,
-});
+const publicAgent = (entry, roles = new Map()) => {
+  const assignment = entry.agent.depth > 0 ? roles.get(entry.id) : undefined;
+  return {
+    id: entry.id, parentId: entry.agent.parentId, depth: entry.agent.depth,
+    origin: entry.agent.origin, status: entry.agent.status,
+    source: safeShort(entry.source) ?? 'unknown',
+    assignedTier: assignment?.tier ?? null,
+    assignedBy: assignment?.by ?? null,
+    assignedAt: assignment?.at ?? null,
+  };
+};
 // Named Agnostic Harness minds come only from the project's own read-only
 // `h roster` command. Banked minds never enter the live tier lists.
 const NAMED_TIERS = new Set(['manager', 'worker', 'artist', 'dreamer']);

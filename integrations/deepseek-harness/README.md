@@ -48,7 +48,8 @@ The bridge starts `h.mjs` directly as a child process (no shell), with a timeout
 {
   version: 1, generatedAt: <ms>,
   attached: [ <existing public entry> + agent: { id, parentId, depth, origin, status } ],
-  roster:   [ { id, parentId, depth, origin, status, source, assignedTier: 'manager'|'worker'|null } ],
+  roster:   [ { id, parentId, depth, origin, status, source,
+                assignedTier: 'manager'|'worker'|null, assignedBy: <root id>|null, assignedAt: <ms>|null } ],
   namedRoster: {
     status: 'loading' | 'ready' | 'unavailable', updatedAt: <ms|null>,
     workspace: { name, harness, folder } | null,
