@@ -211,6 +211,7 @@ export function summarize(rows) {
 
 const pct = (a, b) => b ? `${Math.round((a / b) * 1000) / 10}%` : 'unknown';
 const dollars = (n) => n === 0 ? '$0' : `$${n < 0.01 ? n.toFixed(4) : n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
+const cheaperByMoreThanNoise = (candidate, baseline) => candidate < baseline - Math.max(1e-12, Math.abs(baseline) * 1e-12);
 
 export function reportText(summary) {
   const { totals: t, groups } = summary;
@@ -267,7 +268,7 @@ export function evaluateRoutes(rows, { minAttempts = 5 } = {}) {
         if (!baseline.costComplete || baseline.costPerAccepted === null) reasons.push('baseline money incomplete');
         if (g.passRate < baseline.passRate) reasons.push(`acceptance ${pct(g.accepted, g.attempts)} below baseline ${pct(baseline.accepted, baseline.attempts)}`);
         if (g.scoredAccepted && baseline.scoredAccepted && g.meanAcceptedScore < baseline.meanAcceptedScore) reasons.push(`accepted score ${g.meanAcceptedScore.toFixed(1)} below baseline ${baseline.meanAcceptedScore.toFixed(1)}`);
-        if (g.costPerAccepted !== null && baseline.costPerAccepted !== null && g.costPerAccepted >= baseline.costPerAccepted) reasons.push(`not cheaper per accepted task than baseline (${dollars(g.costPerAccepted)} vs ${dollars(baseline.costPerAccepted)})`);
+        if (g.costPerAccepted !== null && baseline.costPerAccepted !== null && !cheaperByMoreThanNoise(g.costPerAccepted, baseline.costPerAccepted)) reasons.push(`not cheaper per accepted task than baseline (${dollars(g.costPerAccepted)} vs ${dollars(baseline.costPerAccepted)})`);
       }
       return { ...g, reasons, eligible: reasons.length === 0 };
     });
@@ -307,87 +308,107 @@ export function routeReportText(result) {
 const workflowLabel = (g) => `workflow ${g.workflow}`;
 
 /**
- * Evaluate complete delivery pipelines on the final result and the total cost
- * of getting there. A pipeline's rejected drafts may be cheap and imperfect:
- * their quality is diagnostic, while their cost and the final attempt's accepted
- * quality both count. All money across every decided attempt is required.
+ * Evaluate complete delivery pipelines on the final delivered result and the
+ * total cost of getting there. Rows are grouped by task ID across the supplied
+ * ledger in append order. A task is finally accepted only when its last decided
+ * row is accepted; superseded acceptances are diagnostic, not final quality.
+ * Every stage of a task's cascade counts as cost regardless of its class. A task
+ * ID carrying more than one workflow label (missing => unlabelled) contaminates
+ * every workflow it touches: all of its rows count there, its identity is marked
+ * incomplete, and that workflow cannot be eligible or serve as a baseline.
  */
 export function evaluateWorkflows(rows, { minTasks = 5, baseline = 'tier1-direct' } = {}) {
   if (!Number.isInteger(minTasks) || minTasks < 1) throw new Problem('minTasks must be a positive whole number.');
   const baselineName = text(baseline, 'baseline', 64).toLowerCase();
   if (!/^[a-z0-9][a-z0-9_.-]*$/.test(baselineName)) throw new Problem('baseline must start with a letter or digit and use only lowercase letters, digits, dots, hyphens or underscores (at most 64 characters).');
-  const byClass = new Map();
+  const workflowName = (row) => typeof row.workflow === 'string' && row.workflow ? row.workflow : 'unlabelled';
+  const className = (row) => typeof row.class === 'string' && row.class ? row.class : 'unclassified';
+  const taskRows = new Map();
   for (const row of rows) {
     if (!row || typeof row !== 'object') continue;
-    const key = typeof row.class === 'string' && row.class ? row.class : 'unclassified';
-    if (!byClass.has(key)) byClass.set(key, []);
-    byClass.get(key).push(row);
+    if (!taskRows.has(row.task)) taskRows.set(row.task, []);
+    taskRows.get(row.task).push(row);
+  }
+  const byClass = new Map();
+  for (const list of taskRows.values()) {
+    const terminal = list[list.length - 1];
+    const labels = new Set(list.map(workflowName));
+    const ambiguous = labels.size > 1;
+    const accepted = terminal.result === 'accepted';
+    const acceptedAttempts = list.filter((r) => r.result === 'accepted').length;
+    const rejectedAttempts = list.length - acceptedAttempts;
+    let costComplete = true, tokenComplete = true, totalUsd = 0, totalTokens = 0;
+    for (const r of list) {
+      if (typeof r.usd === 'number' && Number.isFinite(r.usd) && r.usd >= 0) totalUsd += r.usd;
+      else costComplete = false;
+      const tokens = r.usage && typeof r.usage === 'object' && Number.isFinite(r.usage.totalTokens) && r.usage.totalTokens >= 0 ? r.usage.totalTokens : null;
+      if (tokens !== null) totalTokens += tokens;
+      else tokenComplete = false;
+    }
+    const finalScore = accepted && typeof terminal.score === 'number' && Number.isFinite(terminal.score) ? terminal.score : null;
+    const groupName = className(terminal);
+    if (!byClass.has(groupName)) byClass.set(groupName, new Map());
+    const byWorkflow = byClass.get(groupName);
+    for (const label of labels) {
+      let g = byWorkflow.get(label);
+      if (!g) {
+        g = {
+          workflow: label, tasks: 0, attempts: 0, acceptedAttempts: 0, rejectedAttempts: 0, acceptedTasks: 0, restoredTasks: 0,
+          costComplete: true, tokenComplete: true, totalUsd: 0, totalTokens: 0,
+          identityComplete: true, ambiguousTasks: 0, finalScores: [], unscoredAcceptedTasks: 0,
+        };
+        byWorkflow.set(label, g);
+      }
+      g.tasks += 1;
+      g.attempts += list.length;
+      g.acceptedAttempts += acceptedAttempts;
+      g.rejectedAttempts += rejectedAttempts;
+      if (accepted) {
+        g.acceptedTasks += 1;
+        if (rejectedAttempts) g.restoredTasks += 1;
+        if (finalScore !== null) g.finalScores.push(finalScore);
+        else g.unscoredAcceptedTasks += 1;
+      }
+      g.costComplete &&= costComplete;
+      g.tokenComplete &&= tokenComplete;
+      g.totalUsd += totalUsd;
+      g.totalTokens += totalTokens;
+      if (ambiguous) { g.identityComplete = false; g.ambiguousTasks += 1; }
+    }
   }
   const classes = [];
-  for (const [name, list] of [...byClass].sort(([a], [b]) => a.localeCompare(b))) {
-    const byWorkflow = new Map();
-    for (const row of list) {
-      const key = typeof row.workflow === 'string' && row.workflow ? row.workflow : 'unlabelled';
-      if (!byWorkflow.has(key)) byWorkflow.set(key, new Map());
-      const tasksForWorkflow = byWorkflow.get(key);
-      if (!tasksForWorkflow.has(row.task)) tasksForWorkflow.set(row.task, []);
-      tasksForWorkflow.get(row.task).push(row);
-    }
-    const workflows = [...byWorkflow].map(([workflow, taskRows]) => {
-      let attempts = 0, rejectedAttempts = 0, acceptedTasks = 0, restoredTasks = 0, costComplete = true, tokenComplete = true, totalUsd = 0, totalTokens = 0;
-      const finalScores = [];
-      let unscoredAcceptedTasks = 0;
-      for (const taskAttempts of taskRows.values()) {
-        attempts += taskAttempts.length;
-        const accepted = taskAttempts.filter((r) => r.result === 'accepted');
-        const rejected = taskAttempts.length - accepted.length;
-        rejectedAttempts += rejected;
-        if (accepted.length) {
-          acceptedTasks += 1;
-          if (rejected) restoredTasks += 1;
-          const final = accepted[accepted.length - 1];
-          if (typeof final.score === 'number' && Number.isFinite(final.score)) finalScores.push(final.score);
-          else unscoredAcceptedTasks += 1;
-        }
-        for (const r of taskAttempts) {
-          if (typeof r.usd === 'number' && Number.isFinite(r.usd) && r.usd >= 0) totalUsd += r.usd;
-          else costComplete = false;
-          const tokens = r.usage && typeof r.usage === 'object' && Number.isFinite(r.usage.totalTokens) && r.usage.totalTokens >= 0 ? r.usage.totalTokens : null;
-          if (tokens !== null) totalTokens += tokens;
-          else tokenComplete = false;
-        }
-      }
-      const tasks = taskRows.size;
-      return {
-        workflow, tasks, attempts, rejectedAttempts, acceptedTasks, restoredTasks,
-        finalAcceptanceRate: tasks ? acceptedTasks / tasks : null,
-        acceptedAttempts: attempts - rejectedAttempts, stageAcceptanceRate: attempts ? (attempts - rejectedAttempts) / attempts : null,
-        totalUsd: costComplete ? totalUsd : null, costComplete, costPerAcceptedTask: costComplete && acceptedTasks ? totalUsd / acceptedTasks : null,
-        totalTokens: tokenComplete ? totalTokens : null, tokenComplete, tokensPerAcceptedTask: tokenComplete && acceptedTasks ? totalTokens / acceptedTasks : null,
-        attemptsPerAcceptedTask: acceptedTasks ? attempts / acceptedTasks : null,
-        scoredFinals: finalScores.length, unscoredAcceptedTasks,
-        finalQualityComplete: acceptedTasks > 0 && unscoredAcceptedTasks === 0,
-        meanFinalScore: mean(finalScores), minFinalScore: finalScores.length ? Math.min(...finalScores) : null,
-      };
-    }).sort((a, b) => a.workflow.localeCompare(b.workflow));
+  for (const [name, byWorkflow] of [...byClass].sort(([a], [b]) => a.localeCompare(b))) {
+    const workflows = [...byWorkflow.values()].map((g) => ({
+      workflow: g.workflow, tasks: g.tasks, attempts: g.attempts, rejectedAttempts: g.rejectedAttempts, acceptedAttempts: g.acceptedAttempts, acceptedTasks: g.acceptedTasks, restoredTasks: g.restoredTasks,
+      finalAcceptanceRate: g.tasks ? g.acceptedTasks / g.tasks : null,
+      stageAcceptanceRate: g.attempts ? (g.attempts - g.rejectedAttempts) / g.attempts : null,
+      totalUsd: g.costComplete ? g.totalUsd : null, costComplete: g.costComplete, costPerAcceptedTask: g.costComplete && g.acceptedTasks ? g.totalUsd / g.acceptedTasks : null,
+      totalTokens: g.tokenComplete ? g.totalTokens : null, tokenComplete: g.tokenComplete, tokensPerAcceptedTask: g.tokenComplete && g.acceptedTasks ? g.totalTokens / g.acceptedTasks : null,
+      attemptsPerAcceptedTask: g.acceptedTasks ? g.attempts / g.acceptedTasks : null,
+      scoredFinals: g.finalScores.length, unscoredAcceptedTasks: g.unscoredAcceptedTasks,
+      finalQualityComplete: g.acceptedTasks > 0 && g.unscoredAcceptedTasks === 0,
+      meanFinalScore: mean(g.finalScores), minFinalScore: g.finalScores.length ? Math.min(...g.finalScores) : null,
+      identityComplete: g.identityComplete, ambiguousTasks: g.ambiguousTasks,
+    })).sort((a, b) => a.workflow.localeCompare(b.workflow));
     const baselineRow = workflows.find((g) => g.workflow === baselineName) ?? null;
-    const baselineReady = Boolean(baselineRow && baselineRow.tasks >= minTasks && baselineRow.acceptedTasks > 0 && baselineRow.finalQualityComplete && baselineRow.costComplete && baselineRow.costPerAcceptedTask !== null);
+    const baselineReady = Boolean(baselineRow && baselineRow.tasks >= minTasks && baselineRow.acceptedTasks > 0 && baselineRow.finalQualityComplete && baselineRow.costComplete && baselineRow.costPerAcceptedTask !== null && baselineRow.identityComplete);
     const baselineResult = baselineReady ? baselineRow : null;
     const annotated = workflows.map((g) => {
       const reasons = [];
       if (g.workflow === baselineName) return { ...g, reasons: [], eligible: false };
-      if (!baselineResult) reasons.push(`no ${baselineName} baseline with enough final outcomes, final quality scores and complete money`);
+      if (!baselineResult) reasons.push(`no ${baselineName} baseline with enough final outcomes, final quality scores, complete money and unambiguous cascade identity`);
       if (g.tasks < minTasks) reasons.push(`${g.tasks}/${minTasks} decided tasks`);
       if (g.acceptedTasks === 0) reasons.push('no finally accepted task');
       if (!g.costComplete) reasons.push('total cascade money incomplete');
       if (g.acceptedTasks > 0 && !g.finalQualityComplete) reasons.push('an accepted final result has no quality score');
+      if (!g.identityComplete) reasons.push(`cascade identity ambiguous for ${plural(g.ambiguousTasks, 'task')}`);
       if (baselineResult) {
         if (g.finalAcceptanceRate < baselineResult.finalAcceptanceRate) reasons.push(`final acceptance ${pct(g.acceptedTasks, g.tasks)} below baseline ${pct(baselineResult.acceptedTasks, baselineResult.tasks)}`);
         if (g.finalQualityComplete) {
           if (g.meanFinalScore < baselineResult.meanFinalScore) reasons.push(`mean final quality ${g.meanFinalScore.toFixed(1)} below baseline ${baselineResult.meanFinalScore.toFixed(1)}`);
           if (g.minFinalScore < baselineResult.minFinalScore) reasons.push(`worst final quality ${g.minFinalScore.toFixed(1)} below baseline ${baselineResult.minFinalScore.toFixed(1)}`);
         }
-        if (g.costPerAcceptedTask !== null && g.costPerAcceptedTask >= baselineResult.costPerAcceptedTask) reasons.push(`not cheaper per finally accepted task than baseline (${dollars(g.costPerAcceptedTask)} vs ${dollars(baselineResult.costPerAcceptedTask)})`);
+        if (g.costPerAcceptedTask !== null && !cheaperByMoreThanNoise(g.costPerAcceptedTask, baselineResult.costPerAcceptedTask)) reasons.push(`not cheaper per finally accepted task than baseline (${dollars(g.costPerAcceptedTask)} vs ${dollars(baselineResult.costPerAcceptedTask)})`);
       }
       return { ...g, reasons, eligible: reasons.length === 0 };
     });
@@ -404,11 +425,11 @@ export function evaluateWorkflows(rows, { minTasks = 5, baseline = 'tier1-direct
 export function workflowReportText(result) {
   const { minTasks, classes } = result;
   if (!classes.length) return 'No workflow outcomes recorded for end-to-end comparison.';
-  const out = [`Workflow evidence (at least ${plural(minTasks, 'decided task')} per workflow; complete total money across every decided attempt; scored finally accepted results). Rejected intermediate drafts count as cost, not as final quality. A candidate needs final acceptance, mean final quality and worst final quality at least matching the baseline, with strictly lower cost per finally accepted task. This is sample evidence, not statistical proof or an automatic route change.`];
+  const out = [`Workflow evidence (at least ${plural(minTasks, 'decided task')} per workflow; complete total money across every decided attempt; scored finally accepted results). Rejected intermediate drafts count as cost, not as final quality. A task is finally accepted only when its last decided row is accepted; each task's whole cascade is costed across all of its rows, including stages with another class. A task ID carrying different workflow labels contaminates every workflow it touches and cannot be eligible or a baseline. A candidate needs final acceptance, mean final quality and worst final quality at least matching the baseline, with strictly lower cost per finally accepted task. This is sample evidence, not statistical proof or an automatic route change.`];
   for (const item of classes) {
     const b = item.baseline;
     if (!b) {
-      out.push(`  ${item.class}: no ${result.baseline} baseline clears sample, final-quality and complete-cost gates. No alternative workflow is eligible.`);
+      out.push(`  ${item.class}: no ${result.baseline} baseline clears sample, final-quality, complete-cost and cascade-identity gates. No alternative workflow is eligible.`);
       continue;
     }
     const baselineText = `${workflowLabel(b)} — ${b.acceptedTasks}/${b.tasks} finally accepted (${pct(b.acceptedTasks, b.tasks)}), final score mean ${b.meanFinalScore.toFixed(1)}/100, worst ${b.minFinalScore.toFixed(1)}, ${dollars(b.costPerAcceptedTask)} per finally accepted task across ${b.attempts} decided attempts`;
@@ -421,7 +442,7 @@ export function workflowReportText(result) {
     const c = item.cheapest;
     out.push(`  ${item.class}: baseline ${baselineText} → ${workflowLabel(c)} — ${c.acceptedTasks}/${c.tasks} finally accepted, final score mean ${c.meanFinalScore.toFixed(1)}/100, worst ${c.minFinalScore.toFixed(1)}, ${dollars(c.costPerAcceptedTask)} per finally accepted task across ${c.attempts} decided attempts (${c.restoredTasks} restored after rejection; saves ${pct(b.costPerAcceptedTask - c.costPerAcceptedTask, b.costPerAcceptedTask)} per finally accepted task).`);
   }
-  out.push('Stage acceptance and draft scores are diagnostics, not final quality. Missing cascade money or final scores never count as success.');
+  out.push('Stage acceptance and draft scores are diagnostics, not final quality. Missing cascade money, ambiguous cascade identity or final scores never count as success.');
   return out.join('\n');
 }
 
@@ -461,9 +482,19 @@ export async function economyCommand(args) {
     if (minTasks < 1) throw new Problem('--min-tasks must be at least 1.');
     const days = args.days === undefined ? null : nonNegative(args.days, 'days');
     const since = days === null ? 0 : Date.now() - days * 864e5;
-    let rows = readOutcomes().filter((r) => r.at >= since);
-    if (args.class) rows = rows.filter((r) => (r.class || 'unclassified') === String(args.class).toLowerCase());
-    return workflowReportText(evaluateWorkflows(rows, { minTasks, baseline: args.baseline ?? 'tier1-direct' }));
+    const allRows = readOutcomes();
+    let rows = allRows;
+    if (days !== null) {
+      // A window selects whole cascades: if any row of a task is recent, every row of that task is supplied to the evaluator.
+      const selectedTasks = new Set(allRows.filter((r) => r.at >= since).map((r) => r.task));
+      rows = allRows.filter((r) => selectedTasks.has(r.task));
+    }
+    let result = evaluateWorkflows(rows, { minTasks, baseline: args.baseline ?? 'tier1-direct' });
+    if (args.class) {
+      const wanted = String(args.class).toLowerCase();
+      result = { ...result, classes: result.classes.filter((c) => c.class === wanted) };
+    }
+    return workflowReportText(result);
   }
   if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--class <kind>] [--workflow <id>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
   const days = args.days === undefined ? null : nonNegative(args.days, 'days');

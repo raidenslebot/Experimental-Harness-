@@ -71,7 +71,7 @@ export function readPanel(root) {
 export function harnessBrief(project) {
   if (!project) return '';
   return [
-    `Agnostic Harness is attached to this workspace as "${project.name}".`,
+    `${project.harness || 'Agnostic Harness'} is attached to this workspace as "${project.name}".`,
     'Use the harness_query tool to spend context on purpose:',
     'call "pack" with a specific task before broad discovery; call "find" or "show" for one verified lookup;',
     'call "check" on a draft that cites paths, symbols or quotes; call "learn" only for a proven reusable rule.',

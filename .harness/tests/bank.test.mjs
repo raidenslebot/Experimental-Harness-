@@ -97,3 +97,74 @@ test('two names with one old number: the number and the name both reach the one 
   assert.equal(refusal(send(p, 'n1')), '', 'the number reaches the present holder, not the banked one before');
   assert.equal(refusal(send(p, 'Hermes')), '', 'the name reaches the present holder');
 });
+test('a human-stopped mind stays banked and light after a fresh start, also from another conversation', (t) => {
+  for (const elsewhere of [false, true]) {
+    const p = project(t); call(p, 'Athena'); p.birth('n1', 'manager', 'Athena: work');
+    p.meta('n1', { agentType: 'manager', toolUseId: 'toolu_n1', description: 'Athena: work', stoppedByUser: true });
+    const q = elsewhere ? p.chat('s2') : p, told = JSON.stringify(q.hook('SessionStart', { source: 'startup' }));
+    assert.doesNotMatch(told, /Primed and waiting: Athena|awake again with all they knew: Athena/, `${elsewhere}`);
+    assert.match(refusal(send(q, 'Athena')), /Athena is in the bank\. Wake them first/, `${elsewhere}`);
+    assert.match(ok({ ask: q.ask }, 'arm Athena'), /human stopped Athena by their own hand/, `${elsewhere}`);
+  }
+});
+test('a changed record with the same size and first line replaces the stored copy', (t) => {
+  const p = project(t); lived(p, 'Athena', 'n1'); ok(p, 'bank Athena');
+  const q = p.chat('s2'); ok({ ask: q.ask }, 'arm Athena');
+  const file = q.agentFile('n1'), before = fs.readFileSync(file, 'utf8'), changed = before.replaceAll('under n1', 'under nX');
+  assert.notEqual(changed, before); assert.equal(Buffer.byteLength(changed), Buffer.byteLength(before));
+  fs.writeFileSync(file, changed); ok({ ask: q.ask }, 'bank Athena');
+  const saved = p.read(vault('athena', 'record.jsonl'));
+  assert.match(saved, /under nX/); assert.doesNotMatch(saved, /under n1/);
+});
+test('a restart keeps a mind banked and plants nothing when its live record is gone', (t) => {
+  const p = project(t); lived(p, 'Athena', 'n1'); ok(p, 'bank Athena');
+  const q = p.chat('s2'); ok({ ask: q.ask }, 'arm Athena');
+  p.lines(q.agentFile('n1'), [{ ...step('late', { output_tokens: 5 }, [{ type: 'text', text: 'Athena learned the glass door answer' }]), agentId: 'n1' }]);
+  fs.rmSync(q.agentFile('n1'));
+  const r = p.chat('s3'), told = JSON.stringify(r.hook('SessionStart', { source: 'startup' }));
+  assert.doesNotMatch(told, /Primed and waiting: Athena/);
+  assert.match(told, /Not rearmed[^"]*Athena/); assert.match(told, /wake only that older copy/);
+  assert.equal(fs.existsSync(r.agentFile('n1')), false, 'no older saved copy was planted');
+  assert.match(refusal(send(r, 'Athena')), /Athena is in the bank/);
+  assert.match(refusal(r.hook('PreToolUse', { tool_name: 'Agent', tool_use_id: 'again', tool_input: { subagent_type: 'manager', description: 'Athena: start over', prompt: 'Go.\nChanges: nothing' } })), /in the bank/);
+  assert.doesNotMatch(fs.readFileSync(p.at(vault('athena', 'record.jsonl')), 'utf8'), /glass door answer/);
+});
+test('only tier 1, the mind itself, or a mind leading it may rest it', (t) => {
+  const p = project(t), by = (id) => ({ by: { agent_id: id, agent_type: 'manager' } });
+  p.birth('m1', 'manager', 'Lead one'); p.birth('m2', 'manager', 'Lead two');
+  p.birth('w1', 'worker', 'mine', by('m1')); p.birth('w2', 'worker', 'theirs', by('m2'));
+  const denied = p.ask('rest w2 "not mine"', '', 'w1', 'worker');
+  assert.equal(denied.code, 1, `${denied}`); assert.match(`${denied}`, /Only tier 1/);
+  const anonymous = p.ask('rest w2 "anonymous role only"', '', '', 'worker');
+  assert.equal(anonymous.code, 1, `${anonymous}`); assert.match(`${anonymous}`, /Only tier 1/);
+  assert.equal(p.exists('.harness/state/resting.json'), false, 'a refused hold writes nothing');
+  assert.equal(p.ask('rest w1 "my own step"', '', 'w1', 'worker').code, 0);
+  assert.equal(p.ask('rest w2 "my worker"', '', 'm2', 'manager').code, 0);
+  assert.equal(p.ask('rest w1 "tier one holds"').code, 0);
+  assert.equal(p.ask('rest all "a worker cannot hold everybody"', '', 'w1', 'worker').code, 1);
+});
+test('arm and minds call the saved size a report estimate, not a measured cold replay', (t) => {
+  const p = project(t); lived(p, 'Athena', 'n1'); ok(p, 'bank Athena');
+  const armed = ok(p, 'arm Athena');
+  assert.match(armed, /last reported usage\/estimate \d+ tokens; actual cold replay cost is unmeasured/);
+  assert.doesNotMatch(armed, /tokens to take in once|because it went cold/);
+  assert.match(ok(p, 'minds'), /Athena, manager, primed: plans\..*last reported usage\/estimate \d+ tokens; actual cold replay cost is unmeasured/);
+});
+test('the live roster exposes actual named characters and states without transcript content', (t) => {
+  const p = project(t);
+  lived(p, 'Athena', 'n1', 'manager', 'private transcript detail');
+  call(p, 'Hephaestus', 'worker', 'building');
+  const rows = JSON.parse(ok(p, 'roster'));
+  assert.equal(rows.length, 2);
+  const athena = rows.find((x) => x.name === 'Athena');
+  assert.equal(athena.tier, 'manager');
+  assert.equal(athena.tierNumber, 2);
+  assert.equal(athena.state, 'primed');
+  assert.equal(athena.field, 'plans');
+  assert.equal(athena.personality.who, 'the one who weighs as Athena');
+  assert.equal(athena.personality.drive, 'truth');
+  const hephaestus = rows.find((x) => x.name === 'Hephaestus');
+  assert.equal(hephaestus.tierNumber, 3);
+  assert.equal(hephaestus.state, 'summoned');
+  assert.equal(JSON.stringify(rows).includes('private transcript detail'), false);
+});

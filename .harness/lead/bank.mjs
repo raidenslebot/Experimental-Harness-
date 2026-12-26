@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
 import { change, isSeat, seat, seatOfRecord } from '../core/seats.mjs';
+import { caller } from '../core/call.mjs';
 import { agentFile, agentMeta, follow } from '../core/transcript.mjs';
 import { appendLine, cost, HOME, now, plural, Problem, read, readJson, readLines, short, sleep, STATE, withLock, words, write, writeJson } from '../core/util.mjs';
 import { value } from '../core/values.mjs';
@@ -136,15 +137,26 @@ const spare = (dir) => { let to = dir; for (let n = 2; fs.existsSync(to); n += 1
 function move(from, to) { fs.mkdirSync(path.dirname(to), { recursive: true }); for (let pause = 1; ; pause *= 2) try { fs.renameSync(from, to); return; } catch (e) { if (pause > 1024 || !['EPERM', 'EACCES', 'EBUSY'].includes(e.code)) throw e; sleep(pause); } }
 // The beginning of a record tells whose it is. The number in it changes when a mind moves to another conversation.
 const NUMBER = /"agentId":"([^"]*)"/;
-function beginning(file) { const fd = fs.openSync(file, 'r'); try { const b = Buffer.alloc(4096), text = b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).toString('utf8').split('\n')[0]; return { id: NUMBER.exec(text)?.[1] || '', text: text.replace(NUMBER, '') }; } finally { fs.closeSync(fd); } }
+function beginning(source) {
+  let text;
+  if (Buffer.isBuffer(source)) text = source.subarray(0, 4096).toString('utf8').split('\n')[0];
+  else {
+    const fd = fs.openSync(source, 'r');
+    try { const b = Buffer.alloc(4096); text = b.subarray(0, fs.readSync(fd, b, 0, b.length, 0)).toString('utf8').split('\n')[0]; } finally { fs.closeSync(fd); }
+  }
+  return { id: NUMBER.exec(text)?.[1] || '', text: text.replace(NUMBER, '') };
+}
 const goesOn = (from, to) => { const a = beginning(from).text, b = beginning(to).text, n = Math.min(a.length, b.length) - 40; return n <= 0 ? a === b : a.slice(0, n) === b.slice(0, n); };
 export function keep(name, transcript, id) {
   const from = agentFile(transcript, id), to = path.join(vault(name), 'record.jsonl');
-  if (!fs.existsSync(from)) return 0;
-  const size = fs.statSync(from).size;
+  let content; try { content = fs.readFileSync(from); } catch { return 0; }
+  const size = content.length;
+  let there = false, previous = null;
+  try { const s = fs.statSync(to); there = true; if (s.size === size) previous = fs.readFileSync(to); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const same = !!previous && previous.equals(content);
   // Whoever started anew with only the character has a new record. The one from before stays beside it, whole.
-  if (size && fs.existsSync(to) && !goesOn(to, from)) move(to, path.join(spare(path.join(vault(name), 'earlier', 'life')), 'record.jsonl'));
-  if (!fs.existsSync(to) || fs.statSync(to).size !== size) write(to, fs.readFileSync(from));
+  if (size && there && !same && !goesOn(to, content)) move(to, path.join(spare(path.join(vault(name), 'earlier', 'life')), 'record.jsonl'));
+  if (!same) write(to, content);
   writeJson(path.join(vault(name), 'meta.json'), { ...agentMeta(transcript, id), id });
   return size;
 }
@@ -167,10 +179,12 @@ const freshId = () => `a${[...crypto.getRandomValues(new Uint8Array(8))].map((b)
 export function born(name, who) { note(name, 'born', { id: who.id, session: who.session, transcript: who.transcript }); }
 export const woken = (name) => note(name, 'wake');
 export function reported(m, who, status, text) {
-  const size = keep(m.name, who.transcript, who.id), line = String(text || '').split('\n').find((l) => l.trim()) || '';
-  note(m.name, 'report', { status, text: line, size: follow(agentFile(who.transcript, who.id)).last ? weightOf(follow(agentFile(who.transcript, who.id)).last) : Math.round(size / 4) });
+  const size = keep(m.name, who.transcript, who.id), last = follow(agentFile(who.transcript, who.id)).last, line = String(text || '').split('\n').find((l) => l.trim()) || '';
+  // Last reported step usage, or a bytes/4 estimate. Neither is a measurement of what a cold rearm replays.
+  note(m.name, 'report', { status, text: line, size: last ? weightOf(last) : Math.round(size / 4) });
 }
 const weightOf = (s) => (s ? s.input + s.read + s.write + s.output : 0);
+const usageNote = (m) => `${m.size ? `last reported usage/estimate ${short(m.size)} tokens` : 'no reported usage estimate'}; actual cold replay cost is unmeasured`;
 // A mind that worked without a name gets one, and keeps everything it learned.
 export function adopt(id, name, options, text, who) {
   if (!id || !name) throw new Problem('Write: h adopt <id> "<Name>" --tier <tier> --field "<what they know>", with the character as the text.');
@@ -204,7 +218,7 @@ export const arm = (name, { light } = {}, who = {}) => alone(() => {
   if (!who.transcript) throw new Problem('Arming puts the record into the conversation that asks, and this call came from outside of one.');
   const own = seat(what.meta.id), id = plant(what, who.transcript, !own && fs.existsSync(agentFile(who.transcript, what.meta.id)) ? freshId() : what.meta.id, who.session);
   note(m.name, 'arm', { id, session: who.session, transcript: own?.record || who.transcript });
-  return `${m.name} is awake with everything they knew (${short(m.size || 0)} tokens to take in once, because it went cold). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;
+  return `${m.name} is awake with everything they knew (${usageNote(m)}). Go on with SendMessage to "${m.name}". For a small question a light start is cheaper: h arm ${m.name} --light`;
 });
 export const bank = (name, why = '') => alone(() => {
   const m = mind(name);
@@ -219,7 +233,7 @@ export const bank = (name, why = '') => alone(() => {
   if (!saved) return `${m.name} is in the bank with the character and ${plural(m.reports.length, 'report')} only. What they lived through could not be saved, because the app's record of it is missing. h arm ${m.name} --light starts them from there.`;
   return `${m.name} is in the bank with everything they know. h arm ${m.name} wakes them.`;
 });
-const worth = (list) => list.map((m) => ({ m, v: m.uses * 10 + m.reports.filter((r) => r.status === 'DONE').length * 5 - (Date.now() - (m.last || 0)) / 864e5 })).sort((a, b) => a.v - b.v).map(({ m }) => `${m.name} (${m.tier}, ${m.field}): ${plural(m.uses, 'use')}, last ${m.last ? new Date(m.last).toISOString().slice(0, 10) : 'never'}, ${short(m.size || 0)}`);
+const worth = (list) => list.map((m) => ({ m, v: m.uses * 10 + m.reports.filter((r) => r.status === 'DONE').length * 5 - (Date.now() - (m.last || 0)) / 864e5 })).sort((a, b) => a.v - b.v).map(({ m }) => `${m.name} (${m.tier}, ${m.field}): ${plural(m.uses, 'use')}, last ${m.last ? new Date(m.last).toISOString().slice(0, 10) : 'never'}, ${usageNote(m)}`);
 // What somebody left behind who went into another one belongs there, and moves there now or, if that was cut off, the next time.
 function gather() {
   const all = named();
@@ -261,14 +275,25 @@ export function recall(name, query, { budget } = {}) {
 // If this file is damaged, what the human ended stays ended: the switch and their word that all is done are noted elsewhere.
 const ended = () => fs.existsSync(path.join(STATE, 'off.json')) || !!readJson(path.join(STATE, 'done.json'), {}).ok;
 export const resting = () => readJson(RESTING, {}, () => (ended() ? { all: { why: 'the human ended the work', t: Date.now() } } : {}));
+const tier1 = (w) => !w?.id && !w?.role && !w?.unsure;
+function leads(callerId, id) {
+  for (const seen = new Set(); id && !seen.has(id);) {
+    if (id === callerId) return true;
+    seen.add(id); id = everyone().get(id)?.parent || '';
+  }
+  return false;
+}
 export function rest(name, why, doneAllowed = false) {
+  const by = caller(), broad = tier1(by);
   if (name === 'all') {
+    if (!broad) throw new Problem('Only tier 1 can hold everybody. A mind can rest itself or somebody it leads.');
     if (!doneAllowed) throw new Problem(`Nobody ends everybody's work but the human, and they have to say it ${value('done.times')} times. Fewer tokens need fewer new tasks, not fewer minds.`);
     writeJson(RESTING, { all: { why: why || 'the human said that everybody is done', t: Date.now() } });
     return 'Everybody finishes the step they are in, reports and rests primed. Named minds: h bank <Name> puts them away whole.';
   }
   const m = named().get(slug(name)), id = m?.state === 'awake' ? m.id : name;
   if (!working().has(id)) throw new Problem(`${name} is not at work.`);
+  if (!broad && !leads(by.id, id)) throw new Problem(`Only tier 1, ${m?.name || name} itself, or a mind leading ${m?.name || name} can hold them. Nobody else is rested by this request.`);
   if (!why) throw new Problem('Say why: the mind reads it, finishes its step and reports what is open.');
   writeJson(RESTING, { ...resting(), [id]: { why, t: Date.now() } });
   return `${m?.name || name} finishes the step they are in, reports and rests primed. Nothing they know is lost.`;
@@ -278,16 +303,23 @@ export const clearRest = (id) => { const r = resting(); if (r[id]) { delete r[id
 // After a new start of the app: everybody who was awake comes along, and tier 1 learns who was cut off in the middle.
 export function rearm(who, fresh = false) {
   if (!who.transcript) return '';
-  const back = [], cut = [], details = [], end = (a) => appendLine(ALIVE, { t: Date.now(), what: 'cut', id: a.id, session: a.session });
+  const back = [], cut = [], details = [], missing = [], end = (a) => appendLine(ALIVE, { t: Date.now(), what: 'cut', id: a.id, session: a.session });
   alone(() => {
     // This conversation begins anew, so nobody of it can still be at work, and nobody is about to begin.
     if (fresh) {
       for (const a of working(who.session).values()) {
-        const m = byId(a.id), from = a.transcript || who.transcript, detail = interruptedWork(a, from);
+        const m = byId(a.id), from = a.transcript || who.transcript, meta = agentMeta(from, a.id), humanStopped = !!meta?.stoppedByUser, detail = interruptedWork(a, from);
         end(a);
-        if (m) keep(m.name, from, a.id);
+        if (m) {
+          const saved = keep(m.name, from, a.id);
+          if (humanStopped) { note(m.name, 'bank', { why: 'stopped by the human' }); note(m.name, 'light'); }
+          if (!saved) {
+            if (!humanStopped) note(m.name, 'bank', { why: 'live record missing at restart' });
+            missing.push(m); continue;
+          }
+        }
         if (detail) details.push(detail);
-        else if (!agentMeta(from, a.id)?.stoppedByUser) cut.push(m || { name: a.id, tier: a.role, field: a.task || 'no name' });
+        else if (!humanStopped) cut.push(m || { name: a.id, tier: a.role, field: a.task || 'no name' });
       }
       for (const g of given(who.session).values()) giveBack(g.use, who.session);
     }
@@ -295,16 +327,29 @@ export function rearm(who, fresh = false) {
     for (const m of named().values()) {
       if (m.state !== 'awake' || m.session === who.session) continue;
       const a = all.get(m.id), was = !!a && (a.on || (a.how === 'cut' && !(m.last > a.t)));
-      if (m.transcript) keep(m.name, m.transcript, m.id);
-      const what = held(m); if (!what) continue;
+      const meta = m.transcript ? agentMeta(m.transcript, m.id) : null, humanStopped = !!meta?.stoppedByUser;
       if (a?.on) end(a);
-      if (what.meta.stoppedByUser) { note(m.name, 'bank', { why: 'stopped by the human' }); continue; }
+      if (m.transcript) {
+        const saved = keep(m.name, m.transcript, m.id);
+        if (!saved) {
+          if (humanStopped) { note(m.name, 'bank', { why: 'stopped by the human' }); note(m.name, 'light'); }
+          else note(m.name, 'bank', { why: 'live record missing at restart' });
+          missing.push(m); continue;
+        }
+      }
+      const what = held(m);
+      if (!what) {
+        if (humanStopped) { note(m.name, 'bank', { why: 'stopped by the human' }); note(m.name, 'light'); }
+        else note(m.name, 'bank', { why: 'no saved record at restart' });
+        missing.push(m); continue;
+      }
+      if (humanStopped || what.meta.stoppedByUser) { note(m.name, 'bank', { why: 'stopped by the human' }); note(m.name, 'light'); continue; }
       note(m.name, 'arm', { id: plant(what, who.transcript, what.meta.id, who.session), session: who.session, transcript: seat(what.meta.id)?.record || who.transcript });
       (was ? cut : back).push(m);
     }
   });
   const line = (l) => l.map((m) => `${m.name} (${m.tier}, ${m.field})`).join('; ');
-  return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : '', details.length ? 'Cut off in the middle of their work when the app ended. SendMessage to the name or id to go on, or run h handover <name or id> for the task and work so far.\n' + details.join('\n') : ''].filter(Boolean).join('\n');
+  return [back.length ? `Primed and waiting: ${line(back)}. SendMessage to the name goes on where they stopped.` : '', cut.length ? `Cut off in the middle of their work, and awake again with all they knew: ${line(cut)}. Send each one a message to go on.` : '', details.length ? 'Cut off in the middle of their work when the app ended. SendMessage to the name or id to go on, or run h handover <name or id> for the task and work so far.\n' + details.join('\n') : '', missing.length ? `Not rearmed, because the live record could not be saved: ${line(missing)}. They stay in the bank; no older saved copy was woken. h recall <name> "<words>" only finds what was saved before; h arm <name> would wake only that older copy, so check the app's record first. A light start begins again from the character and recall.` : ''].filter(Boolean).join('\n');
 }
 // Whom the human's stop ended. The app marks those whom tier 1 started itself, and whoever works below them ended with them.
 // Whoever DeepSeek answers is not within the app's reach, so its stop is no word about them: they are held in lead/seats.mjs.
@@ -351,10 +396,30 @@ export function match(task, role) {
   if (least === null) return [];
   return [...named().values()].filter((m) => (!role || m.tier === role) && ['awake', 'banked'].includes(m.state)).map((m) => { const f = words(`${m.field} ${m.reports.map((r) => r.text).join(' ')}`), own = new Set(words(m.field)); return { m, s: [...own].filter((x) => w.has(x)).length / (own.size || 1), f }; }).filter((x) => x.s >= least).sort((a, b) => b.s - a.s).map((x) => x.m);
 }
+// Read-only, provider-neutral roster for live surfaces. Personality lines are
+// the agent's own saved character, not a generated label. No transcript or raw
+// report is exposed here.
+const PERSONA_LINES = new Set(['who', 'drive', 'sees', 'decides', 'refuses', 'craft', 'speaks', 'stuck']);
+export function roster() {
+  const busy = working();
+  return [...named().values()].filter((m) => !['deleted', 'merged'].includes(m.state)).map((m) => {
+    const personality = {};
+    for (const line of soul(m.name).split('\n')) {
+      const at = line.indexOf(':');
+      if (at < 1) continue;
+      const key = line.slice(0, at).trim().toLowerCase();
+      if (PERSONA_LINES.has(key)) personality[key] = line.slice(at + 1).trim().slice(0, 500);
+    }
+    return {
+      name: m.name, tier: m.tier, tierNumber: m.tier === 'manager' ? 2 : 3, field: m.field || '',
+      state: stateOf(m, busy), uses: m.uses || 0, reports: m.reports.length, personality,
+    };
+  }).sort((a, b) => a.tierNumber - b.tierNumber || a.name.localeCompare(b.name));
+}
 export function list() {
   const busy = working(), all = [...named().values()].filter((m) => !['deleted', 'merged'].includes(m.state)), s = slots();
   const every = value('bank.review'), reports = all.reduce((n, m) => n + m.reports.length, 0);
   return [`Tier 2: ${s.manager.used} of ${s.manager.most} slots (${told(s.manager)}). Tier 3: ${s.worker.used} of ${s.worker.most} (${told(s.worker)}). ${value('slots.own')} workers belong to each tier 2 mind, the rest is shared.`,
-    ...all.map((m) => `${m.name}, ${m.tier}, ${stateOf(m, busy)}: ${m.field}. ${plural(m.uses, 'use')}, ${plural(m.reports.length, 'report')}${m.size ? `, knows ${short(m.size)}` : ''}`),
+    ...all.map((m) => `${m.name}, ${m.tier}, ${stateOf(m, busy)}: ${m.field}. ${plural(m.uses, 'use')}, ${plural(m.reports.length, 'report')}${m.size ? `, ${usageNote(m)}` : ''}`),
     every && reports && reports % every === 0 ? 'The bank is due for a review: who should be woken, merged or let go?' : ''].filter(Boolean).join('\n');
 }

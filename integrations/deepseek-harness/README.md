@@ -23,15 +23,42 @@ The package in this checkout was installed into the local `desktop` profile on 2
 | `check` | `text` | Tests a draft's paths, symbols and quotes against the files |
 | `learn` | `rule`, `id`, `when`, `proof`, optional `scope` | Stores a proven reusable rule; default is project-local `user` |
 | `now` | — | The current handover for a new or resumed session |
+| `balance` | — | Native DSH action: reads the signed-in DeepSeek account's live wallet balances; it does not launch `h` |
 
 The bridge starts `h.mjs` directly as a child process (no shell), with a timeout, abort support, bounded output and `HARNESS_BRIDGE=dsh`. Project-private data stays under that project's `.harness`.
 
+`balance` is the one native account action rather than a project query. The Host calls DSH's authenticated `deepseekAccount.getBalance` with normal client metadata and returns the topped-up and granted wallet amounts in their reported currencies. It never reads credentials or returns tokens. Signed-out, unavailable, failed and thrown lookups report plainly that no live amount is available; they never become a zero balance. The result is live tool output only, not written into project usage records.
+
 ## What the user gets
 
-- A live **Agnostic Harness** pill in the DSH composer dock for attached sessions, with project name, total tokens and cache-hit share. No pill appears in an ordinary project.
-- Pressing the pill opens the project goal, this session's input/cache/output/call accounting, and live manager/worker/bank activity from `.harness/state/panel.json`.
-- When `harness_query` has been used, the expanded view also shows its cumulative call count, returned characters and failures for this session.
-- English and Simplified Chinese labels registered through DSH's locale service; colours come from DSH theme tokens.
+- **Primary: a live Agents control in the Session header.** It registers at `conversation.session.header.utilities` with its own id `agnostic-harness-agents` and order `-20`, beside the built-in utilities. It does not replace the built-in DSH subagent panel or navigation. The control renders only while the requested Session is attached.
+- The trigger is a compact pill with an original three-node, three-orbit mark, the localized label `Agents`, and an active/total count. The orbit turns subtly only while a DSH Agent is running or a named Harness mind is working. Clicking opens a portalled dialog anchored to the trigger; it closes on Escape, outside pointer input, or Session disposal. The dialog uses only DSH theme tokens (plus transparent/`color-mix` derivatives and neutral black shadow alpha), supports `prefers-reduced-motion`, and scrolls within the viewport for many agents.
+- **Three Tiers, from live topology only.** Tier 1 *Judgment* (Lead) contains attached DSH Agents at depth 0. Tier 2 *Orchestration* (Managers) contains also every non-root Agent with at least one live attached descendant. Tier 3 *Execution* (Workers) contains every other non-root Agent, including a direct child of the lead with no children of its own. Named Agnostic Harness minds from `h roster` join Tier 2 when `tier` is `manager`, and Tier 3 when `worker`, `artist` or `dreamer`. Tier 1 never gains a named mind.
+- **Named minds are real, or honestly unavailable.** The expanded tier shows each named mind's real name, field, state and a short line from its persona (`drive`, else `who`). DSH rows show a shortened opaque id, status dot/label, origin, attach source and (outside Tier 1) the parent's shortened id. A missing/failed `h roster` shows `Named Harness roster unavailable` (or a loading line); it never becomes an empty claim or invented rows. Tier buttons summarize real counts such as `1 running · 1 working`; an empty tier says `No Tier 2 agents are active` only when the named roster is known.
+- Opening a Tier expands only that Tier; clicking it again collapses it. The default is Tier 1 when it has agents, otherwise the first non-empty Tier. Counts include both live DSH Agents and non-banked named minds.
+- **Preserved: the composer dock.** An attached Session still shows the **Agnostic Harness** pill with project name, total tokens and cache-hit share, plus the existing details: goal, this Session's input/cache/output/call accounting, `harness_query` usage, and panel manager/worker/bank activity. Header and dock share one `GET /api/agnostic-harness/state` polling loop per Session (3 s, only while the document is visible); a transient failure keeps the last healthy reading and an explicit non-OK response clears it. Both release timers and document listeners on unmount.
+- English and Simplified Chinese labels are registered through DSH's locale service with matching key sets.
+
+## Live state and agent data
+
+`GET /api/agnostic-harness/state?sessionId=<id>` remains authenticated (`auth: 'required'`, `cache-control: no-store`; GET/HEAD only). Its JSON is:
+
+```
+{
+  version: 1, generatedAt: <ms>,
+  attached: [ <existing public entry> + agent: { id, parentId, depth, origin, status } ],
+  roster:   [ { id, parentId, depth, origin, status, source } ],
+  namedRoster: {
+    status: 'loading' | 'ready' | 'unavailable', updatedAt: <ms|null>,
+    agents: [ { name, tier, tierNumber, field, state, uses, reports, personality: { who, drive }, source: 'h-roster' } ]
+  }
+}
+```
+
+- `attached` is unchanged in scope: with a `sessionId`, only that attached entry (or none); without one, every attached entry. `agent` is read at attach from `session.header.parentSession`, `delegationDepth`, `origin` and `agent.status`. Invalid ids/origins become `null`, a non-negative integer depth is kept (otherwise `0`), and status is `idle`, `running` or `unknown`.
+- `roster` with a `sessionId` contains only currently attached DSH Agents whose normalized project root equals the requested attached entry's root; an unattached request returns `[]`. Without a `sessionId`, it contains every attached Agent. It is sorted by id. `parentId` is the header's parent session id when it is a safe opaque string; `depth` comes from `delegationDepth`; `origin` must be a short `[A-Za-z0-9._:-]` token; `status` follows `agent/status`; `source` is the bridge attach source. The Agent list is updated on `agent/status` and removed on `agent/disposed`. Prompts, messages, tasks, credentials, project paths and raw headers are never included.
+- `namedRoster` is read only for the requested attached entry, using the project's own `h.mjs roster` (argv `['roster']`, no shell) and parsing its JSON stdout. Arrays and objects carrying `rows`, `roster`, `agents` or `minds` arrays are accepted. Only `manager`, `worker`, `artist` and `dreamer` tiers survive; `state: 'banked'` and unrecognized tiers are dropped. `tierNumber` is derived from the tier (`manager` -> 2, others -> 3); `state` is `working`, `primed`, `summoned` or `unknown`; `uses` is a non-negative integer; `reports` is a short string; `personality` keeps only bounded `who` and `drive` strings. Every row carries `source: 'h-roster'`.
+- The command is cached per project root for `rosterCacheMs`, never overlaps itself, and refreshes in the background: a stale cached reading is served while the new one runs, so the route and model calls never wait on it. A first read reports `loading`; a failure or invalid JSON reports `unavailable` with no agents and is cached briefly too. Unrecognized fields are discarded. Without a requested attached entry (or with `namedRoster: false`) the status is `unavailable`.
 
 ## Accounting
 
@@ -63,6 +90,11 @@ Override the row's config in the profile:
 | `captureAttempts` | `true` | Append one economy attempt at each attached turn boundary that observed calls |
 | `commandTimeoutMs` | `20000` | One `h` command's timeout |
 | `maxOutputChars` | `12000` | Tool-result cap returned to the model |
+| `namedRoster` | `true` | Read non-banked named Harness minds from the project's read-only `h roster` command |
+| `rosterCacheMs` | `5000` | How long a `h roster` reading (including a failure) is reused before background refresh |
+| `rosterTimeoutMs` | `4000` | Timeout for one `h roster` child process |
+| `dshVersion` | `0.3.0-rc.5` | Client version sent with the native account balance query; match the running Host |
+| `locale` | `en-US` | Client locale metadata for the balance query |
 | `nodeExecutable` | running executable | Runs `h.mjs` as Node; Desktop reuses its Electron executable |
 
 ## Test
@@ -71,8 +103,8 @@ Override the row's config in the profile:
 node --test integrations/deepseek-harness/tests/bridge.test.mjs
 ```
 
-`tests/bridge.test.mjs` covers manifest/resources, browser registration, root discovery, Agent scoping, allowlist, disposal, tool validation and bounds, privacy-preserving lookup telemetry and shape, real child-process `h` execution, stream pass-through, usage persistence, turn-boundary attempt capture and per-turn lookup/usage delta reset, failure handling, and hostile/missing panel values. `.harness/tests/dsh-bridge.test.mjs` includes the same tests in the core suite.
+`tests/bridge.test.mjs` covers manifest/resources, browser registration (dock plus header utility), dictionary parity, topology tiers, a lightweight hook-runtime render of the header menu (open, tier selection, DSH and named rows, empty/unavailable/loading states), root discovery, Agent scoping, allowlist, disposal, tool validation and bounds, privacy-preserving lookup telemetry and shape, real child-process `h` execution, stream pass-through, usage persistence, turn-boundary attempt capture and per-turn lookup/usage delta reset, same-root DSH roster metadata/status/disposal, read-only named roster filtering/caching/refresh/failure, failure handling, and hostile/missing panel values. `.harness/tests/dsh-bridge.test.mjs` includes the same tests in the core suite.
 
 ## Current boundary
 
-Version 0.1.0 is the transport and observation layer. It captures attempts and usage, but does **not** yet assign a verdict, override model selection, enforce a spend budget, or force a verification retry before a turn closes. Those are separate, measurable policies for the tier-economy layer; claiming them here would be false. Visual verification in the running desktop window remains outstanding because Screen access was not granted; live DSH Slot inspection confirms the composer entry is active.
+Version 0.1.0 is the transport and observation layer. It captures attempts and usage, but does **not** yet assign a verdict, override model selection, enforce a spend budget, or force a verification retry before a turn closes. Those are separate, measurable policies for the tier-economy layer; claiming them here would be false. The header agent menu and named-mind reading are verified by Node tests, installed-source contract inspection, and the real `h roster` command. The live screenshot showed the new header `Agents` control; full pointer/keyboard interaction, counts and layout are not verified. Branding comes from the instance's own harness identity, not the generic core name. **Known UX gap:** the composer-dock pill still opens only the compact text status. The required full-window status workspace with the 3D spatial web is not implemented. Tier 1.5 parent-lead → led-project and workspace/folder continuity must be represented before that spatial view is complete; the current header menu is local live topology plus named minds, not the full cross-project graph. Built-in DSH panels and subagent navigation remain intact. The temporary live probe was restored to probation and its test-only RimWorld telemetry removed.

@@ -357,37 +357,37 @@ test('workflow evidence allows cheap imperfect drafts when recovered final resul
   // Each draft is rejected: only 50% stage acceptance and no final score. Paying
   // for every draft plus the repair still beats direct generation.
   for (const [i, derived, final] of [[1, 91, 93], [2, 93, 94], [3, 95, 96]]) {
-    add('draft_then_repair', `task-${i}`, 3, 'cheap', 'rejected', final - 20, 0.001, 300);
-    add('draft_then_repair', `task-${i}`, 1, 'strong', 'accepted', derived, 0.04, 2000);
+    add('draft_then_repair', `draft-repair-${i}`, 3, 'cheap', 'rejected', final - 20, 0.001, 300);
+    add('draft_then_repair', `draft-repair-${i}`, 1, 'strong', 'accepted', derived, 0.04, 2000);
   }
   // A lower draft score is irrelevant if the delivered result clears every final
   // quality gate; stage scores are deliberately not used by the evaluator.
   for (const [i, score] of [[1, 90], [2, 92], [3, 94]]) {
-    add('quality_floor', `task-${i}`, 3, 'cheap', 'rejected', 1, 0.001, 300);
-    add('quality_floor', `task-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
+    add('quality_floor', `quality-floor-${i}`, 3, 'cheap', 'rejected', 1, 0.001, 300);
+    add('quality_floor', `quality-floor-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
   }
   for (const [i, score] of [[1, 89], [2, 94], [3, 95]]) {
-    add('weak_tail', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
-    add('weak_tail', `task-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
+    add('weak_tail', `weak-tail-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    add('weak_tail', `weak-tail-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
   }
   for (const [i, score] of [[1, 90], [2, 91], [3, 93]]) {
-    add('weaker_mean', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
-    add('weaker_mean', `task-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
+    add('weaker_mean', `weaker-mean-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    add('weaker_mean', `weaker-mean-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
   }
   // One task never reaches final acceptance. Its rejected draft's cheap cost
   // cannot hide the missing delivered result.
   for (const i of [1, 2, 3]) {
-    add('unrecovered', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
-    if (i < 3) add('unrecovered', `task-${i}`, 1, 'strong', 'accepted', 95, 0.04, 2000);
+    add('unrecovered', `unrecovered-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    if (i < 3) add('unrecovered', `unrecovered-${i}`, 1, 'strong', 'accepted', 95, 0.04, 2000);
   }
   // A missing price on any rejected stage makes total cascade money unknown.
   for (const i of [1, 2, 3]) {
-    add('unpriced_draft', `task-${i}`, 3, 'cheap', 'rejected', 40, i === 3 ? null : 0.001, 300);
-    add('unpriced_draft', `task-${i}`, 1, 'strong', 'accepted', 95, 0.04, 2000);
+    add('unpriced_draft', `unpriced-draft-${i}`, 3, 'cheap', 'rejected', 40, i === 3 ? null : 0.001, 300);
+    add('unpriced_draft', `unpriced-draft-${i}`, 1, 'strong', 'accepted', 95, 0.04, 2000);
   }
   for (const [i, score] of [[1, 95], [2, 96], [3, 97]]) {
-    add('premium_repair', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
-    add('premium_repair', `task-${i}`, 1, 'strong', 'accepted', score, 0.12, 2000);
+    add('premium_repair', `premium-repair-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    add('premium_repair', `premium-repair-${i}`, 1, 'strong', 'accepted', score, 0.12, 2000);
   }
 
   const result = evaluateWorkflows(rows, { minTasks: 3, baseline: 'Tier1-Direct' });
@@ -482,5 +482,163 @@ test('the CLI records a normalized workflow label and reports a cheaper recovere
   assert.match(`${report}`, /3\/3 finally accepted, final score mean 94\.0\/100, worst 93\.0, \$0\.041 per finally accepted task across 6 decided attempts \(3 restored after rejection; saves 59% per finally accepted task\)/);
   assert.equal(p.h(['economy', 'workflows', '--min-tasks', '0']).code, 1);
   assert.equal(p.h(['economy', 'record', 'bad-wf', '--tier', '3', '--model', 'm', '--result', 'accepted', '--workflow', 'bad workflow']).code, 1);
+  assert.equal(p.errors(), '');
+});
+
+test('workflow evidence grades only terminal verdicts and counts only true recoveries as restored', () => {
+  const mk = (workflow, task, result, score, usd) => ({ task, class: 'edit', workflow, tier: result === 'accepted' ? 1 : 3, provider: 'lab', model: result === 'accepted' ? 'strong' : 'cheap', result, score, usd, usage: { totalTokens: 100 } });
+  const rows = [
+    mk('tier1-direct', 'base', 'accepted', 95, 0.1),
+    mk('cascade', 'revoked', 'accepted', 96, 0.04),
+    mk('cascade', 'revoked', 'rejected', 30, 0.005),
+    mk('cascade', 'reinstated', 'rejected', 40, 0.001),
+    mk('cascade', 'reinstated', 'accepted', 95, 0.04),
+    mk('cascade', 'reinstated', 'rejected', 30, 0.005),
+    mk('cascade', 'recovered', 'rejected', 40, 0.001),
+    mk('cascade', 'recovered', 'accepted', 94, 0.04),
+  ];
+  const result = evaluateWorkflows(rows, { minTasks: 1 });
+  const w = result.classes[0].workflows.find((g) => g.workflow === 'cascade');
+  assert.equal(w.tasks, 3);
+  assert.equal(w.attempts, 7);
+  assert.equal(w.acceptedAttempts, 3, 'superseded acceptances remain diagnostic attempts');
+  assert.equal(w.rejectedAttempts, 4);
+  assert.equal(w.acceptedTasks, 1, 'only the terminal acceptance of recovered is final');
+  assert.equal(w.restoredTasks, 1, 'revoked and reinstated reject their later attempts');
+  assert.equal(w.scoredFinals, 1);
+  assert.equal(w.meanFinalScore, 94, 'earlier accepted scores 96 and 95 are not final quality');
+  assert.equal(w.minFinalScore, 94);
+  assert.equal(w.finalAcceptanceRate, 1 / 3);
+  assert.equal(w.eligible, false);
+  assert.match(w.reasons.join('; '), /final acceptance 33\.3% below baseline 100%/);
+  const text = workflowReportText(result);
+  assert.match(text, /last decided row is accepted/);
+  assert.match(text, /whole cascade is costed across all of its rows/);
+});
+
+test('workflow evidence costs every stage across classes and refuses ambiguous cross-workflow task IDs', () => {
+  const mk = (workflow, task, result, score, usd, cls = 'edit') => ({ task, class: cls, workflow, tier: result === 'accepted' ? 1 : 3, provider: 'lab', model: result === 'accepted' ? 'strong' : 'cheap', result, score, usd, usage: { totalTokens: 100 } });
+  const baseline = () => mk('tier1-direct', 'base', 'accepted', 95, 0.1);
+
+  const mixed = evaluateWorkflows([
+    baseline(),
+    mk('cascade', 'mixed-class', 'rejected', 40, 0.5, 'drafting'),
+    mk('cascade', 'mixed-class', 'accepted', 95, 0.04, 'edit'),
+  ], { minTasks: 1 });
+  assert.deepEqual(mixed.classes.map((c) => c.class), ['edit'], 'the terminal row assigns the cascade class');
+  const mw = mixed.classes[0].workflows.find((g) => g.workflow === 'cascade');
+  assert.equal(mw.tasks, 1);
+  assert.equal(mw.attempts, 2);
+  assert.equal(mw.acceptedAttempts, 1);
+  assert.equal(mw.rejectedAttempts, 1);
+  assert.equal(mw.restoredTasks, 1);
+  assert.equal(mw.costComplete, true);
+  assert.ok(Math.abs(mw.totalUsd - 0.54) < 1e-12, 'the drafting-class draft remains in the edit cascade cost');
+  assert.ok(Math.abs(mw.costPerAcceptedTask - 0.54) < 1e-12);
+  assert.equal(mw.identityComplete, true);
+  assert.equal(mw.ambiguousTasks, 0);
+  assert.equal(mw.eligible, false);
+  assert.match(mw.reasons.join('; '), /not cheaper per finally accepted task than baseline/);
+
+  const orphaned = evaluateWorkflows([
+    baseline(),
+    mk(undefined, 'orphan', 'rejected', 40, null, 'edit'),
+    mk('cascade', 'orphan', 'accepted', 95, 0.04, 'edit'),
+  ], { minTasks: 1 });
+  for (const name of ['cascade', 'unlabelled']) {
+    const w = orphaned.classes[0].workflows.find((g) => g.workflow === name);
+    assert.ok(w, `${name} stats exist`);
+    assert.equal(w.tasks, 1);
+    assert.equal(w.attempts, 2, 'all rows of the ambiguous task appear in every workflow it touches');
+    assert.equal(w.acceptedTasks, 1);
+    assert.equal(w.restoredTasks, 1);
+    assert.equal(w.costComplete, false);
+    assert.equal(w.totalUsd, null);
+    assert.equal(w.identityComplete, false);
+    assert.equal(w.ambiguousTasks, 1);
+    assert.equal(w.eligible, false);
+    assert.match(w.reasons.join('; '), /total cascade money incomplete/);
+    assert.match(w.reasons.join('; '), /cascade identity ambiguous for 1 task/);
+  }
+
+  const contaminated = evaluateWorkflows([
+    mk('tier1-direct', 'shared-id', 'rejected', 40, 1),
+    mk('cascade', 'shared-id', 'accepted', 96, 0.04),
+  ], { minTasks: 1 });
+  assert.equal(contaminated.classes[0].baseline, null, 'a contaminated workflow cannot be a baseline');
+  assert.equal(contaminated.classes[0].status, 'no-verified-baseline');
+  for (const name of ['tier1-direct', 'cascade']) {
+    const w = contaminated.classes[0].workflows.find((g) => g.workflow === name);
+    assert.equal(w.attempts, 2);
+    assert.equal(w.identityComplete, false);
+    assert.equal(w.ambiguousTasks, 1);
+    assert.ok(Math.abs(w.totalUsd - 1.04) < 1e-12, 'every row cost is charged in every touched workflow');
+  }
+});
+
+test('workflow evidence treats binary-float-equal money as equal while zero and real savings stay eligible', () => {
+  const mk = (workflow, task, result, score, usd) => ({ task, class: 'edit', workflow, tier: result === 'accepted' ? 1 : 3, provider: 'lab', model: result === 'accepted' ? 'strong' : 'cheap', result, score, usd, usage: { totalTokens: 100 } });
+  const rows = [
+    mk('tier1-direct', 'b1', 'accepted', 95, 0.1),
+    mk('tier1-direct', 'b2', 'accepted', 95, 0.1),
+    mk('tier1-direct', 'b3', 'accepted', 95, 0.1),
+    mk('cascade', 'equal', 'rejected', 40, 0.05),
+    mk('cascade', 'equal', 'accepted', 95, 0.05),
+    mk('zero_cost', 'free', 'rejected', 40, 0),
+    mk('zero_cost', 'free', 'accepted', 95, 0),
+  ];
+  const result = evaluateWorkflows(rows, { minTasks: 1 });
+  const item = result.classes[0];
+  const equal = item.workflows.find((g) => g.workflow === 'cascade');
+  const free = item.workflows.find((g) => g.workflow === 'zero_cost');
+  assert.equal(equal.costPerAcceptedTask, 0.1);
+  assert.equal(item.baseline.totalUsd, 0.1 + 0.1 + 0.1, 'actual accumulated costs are not rounded for reporting');
+  assert.equal(equal.eligible, false);
+  assert.match(equal.reasons.join('; '), /not cheaper per finally accepted task than baseline \(\$0\.100 vs \$0\.100\)/);
+  assert.equal(free.costPerAcceptedTask, 0);
+  assert.equal(free.eligible, true, 'zero cost is a real saving');
+  assert.deepEqual(item.eligible.map((g) => g.workflow), ['zero_cost']);
+  const text = workflowReportText(result);
+  assert.match(text, /→ workflow zero_cost/);
+  assert.doesNotMatch(text, /saves 0%/);
+
+  const routes = evaluateRoutes([
+    { task: 'rb1', class: 'route-money', tier: 1, provider: 'lab', model: 'strong', result: 'accepted', score: 95, usd: 0.1, usage: { totalTokens: 100 } },
+    { task: 'rb2', class: 'route-money', tier: 1, provider: 'lab', model: 'strong', result: 'accepted', score: 95, usd: 0.1, usage: { totalTokens: 100 } },
+    { task: 'rb3', class: 'route-money', tier: 1, provider: 'lab', model: 'strong', result: 'accepted', score: 95, usd: 0.1, usage: { totalTokens: 100 } },
+    { task: 'rc1', class: 'route-money', tier: 3, provider: 'lab', model: 'cheap', result: 'accepted', score: 95, usd: 0.05, usage: { totalTokens: 100 } },
+    { task: 'rc2', class: 'route-money', tier: 3, provider: 'lab', model: 'cheap', result: 'accepted', score: 95, usd: 0.05, usage: { totalTokens: 100 } },
+  ], { minAttempts: 2 });
+  const route = routes.classes[0].routes.find((g) => g.tier === 3);
+  assert.equal(route.costPerAccepted, 0.05);
+  assert.equal(route.eligible, true, 'real route savings remain eligible');
+  const equalRoute = evaluateRoutes([
+    ...rows.slice(0, 3).map((r) => ({ ...r, class: 'route-equal' })),
+    { task: 're1', class: 'route-equal', tier: 3, provider: 'lab', model: 'cheap', result: 'accepted', score: 95, usd: 0.1, usage: { totalTokens: 100 } },
+    { task: 're2', class: 'route-equal', tier: 3, provider: 'lab', model: 'cheap', result: 'accepted', score: 95, usd: 0.1, usage: { totalTokens: 100 } },
+  ], { minAttempts: 2 });
+  const equalCandidate = equalRoute.classes[0].routes.find((g) => g.tier === 3);
+  assert.equal(equalCandidate.costPerAccepted, 0.1);
+  assert.equal(equalCandidate.eligible, false);
+  assert.match(equalCandidate.reasons.join('; '), /not cheaper per accepted task than baseline/);
+});
+
+test('the CLI time window selects whole workflow cascades, including an old unpriced rejected draft', async (t) => {
+  const p = project(t);
+  await recordOutcome({
+    task: 'c1', tier: 3, provider: 'lab', model: 'cheap', class: 'edit', workflow: 'cascade', result: 'rejected', score: 40, tokens: 100,
+  }, { state: p.at('.harness/state'), at: Date.now() - 8 * 864e5 });
+  const record = (task, tier, model, result, score, usd, workflow) => {
+    const r = p.h(['economy', 'record', task, '--tier', `${tier}`, '--provider', 'lab', '--model', model, '--class', 'edit', '--workflow', workflow, '--result', result, '--score', `${score}`, '--tokens', '100', '--usd', `${usd}`]);
+    assert.equal(r.code, 0, `${r}`);
+    return r;
+  };
+  record('base', 1, 'strong', 'accepted', 95, 0.1, 'tier1-direct');
+  record('c1', 1, 'strong', 'accepted', 95, 0.04, 'cascade');
+
+  const recent = p.h(['economy', 'workflows', '--class', 'edit', '--min-tasks', '1', '--days', '7']);
+  assert.equal(recent.code, 0, `${recent}`);
+  assert.match(`${recent}`, /workflow cascade \(total cascade money incomplete\)/, 'the rejected draft from eight days ago remains in the cascade');
+  assert.doesNotMatch(`${recent}`, /→ workflow cascade/);
   assert.equal(p.errors(), '');
 });

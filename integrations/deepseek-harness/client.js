@@ -3,8 +3,9 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react');
     const h = React.createElement;
-    const { useEffect, useState, useCallback } = React;
+    const { useEffect, useState, useCallback, useRef, useId } = React;
     const ENDPOINT = '/api/agnostic-harness/state';
+    const POLL_MS = 3000;
 
     const dictionaries = {
       en: {
@@ -19,6 +20,26 @@ window.__ModuleLoader__.load({
         lookups: 'Harness lookups', lookupValue: '{calls} calls · {chars} characters returned', failed: '{n} failed',
         noUsage: 'No model calls recorded for this session yet.',
         open: 'Show Agnostic Harness details', close: 'Hide Agnostic Harness details',
+        agents: 'Agents', agentsTitle: 'Live agents', agentsBrand: 'AGNOSTIC HARNESS',
+        agentsNote: 'Non-banked · live in this workspace', agentsDialog: 'Live agents by tier',
+        agentsTrigger: 'Agents — {running} running of {total} live',
+        agentsTriggerPartial: 'Agents — {running} running · {total} DSH live · named roster unavailable',
+        agentsLivePartial: '{n} DSH live',
+        agentsRunning: '{n} running', agentsIdle: '{n} idle', agentsUnknown: '{n} unknown',
+        agentsNone: 'No live agents', agentsLive: '{n} live',
+        agentsTier1: 'Judgment', agentsTier2: 'Orchestration', agentsTier3: 'Execution',
+        agentsRole1: 'Lead', agentsRole2: 'Managers', agentsRole3: 'Workers',
+        agentsTierButton: 'Tier {n}, {title}: {summary}, {count} live',
+        agentsTierGroup: '{title} agents', agentsEmpty: 'No Tier {n} agents are active',
+        agentsAgent: '{status} agent {id}', agentsOrigin: 'origin {value}',
+        agentsSource: 'source {value}', agentsReportsTo: 'reports to {id}',
+        agentsStatusRunning: 'Running', agentsStatusIdle: 'Idle', agentsStatusUnknown: 'Status unknown',
+        namedWorking: '{n} working', namedPrimed: '{n} primed', namedSummoned: '{n} summoned',
+        namedGroup: 'Named Harness minds · {n}', namedLoading: 'Reading the named Harness roster…',
+        namedUnavailable: 'Named Harness roster unavailable',
+        namedLoadingShort: 'Reading named roster…', namedUnavailableShort: 'Named roster unavailable',
+        agentsTierButtonPartial: 'Tier {n}, {title}: {summary}, {count} known live',
+        namedStateWorking: 'Working', namedStatePrimed: 'Primed', namedStateSummoned: 'Summoned',
       },
       zh: {
         bridge: 'Agnostic Harness', active: '运行中', paused: '已暂停',
@@ -32,6 +53,26 @@ window.__ModuleLoader__.load({
         lookups: 'Harness 查询', lookupValue: '{calls} 次调用 · 返回 {chars} 字符', failed: '{n} 次失败',
         noUsage: '本次会话尚未记录模型调用。',
         open: '显示 Agnostic Harness 详情', close: '隐藏 Agnostic Harness 详情',
+        agents: '智能体', agentsTitle: '实时智能体', agentsBrand: 'AGNOSTIC HARNESS',
+        agentsNote: '未入库 · 在此工作区实时运行', agentsDialog: '按层级查看实时智能体',
+        agentsTrigger: '智能体 — {total} 个实时中 {running} 个运行中',
+        agentsTriggerPartial: '智能体 — {running} 个运行中 · {total} 个 DSH 实时 · 具名名册不可用',
+        agentsLivePartial: '{n} 个 DSH 实时',
+        agentsRunning: '{n} 个运行中', agentsIdle: '{n} 个空闲', agentsUnknown: '{n} 个状态未知',
+        agentsNone: '暂无实时智能体', agentsLive: '{n} 个实时',
+        agentsTier1: '判断', agentsTier2: '编排', agentsTier3: '执行',
+        agentsRole1: '主导', agentsRole2: '管理者', agentsRole3: '工作者',
+        agentsTierButton: '第 {n} 层，{title}：{summary}，{count} 个实时',
+        agentsTierGroup: '{title}智能体', agentsEmpty: '第 {n} 层暂无活跃的智能体',
+        agentsAgent: '{status}智能体 {id}', agentsOrigin: '来源类型 {value}',
+        agentsSource: '接入方式 {value}', agentsReportsTo: '汇报给 {id}',
+        agentsStatusRunning: '运行中', agentsStatusIdle: '空闲', agentsStatusUnknown: '状态未知',
+        namedWorking: '{n} 个工作中', namedPrimed: '{n} 个待命', namedSummoned: '{n} 个已应召',
+        namedGroup: '具名 Harness 成员 · {n}', namedLoading: '正在读取具名 Harness 名册…',
+        namedUnavailable: '具名 Harness 名册暂不可用',
+        namedLoadingShort: '正在读取具名名册…', namedUnavailableShort: '具名名册不可用',
+        agentsTierButtonPartial: '第 {n} 层，{title}：{summary}，已知 {count} 个实时',
+        namedStateWorking: '工作中', namedStatePrimed: '待命', namedStateSummoned: '已应召',
       },
     };
 
@@ -43,37 +84,110 @@ window.__ModuleLoader__.load({
       return String(Math.round(n));
     }
     const fill = (template, values) => template.replace(/\{(\w+)\}/g, (_, key) => values[key] ?? '');
+    const compareId = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
-    function HarnessDock({ sessionId, t }) {
-      const [entry, setEntry] = useState(null);
-      const [open, setOpen] = useState(false);
-      const [hover, setHover] = useState(false);
-      const toggle = useCallback(() => setOpen((v) => !v), []);
-
+    // One polling loop per requested session feeds both the composer dock and the
+    // Session-header agent menu. The last good reading survives a transient fetch
+    // failure; an explicit non-OK response clears it.
+    const stores = new Map();
+    function normalizeRoster(raw) {
+      if (!Array.isArray(raw)) return [];
+      const seen = new Set();
+      const list = [];
+      for (const item of raw) {
+        if (!item || typeof item.id !== 'string' || !item.id || seen.has(item.id)) continue;
+        seen.add(item.id);
+        list.push({
+          id: item.id,
+          parentId: typeof item.parentId === 'string' && item.parentId ? item.parentId : null,
+          depth: Number.isInteger(item.depth) && item.depth >= 0 ? item.depth : 0,
+          origin: typeof item.origin === 'string' ? item.origin.slice(0, 32) : null,
+          status: item.status === 'running' || item.status === 'idle' ? item.status : 'unknown',
+          source: typeof item.source === 'string' ? item.source.slice(0, 32) : null,
+        });
+      }
+      return list;
+    }
+    function normalizePayload(payload) {
+      const attached = payload && Array.isArray(payload.attached) ? payload.attached : [];
+      const namedRoster = payload && payload.namedRoster && typeof payload.namedRoster === 'object' ? payload.namedRoster : null;
+      return { attached, roster: normalizeRoster(payload && payload.roster), namedRoster };
+    }
+    function normalizeNamed(raw) {
+      const status = raw && (raw.status === 'ready' || raw.status === 'loading' || raw.status === 'unavailable') ? raw.status : 'unavailable';
+      const list = [];
+      if (status === 'ready' && raw && Array.isArray(raw.agents)) {
+        for (const row of raw.agents) {
+          if (!row || typeof row.name !== 'string' || !row.name.trim()) continue;
+          if (!['manager', 'worker', 'artist', 'dreamer'].includes(row.tier) || row.state === 'banked') continue;
+          const persona = row.personality && typeof row.personality === 'object' ? row.personality : {};
+          list.push({
+            name: row.name.trim().slice(0, 120), tier: row.tier, tierNumber: row.tier === 'manager' ? 2 : 3,
+            field: typeof row.field === 'string' ? row.field.slice(0, 120) : '',
+            state: ['working', 'primed', 'summoned'].includes(row.state) ? row.state : 'unknown',
+            who: typeof persona.who === 'string' ? persona.who.slice(0, 160) : '',
+            drive: typeof persona.drive === 'string' ? persona.drive.slice(0, 160) : '',
+            source: typeof row.source === 'string' ? row.source.slice(0, 32) : 'h-roster',
+          });
+        }
+        const rank = { working: 0, summoned: 1, primed: 2, unknown: 3 };
+        list.sort((a, b) => (rank[a.state] - rank[b.state]) || compareId(a.name, b.name));
+      }
+      return { status, agents: list };
+    }
+    function useHarnessPayload(sessionId) {
+      const [payload, setPayload] = useState(null);
       useEffect(() => {
-        if (!sessionId) { setEntry(null); return undefined; }
-        let live = true;
-        let pending = false;
+        if (!sessionId || typeof fetch !== 'function') { setPayload(null); return undefined; }
+        let store = stores.get(sessionId);
+        if (!store) { store = { payload: null, listeners: new Set(), timer: null, pending: false }; stores.set(sessionId, store); }
+        const listener = (value) => setPayload(value);
+        store.listeners.add(listener);
+        if (store.payload !== null) listener(store.payload);
+        const deliver = (value) => {
+          store.payload = value;
+          for (const fn of [...store.listeners]) fn(value);
+        };
         const load = async () => {
-          if (pending || document.visibilityState === 'hidden') return;
-          pending = true;
+          if (store.pending || !store.listeners.size || document.visibilityState === 'hidden') return;
+          store.pending = true;
           try {
             const response = await fetch(`${ENDPOINT}?sessionId=${encodeURIComponent(sessionId)}`, {
               credentials: 'same-origin', cache: 'no-store', headers: { accept: 'application/json' },
             });
-            if (!response.ok) { if (live) setEntry(null); return; }
-            const payload = await response.json();
-            const next = Array.isArray(payload?.attached) ? payload.attached[0] ?? null : null;
-            if (live) setEntry(next);
+            if (!store.listeners.size) return;
+            if (!response.ok) { deliver(null); return; }
+            let json;
+            try { json = await response.json(); } catch { return; /* keep the last healthy reading */ }
+            if (store.listeners.size) deliver(normalizePayload(json));
           } catch { /* DSH may be reloading its Host; keep the last healthy reading. */ }
-          finally { pending = false; }
+          finally { store.pending = false; }
         };
-        void load();
-        const timer = window.setInterval(load, 3000);
-        const visibility = () => { if (document.visibilityState === 'visible') void load(); };
-        document.addEventListener('visibilitychange', visibility);
-        return () => { live = false; window.clearInterval(timer); document.removeEventListener('visibilitychange', visibility); };
+        if (!store.timer) {
+          store.load = load;
+          store.timer = window.setInterval(() => { void store.load(); }, POLL_MS);
+          store.onVisibility = () => { if (document.visibilityState === 'visible') void store.load(); };
+          document.addEventListener('visibilitychange', store.onVisibility);
+          void load();
+        }
+        return () => {
+          store.listeners.delete(listener);
+          if (store.listeners.size === 0) {
+            window.clearInterval(store.timer);
+            document.removeEventListener('visibilitychange', store.onVisibility);
+            if (stores.get(sessionId) === store) stores.delete(sessionId);
+          }
+        };
       }, [sessionId]);
+      return payload;
+    }
+
+    function HarnessDock({ sessionId, t }) {
+      const payload = useHarnessPayload(sessionId);
+      const entry = payload && Array.isArray(payload.attached) ? payload.attached.find((item) => item && item.sessionId === sessionId) || null : null;
+      const [open, setOpen] = useState(false);
+      const [hover, setHover] = useState(false);
+      const toggle = useCallback(() => setOpen((v) => !v), []);
 
       if (!entry) return null;
       const usage = entry.usage || {};
@@ -89,7 +203,7 @@ window.__ModuleLoader__.load({
       const mono = { fontVariantNumeric: 'tabular-nums' };
       const pillParts = [
         h('span', { key: 'dot', 'aria-hidden': true, style: { width: '6px', height: '6px', borderRadius: '999px', background: stateColor, flex: 'none' } }),
-        h('span', { key: 'name', style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 550 } }, t('bridge')),
+        h('span', { key: 'name', style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 550 } }, entry.harness || t('bridge')),
         h('span', { key: 'sep1', 'aria-hidden': true, style: { opacity: 0.55 } }, '·'),
         h('span', { key: 'project', style: { ...mono, overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '26ch' } }, entry.name),
       ];
@@ -160,7 +274,436 @@ window.__ModuleLoader__.load({
       ].filter(Boolean));
     }
 
-    return {
+    // ---- Agnostic Harness live agent tiers ---------------------------------
+    // Tier is derived only from attached, live topology. Nothing comes from an
+    // old panel roster, the bank, or any other roster: depth 0 is Tier 1; a
+    // non-root agent with a live attached descendant is Tier 2; every other
+    // non-root agent is Tier 3. A direct child of the lead with no children of
+    // its own is therefore a worker.
+    function deriveTiers(roster) {
+      const tiers = { 1: [], 2: [], 3: [] };
+      const byId = new Map(roster.map((agent) => [agent.id, agent]));
+      const children = new Map();
+      for (const agent of roster) {
+        if (!agent.parentId || agent.parentId === agent.id || !byId.has(agent.parentId)) continue;
+        const list = children.get(agent.parentId) || [];
+        list.push(agent.id);
+        children.set(agent.parentId, list);
+      }
+      const hasLiveDescendant = (id) => {
+        const stack = [...(children.get(id) || [])];
+        const seen = new Set([id]);
+        while (stack.length) {
+          const next = stack.pop();
+          if (seen.has(next)) continue;
+          seen.add(next);
+          if (byId.has(next)) return true;
+          const grand = children.get(next);
+          if (grand) stack.push(...grand);
+        }
+        return false;
+      };
+      const rank = { running: 0, idle: 1, unknown: 2 };
+      for (const agent of roster) {
+        let tier;
+        if (agent.depth === 0) tier = 1;
+        else tier = hasLiveDescendant(agent.id) ? 2 : 3;
+        tiers[tier].push(agent);
+      }
+      const order = (a, b) => (rank[a.status] - rank[b.status]) || (a.depth - b.depth) || compareId(a.id, b.id);
+      tiers[1].sort(order); tiers[2].sort(order); tiers[3].sort(order);
+      return tiers;
+    }
+    function defaultTier(tiers) {
+      for (const tier of [1, 2, 3]) if (tiers[tier].length > 0) return tier;
+      return 0;
+    }
+    function shortId(value) {
+      const text = String(value ?? '');
+      if (text.length <= 16) return text;
+      return '…' + text.slice(-15);
+    }
+    function statusLabel(t, status) {
+      return t(status === 'running' ? 'agentsStatusRunning' : status === 'idle' ? 'agentsStatusIdle' : 'agentsStatusUnknown');
+    }
+    function summarize(t, list, named = [], fallback = null) {
+      const counts = { running: 0, working: 0, idle: 0, primed: 0, summoned: 0, unknown: 0 };
+      for (const agent of list) counts[agent.status in counts ? agent.status : 'unknown'] += 1;
+      for (const mind of named) counts[mind.state in counts ? mind.state : 'unknown'] += 1;
+      const parts = [];
+      if (counts.running) parts.push(fill(t('agentsRunning'), { n: counts.running }));
+      if (counts.working) parts.push(fill(t('namedWorking'), { n: counts.working }));
+      if (counts.idle) parts.push(fill(t('agentsIdle'), { n: counts.idle }));
+      if (counts.primed) parts.push(fill(t('namedPrimed'), { n: counts.primed }));
+      if (counts.summoned) parts.push(fill(t('namedSummoned'), { n: counts.summoned }));
+      if (counts.unknown) parts.push(fill(t('agentsUnknown'), { n: counts.unknown }));
+      return parts.length ? parts.join(' · ') : (fallback ?? t('agentsNone'));
+    }
+    const TIER_META = [
+      { n: 1, titleKey: 'agentsTier1', roleKey: 'agentsRole1' },
+      { n: 2, titleKey: 'agentsTier2', roleKey: 'agentsRole2' },
+      { n: 3, titleKey: 'agentsTier3', roleKey: 'agentsRole3' },
+    ];
+    function measureMenu(trigger) {
+      const viewportWidth = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1024;
+      const viewportHeight = typeof window !== 'undefined' && window.innerHeight ? window.innerHeight : 768;
+      const margin = 12, gap = 8;
+      const width = Math.min(384, viewportWidth - margin * 2);
+      const rect = trigger && typeof trigger.getBoundingClientRect === 'function' ? trigger.getBoundingClientRect() : null;
+      const anchor = rect || { top: 48, bottom: 76, right: viewportWidth - margin * 2 };
+      const right = Math.max(margin, Math.min(viewportWidth - margin, anchor.right));
+      const left = Math.max(margin, Math.min(right - width, viewportWidth - width - margin));
+      const anchorTop = Math.max(margin, anchor.top);
+      const anchorBottom = Math.min(viewportHeight - margin, anchor.bottom);
+      const spaceBelow = viewportHeight - anchorBottom - gap - margin;
+      const spaceAbove = anchorTop - gap - margin;
+      const above = spaceBelow < 240 && spaceAbove > spaceBelow;
+      const maxHeight = Math.max(120, Math.min(620, above ? spaceAbove : spaceBelow));
+      return above
+        ? { left, width, bottom: Math.max(margin, viewportHeight - anchorTop + gap), maxHeight, above: true }
+        : { left, width, top: Math.max(margin, anchorBottom + gap), maxHeight, above: false };
+    }
+    function orbitMark() {
+      return h('svg', { key: 'mark', className: 'ah-ah-mark', viewBox: '0 0 20 20', width: 16, height: 16, fill: 'none', 'aria-hidden': true, focusable: 'false' }, [
+        h('g', { key: 'orbits', className: 'ah-ah-orbit', stroke: 'currentColor', strokeWidth: '0.9' }, [
+          h('ellipse', { key: 'o1', cx: 10, cy: 10, rx: 8, ry: 2.9, opacity: 0.55 }),
+          h('ellipse', { key: 'o2', cx: 10, cy: 10, rx: 8, ry: 2.9, transform: 'rotate(60 10 10)', opacity: 0.36 }),
+          h('ellipse', { key: 'o3', cx: 10, cy: 10, rx: 8, ry: 2.9, transform: 'rotate(120 10 10)', opacity: 0.36 }),
+        ]),
+        h('g', { key: 'nodes', fill: 'currentColor' }, [
+          h('circle', { key: 'n1', cx: 10, cy: 2.8, r: 1.55 }),
+          h('circle', { key: 'n2', cx: 3.55, cy: 14.8, r: 1.55 }),
+          h('circle', { key: 'n3', cx: 16.45, cy: 14.8, r: 1.55 }),
+        ]),
+      ]);
+    }
+    function chevron() {
+      return h('svg', { key: 'chev', className: 'ah-ah-chev', viewBox: '0 0 12 12', width: 13, height: 13, fill: 'none', 'aria-hidden': true, focusable: 'false' },
+        h('path', { d: 'M3 4.5 6 7.5 9 4.5', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round', strokeLinejoin: 'round' }));
+    }
+
+    const AGENTS_CSS = `
+.ah-ah-root { display: inline-flex; align-items: center; min-width: 0; color: var(--dsw-alias-label-secondary); font-family: inherit; }
+.ah-ah-trigger { appearance: none; -webkit-appearance: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 7px; box-sizing: border-box; border: 1px solid transparent; border-radius: 8px; background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 18px; font-weight: 500; white-space: nowrap; cursor: pointer; transition: background 140ms ease, border-color 140ms ease, color 140ms ease; }
+.ah-ah-trigger:hover { color: var(--dsw-alias-label-primary); background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 78%, transparent); border-color: var(--dsw-alias-border-l1); }
+.ah-ah-trigger[aria-expanded="true"] { color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border-color: var(--dsw-alias-border-l1); }
+.ah-ah-trigger:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.ah-ah-mark { display: block; flex: none; width: 16px; height: 16px; overflow: visible; color: currentColor; }
+.ah-ah-trigger[data-running="true"] .ah-ah-mark { color: var(--dsw-alias-state-success-primary); }
+.ah-ah-orbit { transform-origin: 10px 10px; transform-box: view-box; }
+.ah-ah-trigger[data-running="true"] .ah-ah-orbit { animation: ah-ah-spin 11s linear infinite; }
+.ah-ah-label { display: block; }
+.ah-ah-count { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 27px; height: 18px; padding: 0 5px; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent); color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 18px; font-weight: 600; font-variant-numeric: tabular-nums; letter-spacing: 0.01em; }
+.ah-ah-trigger[aria-expanded="true"] .ah-ah-count { color: var(--dsw-alias-label-primary); }
+.ah-ah-panel { box-sizing: border-box; display: flex; flex-direction: column; overflow: hidden; text-align: left; color: var(--dsw-alias-label-primary); background-color: var(--dsw-alias-bg-layer-1); background-image: linear-gradient(180deg, color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent), transparent 96px); border: 1px solid var(--dsw-alias-border-l1); border-radius: 14px; box-shadow: 0 24px 56px -24px rgba(0, 0, 0, 0.42), 0 8px 20px -12px rgba(0, 0, 0, 0.22), inset 0 1px 0 color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); font-family: inherit; font-size: 12px; line-height: 18px; animation: ah-ah-enter 180ms cubic-bezier(0.2, 0.75, 0.25, 1) both; }
+.ah-ah-panel[data-side="above"] { animation-name: ah-ah-enter-up; }
+.ah-ah-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 13px 14px 11px 15px; border-bottom: 1px solid var(--dsw-alias-border-l1); background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent); }
+.ah-ah-head-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.ah-ah-title-row { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 8px; row-gap: 1px; min-width: 0; }
+.ah-ah-eyebrow { color: var(--dsw-alias-label-secondary); font-size: 9px; line-height: 14px; font-weight: 650; letter-spacing: 0.11em; opacity: 0.8; white-space: nowrap; }
+.ah-ah-title { color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 18px; font-weight: 620; letter-spacing: -0.005em; }
+.ah-ah-note { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
+.ah-ah-live { flex: none; display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 18px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ah-ah-livedot { width: 5px; height: 5px; border-radius: 999px; background: currentColor; opacity: 0.6; }
+.ah-ah-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px; scrollbar-width: thin; scrollbar-color: var(--dsw-alias-border-l1) transparent; }
+.ah-ah-body::-webkit-scrollbar { width: 8px; }
+.ah-ah-body::-webkit-scrollbar-track { background: transparent; }
+.ah-ah-body::-webkit-scrollbar-thumb { background: var(--dsw-alias-border-l1); border-radius: 999px; border: 2px solid transparent; background-clip: padding-box; }
+.ah-ah-item + .ah-ah-item { margin-top: 2px; }
+.ah-ah-tier { appearance: none; -webkit-appearance: none; width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: 10px; padding: 8px 9px 8px 8px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--dsw-alias-label-primary); font: inherit; text-align: left; cursor: pointer; transition: background 140ms ease, border-color 140ms ease; }
+.ah-ah-tier:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent); }
+.ah-ah-tier[aria-expanded="true"] { background: color-mix(in srgb, var(--dsw-alias-label-primary) 4.5%, transparent); border-color: color-mix(in srgb, var(--dsw-alias-border-l1) 78%, transparent); }
+.ah-ah-tier:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+.ah-ah-num { flex: none; width: 26px; height: 26px; box-sizing: border-box; display: grid; place-items: center; border: 1px solid var(--dsw-alias-border-l1); border-radius: 8px; background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 86%, transparent); color: var(--dsw-alias-label-secondary); font-size: 10px; line-height: 26px; font-weight: 650; letter-spacing: 0.04em; font-variant-numeric: tabular-nums; transition: color 140ms ease, border-color 140ms ease; }
+.ah-ah-tier[aria-expanded="true"] .ah-ah-num { color: var(--dsw-alias-label-primary); border-color: color-mix(in srgb, var(--dsw-alias-label-primary) 26%, var(--dsw-alias-border-l1)); }
+.ah-ah-tier-text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ah-ah-tier-title-row { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
+.ah-ah-tier-title { color: var(--dsw-alias-label-primary); font-size: 12.5px; line-height: 18px; font-weight: 600; letter-spacing: -0.002em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ah-ah-role { flex: none; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 16px; opacity: 0.82; white-space: nowrap; }
+.ah-ah-summary { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ah-ah-tier-tail { flex: none; display: inline-flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); }
+.ah-ah-tier-count { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; min-width: 22px; height: 19px; padding: 0 6px; border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-label-primary) 6%, transparent); color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ah-ah-tier[aria-expanded="true"] .ah-ah-tier-count { color: var(--dsw-alias-label-primary); }
+.ah-ah-chev { flex: none; display: block; width: 13px; height: 13px; color: var(--dsw-alias-label-secondary); transition: transform 220ms cubic-bezier(0.2, 0.75, 0.25, 1); }
+.ah-ah-tier[aria-expanded="true"] .ah-ah-chev { transform: rotate(180deg); }
+.ah-ah-region { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 260ms cubic-bezier(0.2, 0.75, 0.25, 1); }
+.ah-ah-region[data-open="true"] { grid-template-rows: 1fr; }
+.ah-ah-region-inner { overflow: hidden; min-height: 0; }
+.ah-ah-region-content { padding: 3px 4px 10px 12px; opacity: 0; transform: translateY(-4px); transition: opacity 170ms ease, transform 220ms cubic-bezier(0.2, 0.75, 0.25, 1); }
+.ah-ah-region[data-open="true"] .ah-ah-region-content { opacity: 1; transform: translateY(0); }
+.ah-ah-agent { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 7px 8px; border-radius: 9px; transition: background 120ms ease; }
+.ah-ah-agent:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent); }
+.ah-ah-dot { position: relative; flex: none; width: 7px; height: 7px; border-radius: 999px; background: var(--dsw-alias-label-secondary); opacity: 0.82; }
+.ah-ah-agent[data-status="running"] .ah-ah-dot, .ah-ah-agent[data-status="working"] .ah-ah-dot { background: var(--dsw-alias-state-success-primary); opacity: 1; }
+.ah-ah-agent[data-status="unknown"] .ah-ah-dot, .ah-ah-agent[data-status="summoned"] .ah-ah-dot { background: var(--dsw-alias-state-warn-primary); opacity: 1; }
+.ah-ah-agent[data-status="running"] .ah-ah-dot::after, .ah-ah-agent[data-status="working"] .ah-ah-dot::after { content: ''; position: absolute; inset: -1px; border-radius: 999px; box-shadow: 0 0 0 0 color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent); animation: ah-ah-pulse 2.4s ease-out infinite; }
+.ah-ah-agent-main { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ah-ah-agent-id { color: var(--dsw-alias-label-primary); font-family: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace; font-size: 11.5px; line-height: 17px; font-weight: 550; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ah-ah-agent-meta { display: flex; align-items: center; flex-wrap: wrap; column-gap: 5px; row-gap: 0; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 15px; opacity: 0.9; }
+.ah-ah-sep { opacity: 0.55; }
+.ah-ah-parent { font-family: ui-monospace, 'SFMono-Regular', 'Cascadia Mono', Consolas, monospace; font-size: 10px; }
+.ah-ah-state { flex: none; color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 16px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ah-ah-agent[data-status="running"] .ah-ah-state, .ah-ah-agent[data-status="working"] .ah-ah-state { color: var(--dsw-alias-state-success-primary); }
+.ah-ah-agent[data-status="unknown"] .ah-ah-state, .ah-ah-agent[data-status="summoned"] .ah-ah-state { color: var(--dsw-alias-state-warn-primary); }
+.ah-ah-named { margin-top: 5px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 76%, transparent); }
+.ah-ah-named-label { padding: 1px 8px 4px; color: var(--dsw-alias-label-secondary); font-size: 9.5px; line-height: 14px; font-weight: 650; letter-spacing: 0.085em; text-transform: uppercase; opacity: 0.82; }
+.ah-ah-named-name-row { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 7px; row-gap: 1px; min-width: 0; }
+.ah-ah-named-name { color: var(--dsw-alias-label-primary); font-size: 12.5px; line-height: 17px; font-weight: 600; letter-spacing: -0.002em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ah-ah-field { color: var(--dsw-alias-label-secondary); font-size: 10.5px; line-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ah-ah-persona { color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; opacity: 0.86; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.ah-ah-notice { margin: 5px 4px 3px; padding: 7px 8px; box-sizing: border-box; border: 1px dashed var(--dsw-alias-border-l1); border-radius: 8px; background: color-mix(in srgb, var(--dsw-alias-label-primary) 2%, transparent); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px; }
+.ah-ah-empty { display: flex; align-items: center; gap: 9px; box-sizing: border-box; min-height: 38px; padding: 5px 8px 7px; color: var(--dsw-alias-label-secondary); font-size: 11.5px; line-height: 17px; }
+.ah-ah-empty-mark { flex: none; width: 7px; height: 7px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1); border-radius: 999px; background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, transparent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, transparent); }
+@keyframes ah-ah-spin { to { transform: rotate(360deg); } }
+@keyframes ah-ah-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent); } 70%, 100% { box-shadow: 0 0 0 5px transparent; } }
+@keyframes ah-ah-enter { from { opacity: 0; transform: translateY(-4px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@keyframes ah-ah-enter-up { from { opacity: 0; transform: translateY(4px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  .ah-ah-trigger .ah-ah-orbit, .ah-ah-trigger[data-running="true"] .ah-ah-orbit, .ah-ah-agent[data-status="running"] .ah-ah-dot::after, .ah-ah-agent[data-status="working"] .ah-ah-dot::after, .ah-ah-panel, .ah-ah-chev, .ah-ah-region, .ah-ah-region-content, .ah-ah-tier, .ah-ah-agent { animation: none !important; transition: none !important; }
+  .ah-ah-region-content { transform: none !important; }
+}
+`;
+
+    function AgentsMenu({ roster, namedRoster, t, Portal, harnessName }) {
+      const list = normalizeRoster(roster);
+      const tiers = deriveTiers(list);
+      const named = normalizeNamed(namedRoster);
+      const namedByTier = { 1: [], 2: [], 3: [] };
+      for (const mind of named.agents) namedByTier[mind.tierNumber].push(mind);
+      const running = list.filter((agent) => agent.status === 'running').length + named.agents.filter((mind) => mind.state === 'working').length;
+      const anyRunning = running > 0;
+      const namedReady = named.status === 'ready';
+      const totalKnown = list.length + (namedReady ? named.agents.length : 0);
+      const [open, setOpen] = useState(false);
+      // undefined = follow the default tier; 0 = explicitly collapsed; 1..3 = chosen tier.
+      const [selection, setSelection] = useState(undefined);
+      const [position, setPosition] = useState(null);
+      const triggerRef = useRef(null);
+      const panelRef = useRef(null);
+      const focusOnOpen = useRef(false);
+      const reactId = useId();
+      const baseId = String(reactId ?? '').replace(/[^A-Za-z0-9_-]/g, '') || 'ah';
+      const panelId = `ah-ah-panel-${baseId}`;
+      const fallback = defaultTier(tiers);
+      const activeTier = selection === undefined ? fallback : selection;
+      const triggerText = fill(t(namedReady ? 'agentsTrigger' : 'agentsTriggerPartial'), { running, total: totalKnown });
+
+      const toggleOpen = useCallback(() => {
+        if (open) { setOpen(false); return; }
+        setSelection(undefined);
+        focusOnOpen.current = true;
+        setPosition(measureMenu(triggerRef.current));
+        setOpen(true);
+      }, [open]);
+
+      useEffect(() => {
+        if (!open) return undefined;
+        const update = () => setPosition(measureMenu(triggerRef.current));
+        update();
+        window.addEventListener('resize', update);
+        window.addEventListener('scroll', update, true);
+        return () => { window.removeEventListener('resize', update); window.removeEventListener('scroll', update, true); };
+      }, [open]);
+
+      useEffect(() => {
+        if (!open) return undefined;
+        const onKeyDown = (event) => {
+          if (event.key !== 'Escape') return;
+          setOpen(false);
+          const trigger = triggerRef.current;
+          if (trigger && typeof trigger.focus === 'function') trigger.focus();
+        };
+        const onPointerDown = (event) => {
+          const target = event.target;
+          const panel = panelRef.current;
+          const trigger = triggerRef.current;
+          if (panel && typeof panel.contains === 'function' && panel.contains(target)) return;
+          if (trigger && typeof trigger.contains === 'function' && trigger.contains(target)) return;
+          setOpen(false);
+        };
+        document.addEventListener('keydown', onKeyDown);
+        document.addEventListener('pointerdown', onPointerDown, true);
+        return () => {
+          document.removeEventListener('keydown', onKeyDown);
+          document.removeEventListener('pointerdown', onPointerDown, true);
+        };
+      }, [open]);
+
+      useEffect(() => {
+        if (!open || !focusOnOpen.current) return;
+        focusOnOpen.current = false;
+        const panel = panelRef.current;
+        const target = panel && typeof panel.querySelector === 'function'
+          ? panel.querySelector('.ah-ah-tier[aria-expanded="true"]') || panel.querySelector('.ah-ah-tier')
+          : null;
+        if (target && typeof target.focus === 'function' && document.activeElement !== target) {
+          try { target.focus({ preventScroll: true }); } catch { target.focus(); }
+        }
+      }, [open]);
+
+      const chooseTier = (tier) => setSelection(activeTier === tier ? 0 : tier);
+      const style = h('style', { key: 'style' }, AGENTS_CSS);
+
+      const trigger = h('button', {
+        key: 'trigger', ref: triggerRef, type: 'button', className: 'ah-ah-trigger',
+        'data-running': anyRunning ? 'true' : 'false',
+        'aria-haspopup': 'dialog', 'aria-expanded': open, 'aria-controls': panelId,
+        'aria-label': triggerText, title: triggerText, onClick: toggleOpen,
+      }, [
+        orbitMark(),
+        h('span', { key: 'label', className: 'ah-ah-label' }, t('agents')),
+        h('span', { key: 'count', className: 'ah-ah-count', 'aria-hidden': true }, `${running}/${totalKnown}`),
+      ]);
+
+      let overlay = null;
+      if (open && position) {
+        const panelStyle = {
+          position: 'fixed', left: position.left, width: position.width, maxHeight: position.maxHeight, zIndex: 10000,
+          ...(position.above ? { bottom: position.bottom, transformOrigin: 'bottom right' } : { top: position.top, transformOrigin: 'top right' }),
+        };
+        const panel = h('div', {
+          key: 'panel', ref: panelRef, id: panelId, className: 'ah-ah-panel', role: 'dialog', 'aria-label': t('agentsDialog'),
+          'data-side': position.above ? 'above' : 'below', style: panelStyle,
+        }, [
+          h('div', { key: 'head', className: 'ah-ah-head' }, [
+            h('div', { key: 'text', className: 'ah-ah-head-text' }, [
+              h('div', { key: 'title-row', className: 'ah-ah-title-row' }, [
+                h('span', { key: 'brand', className: 'ah-ah-eyebrow' }, harnessName || t('bridge')),
+                h('span', { key: 'title', className: 'ah-ah-title' }, t('agentsTitle')),
+              ]),
+              h('div', { key: 'note', className: 'ah-ah-note' }, t('agentsNote')),
+            ]),
+            h('span', { key: 'live', className: 'ah-ah-live' }, [
+              h('span', { key: 'dot', className: 'ah-ah-livedot', 'aria-hidden': true }),
+              fill(t(namedReady ? 'agentsLive' : 'agentsLivePartial'), { n: totalKnown }),
+            ]),
+          ]),
+          h('div', { key: 'body', className: 'ah-ah-body' }, TIER_META.map((meta) => {
+            const title = t(meta.titleKey);
+            const tierList = tiers[meta.n];
+            const namedList = namedByTier[meta.n];
+            const totalCount = tierList.length + namedList.length;
+            const expanded = activeTier === meta.n;
+            const namedGap = meta.n > 1 && !namedReady;
+            const summary = summarize(t, tierList, namedList, namedGap
+              ? (named.status === 'loading' ? t('namedLoadingShort') : t('namedUnavailableShort')) : null);
+            const regionId = `ah-ah-tier-${baseId}-${meta.n}`;
+            const rows = tierList.map((agent) => {
+              const label = statusLabel(t, agent.status);
+              const a11y = [fill(t('agentsAgent'), { status: label, id: shortId(agent.id) })];
+              if (agent.origin) a11y.push(fill(t('agentsOrigin'), { value: agent.origin }));
+              if (agent.source) a11y.push(fill(t('agentsSource'), { value: agent.source }));
+              if (meta.n > 1 && agent.parentId) a11y.push(fill(t('agentsReportsTo'), { id: shortId(agent.parentId) }));
+              const metaParts = [];
+              if (agent.origin) metaParts.push(h('span', { key: 'origin' }, agent.origin));
+              if (agent.origin && agent.source) metaParts.push(h('span', { key: 'sep1', className: 'ah-ah-sep', 'aria-hidden': true }, '·'));
+              if (agent.source) metaParts.push(h('span', { key: 'source' }, agent.source));
+              if (meta.n > 1 && agent.parentId) {
+                metaParts.push(h('span', { key: 'sep2', className: 'ah-ah-sep', 'aria-hidden': true }, '↳'));
+                metaParts.push(h('span', { key: 'parent', className: 'ah-ah-parent' }, shortId(agent.parentId)));
+              }
+              return h('div', { key: agent.id, className: 'ah-ah-agent', role: 'listitem', 'data-status': agent.status, 'aria-label': a11y.join(', ') }, [
+                h('span', { key: 'dot', className: 'ah-ah-dot', 'aria-hidden': true }),
+                h('span', { key: 'main', className: 'ah-ah-agent-main' }, [
+                  h('span', { key: 'id', className: 'ah-ah-agent-id' }, shortId(agent.id)),
+                  metaParts.length ? h('span', { key: 'meta', className: 'ah-ah-agent-meta' }, metaParts) : null,
+                ].filter(Boolean)),
+                h('span', { key: 'state', className: 'ah-ah-state' }, label),
+              ]);
+            });
+            const contentChildren = [];
+            if (tierList.length) {
+              contentChildren.push(h('div', { key: 'dsh-list', className: 'ah-ah-group', role: 'list', 'aria-label': fill(t('agentsTierGroup'), { title }) }, rows));
+            }
+            if (meta.n > 1 && namedReady && namedList.length) {
+              const namedRows = namedList.map((mind, index) => {
+                const stateLabel = t(mind.state === 'working' ? 'namedStateWorking' : mind.state === 'primed' ? 'namedStatePrimed' : mind.state === 'summoned' ? 'namedStateSummoned' : 'agentsStatusUnknown');
+                const persona = mind.drive || mind.who;
+                const aria = [mind.name, stateLabel, mind.field, persona].filter(Boolean).join(', ');
+                return h('div', { key: `named-${index}-${mind.name}`, className: 'ah-ah-agent ah-ah-named-agent', role: 'listitem', 'data-status': mind.state, 'aria-label': aria }, [
+                  h('span', { key: 'dot', className: 'ah-ah-dot', 'aria-hidden': true }),
+                  h('span', { key: 'main', className: 'ah-ah-agent-main' }, [
+                    h('span', { key: 'name-row', className: 'ah-ah-named-name-row' }, [
+                      h('span', { key: 'name', className: 'ah-ah-named-name' }, mind.name),
+                      mind.field ? h('span', { key: 'field', className: 'ah-ah-field' }, mind.field) : null,
+                    ].filter(Boolean)),
+                    persona ? h('span', { key: 'persona', className: 'ah-ah-persona' }, persona) : null,
+                  ].filter(Boolean)),
+                  h('span', { key: 'state', className: 'ah-ah-state' }, stateLabel),
+                ]);
+              });
+              const groupLabel = fill(t('namedGroup'), { n: namedList.length });
+              contentChildren.push(h('div', { key: 'named', className: 'ah-ah-named' }, [
+                h('div', { key: 'label', className: 'ah-ah-named-label' }, groupLabel),
+                h('div', { key: 'list', className: 'ah-ah-group', role: 'list', 'aria-label': groupLabel }, namedRows),
+              ]));
+            }
+            if (meta.n > 1 && !namedReady) {
+              contentChildren.push(h('div', { key: 'named-notice', className: 'ah-ah-notice', role: 'status' },
+                named.status === 'loading' ? t('namedLoading') : t('namedUnavailable')));
+            }
+            if (totalCount === 0 && (meta.n === 1 || namedReady)) {
+              contentChildren.push(h('div', { key: 'empty', className: 'ah-ah-empty', role: 'status' }, [
+                h('span', { key: 'mark', className: 'ah-ah-empty-mark', 'aria-hidden': true }),
+                h('span', { key: 'text' }, fill(t('agentsEmpty'), { n: meta.n })),
+              ]));
+            }
+            return h('div', { key: meta.n, className: 'ah-ah-item' }, [
+              h('button', {
+                key: 'tier', type: 'button', className: 'ah-ah-tier', 'aria-expanded': expanded, 'aria-controls': regionId,
+                'aria-label': fill(t(namedGap ? 'agentsTierButtonPartial' : 'agentsTierButton'), { n: meta.n, title, summary, count: totalCount }),
+                onClick: () => chooseTier(meta.n),
+              }, [
+                h('span', { key: 'num', className: 'ah-ah-num', 'aria-hidden': true }, `0${meta.n}`),
+                h('span', { key: 'text', className: 'ah-ah-tier-text' }, [
+                  h('span', { key: 'title-row', className: 'ah-ah-tier-title-row' }, [
+                    h('span', { key: 'title', className: 'ah-ah-tier-title' }, title),
+                    h('span', { key: 'role', className: 'ah-ah-role' }, t(meta.roleKey)),
+                  ]),
+                  h('span', { key: 'summary', className: 'ah-ah-summary' }, summary),
+                ]),
+                h('span', { key: 'tail', className: 'ah-ah-tier-tail' }, [
+                  h('span', { key: 'count', className: 'ah-ah-tier-count', 'aria-hidden': true }, String(totalCount)),
+                  chevron(),
+                ]),
+              ]),
+              h('div', { key: 'region', id: regionId, className: 'ah-ah-region', 'data-open': expanded ? 'true' : 'false', 'aria-hidden': expanded ? undefined : 'true' }, [
+                h('div', { key: 'inner', className: 'ah-ah-region-inner' }, [
+                  h('div', { key: 'content', className: 'ah-ah-region-content' }, contentChildren),
+                ]),
+              ]),
+            ]);
+          })),
+        ]);
+        overlay = Portal ? h(Portal, { key: 'portal' }, panel) : panel;
+      }
+
+      return h(React.Fragment, null, style,
+        h('span', { key: 'root', className: 'ah-ah-root', 'data-agnostic-agents': 'true' }, trigger),
+        overlay);
+    }
+
+    function AgentsControl(props) {
+      const usePortal = props.useDocumentPortal;
+      if (typeof usePortal === 'function') return h(AgentsPortal, props);
+      return h(AgentsMenu, { ...props, Portal: null });
+    }
+    function AgentsPortal(props) {
+      const Portal = props.useDocumentPortal();
+      return h(AgentsMenu, { ...props, Portal });
+    }
+    function HarnessAgents(props) {
+      const { sessionId, t } = props;
+      const payload = useHarnessPayload(sessionId);
+      const entry = payload && Array.isArray(payload.attached) ? payload.attached.find((item) => item && item.sessionId === sessionId) : null;
+      if (!entry) return null;
+      return h(AgentsControl, {
+        key: sessionId, sessionId, t, roster: payload.roster || [], namedRoster: payload.namedRoster || null,
+        harnessName: entry.harness || t('bridge'), useDocumentPortal: props.useDocumentPortal,
+      });
+    }
+
+    const api = {
       inject: ['slots', 'locale'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register('agnostic-harness', dictionaries), 'agnostic-harness: locale');
@@ -169,7 +712,17 @@ window.__ModuleLoader__.load({
           name: 'conversation.composer.dock', id: 'agnostic-harness', order: 20, label: 'Agnostic Harness',
           inject: () => ({ t }),
         }, HarnessDock));
+        // Right-aligned Session-header utilities: lead the row with a distinct id so
+        // the built-in subagent/session controls remain registered and intact.
+        ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+          name: 'conversation.session.header.utilities', id: 'agnostic-harness-agents', order: -20, label: t('agents'),
+          inject: () => ({ t }),
+        }, HarnessAgents));
       },
     };
+    Object.defineProperty(api, '__internals', {
+      value: { dictionaries, deriveTiers, defaultTier, shortId, normalizeRoster, normalizeNamed, AgentsMenu, HarnessAgents, HarnessDock, AGENTS_CSS },
+    });
+    return api;
   },
 });

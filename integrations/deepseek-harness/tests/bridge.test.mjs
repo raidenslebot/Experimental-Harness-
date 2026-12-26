@@ -33,7 +33,7 @@ class FakeContext {
     this.handlers.set(name, list);
     return () => this.handlers.set(name, (this.handlers.get(name) ?? []).filter((h) => h !== fn));
   }
-  get(name) { return name === 'agents' ? this.agents : name === 'workingDirectory' ? this.workingDirectory : undefined; }
+  get(name) { return name === 'agents' ? this.agents : name === 'workingDirectory' ? this.workingDirectory : name === 'deepseekAccount' ? this.deepseekAccount : undefined; }
   effect(make, label) {
     const dispose = make();
     this.effects.push({ label, dispose });
@@ -67,10 +67,11 @@ function fixture(t, { hBody, panel } = {}) {
   return root;
 }
 
-function agent(id, cwd) {
+function agent(id, cwd, options = {}) {
   const tools = [];
   return {
-    id, session: { id, cwd }, tools,
+    id, status: options.status, prompt: options.prompt, messages: options.messages,
+    session: { id, cwd, header: options.header ?? {}, ...(options.session ?? {}) }, tools,
     ctx: { tools: { register(definition) { tools.push(definition); return () => { definition.removed = true; }; } } },
   };
 }
@@ -92,13 +93,16 @@ test('the manifest is a complete installable DSH bundle with local resources', (
   assert.match(fs.readFileSync(path.join(packageDir, 'icon.svg'), 'utf8'), /^<svg[\s\S]*<\/svg>\s*$/);
 });
 
-test('the Browser module registers one localized composer dock and nothing else', () => {
+test('the Browser module registers the localized composer dock plus the Session-header agent menu', () => {
   const source = fs.readFileSync(path.join(packageDir, 'client.js'), 'utf8');
   let loaded;
   const sandbox = { window: { __ModuleLoader__: { load(definition) { loaded = definition; } } }, document: {}, fetch: () => {} };
   vm.runInNewContext(source, sandbox, { filename: 'client.js' });
   assert.equal(loaded.id, '@agnostic-harness/dsh-bridge');
-  const react = { createElement: () => null, useState: () => [null, () => {}], useEffect: () => {}, useCallback: (fn) => fn };
+  const react = {
+    Fragment: Symbol('Fragment'), createElement: () => null, useState: () => [null, () => {}], useEffect: () => {},
+    useCallback: (fn) => fn, useRef: () => ({ current: null }), useId: () => ':test:',
+  };
   const plugin = loaded.factory((id) => { assert.equal(id, 'react'); return react; });
   assert.deepEqual(Array.from(plugin.inject), ['slots', 'locale']);
   const dictionaries = [];
@@ -118,10 +122,296 @@ test('the Browser module registers one localized composer dock and nothing else'
   const [namespace, values] = dictionaries[0];
   assert.equal(namespace, 'agnostic-harness');
   assert.deepEqual(Object.keys(values.en).sort(), Object.keys(values.zh).sort());
-  assert.equal(registrations.length, 1);
-  assert.equal(registrations[0].options.name, 'conversation.composer.dock');
-  assert.equal(registrations[0].options.id, 'agnostic-harness');
-  assert.equal(typeof registrations[0].options.inject().t, 'function');
+  for (const key of ['agents', 'agentsTitle', 'agentsDialog', 'agentsTier1', 'agentsTier2', 'agentsTier3', 'agentsEmpty', 'agentsNote']) {
+    assert.equal(typeof values.en[key], 'string', key);
+    assert.equal(typeof values.zh[key], 'string', key);
+    assert.ok(values.en[key].length > 0 && values.zh[key].length > 0, key);
+  }
+  assert.equal(values.en.agents, 'Agents');
+  assert.notEqual(values.en.agentsTier2, values.en.agentsTier3);
+  assert.equal(registrations.length, 2);
+  const dock = registrations.find((entry) => entry.options.name === 'conversation.composer.dock');
+  const header = registrations.find((entry) => entry.options.name === 'conversation.session.header.utilities');
+  assert.ok(dock && header);
+  assert.equal(dock.options.id, 'agnostic-harness');
+  assert.equal(dock.options.order, 20);
+  assert.equal(header.options.id, 'agnostic-harness-agents');
+  assert.equal(header.options.order, -20);
+  assert.equal(typeof header.component, 'function');
+  for (const entry of [dock, header]) assert.equal(typeof entry.options.inject().t, 'function');
+});
+
+function fakeReactRuntime() {
+  let hooks = [];
+  let cursor = 0;
+  let pending = [];
+  let tree = null;
+  let current = null;
+  let currentProps = null;
+  let rendering = false;
+  const Fragment = Symbol.for('ah.fragment');
+  const React = {
+    Fragment,
+    createElement(type, props, ...children) {
+      const list = [];
+      const push = (item) => {
+        if (Array.isArray(item)) item.forEach(push);
+        else if (item !== null && item !== undefined && item !== false && item !== true) list.push(item);
+      };
+      children.forEach(push);
+      return { type, props: props || {}, children: list };
+    },
+    useState(initial) {
+      const index = cursor++;
+      if (!(index in hooks)) hooks[index] = typeof initial === 'function' ? initial() : initial;
+      const set = (value) => {
+        const next = typeof value === 'function' ? value(hooks[index]) : value;
+        if (Object.is(next, hooks[index])) return;
+        hooks[index] = next;
+        if (!rendering) renderOnce();
+      };
+      return [hooks[index], set];
+    },
+    useEffect(fn, deps) {
+      const index = cursor++;
+      const previous = hooks[index];
+      const changed = !previous || !deps || !previous.deps || deps.length !== previous.deps.length || deps.some((value, i) => !Object.is(value, previous.deps[i]));
+      if (changed) {
+        hooks[index] = { deps, cleanup: previous?.cleanup };
+        pending.push(() => { if (previous?.cleanup) previous.cleanup(); hooks[index] = { deps, cleanup: fn() }; });
+      }
+    },
+    useCallback(fn) { return fn; },
+    useRef(initial) { const index = cursor++; if (!(index in hooks)) hooks[index] = { current: initial }; return hooks[index]; },
+    useId() { cursor++; return ':ah-test:'; },
+  };
+  function expand(node) {
+    if (node === null || node === undefined || typeof node === 'boolean') return null;
+    if (Array.isArray(node)) return node.map(expand);
+    if (typeof node !== 'object') return node;
+    if (typeof node.type === 'function') {
+      const saved = cursor;
+      const value = node.type({ ...node.props, children: node.children.length === 1 ? node.children[0] : node.children });
+      cursor = saved;
+      return expand(value);
+    }
+    if (node.type === Fragment) return { type: 'fragment', props: {}, children: node.children.map(expand) };
+    return { type: node.type, props: node.props, children: node.children.map(expand) };
+  }
+  function renderOnce() {
+    cursor = 0; rendering = true; pending = [];
+    const out = current(currentProps);
+    tree = expand(out);
+    rendering = false;
+    const effects = pending; pending = [];
+    for (const effect of effects) effect();
+    return tree;
+  }
+  return {
+    React,
+    render(component, props) { current = component; currentProps = props; hooks = []; return renderOnce(); },
+    get tree() { return tree; },
+  };
+}
+
+function clientPlugin(react) {
+  const source = fs.readFileSync(path.join(packageDir, 'client.js'), 'utf8');
+  let loaded;
+  const sandbox = {
+    window: { __ModuleLoader__: { load(definition) { loaded = definition; } }, innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {}, setInterval() { return 1; }, clearInterval() {} },
+    document: { addEventListener() {}, removeEventListener() {}, activeElement: null, visibilityState: 'visible' },
+  };
+  vm.runInNewContext(source, sandbox, { filename: 'client.js' });
+  return loaded.factory((id) => { assert.equal(id, 'react'); return react; });
+}
+
+function walkTree(node, visit) {
+  if (Array.isArray(node)) { node.forEach((item) => walkTree(item, visit)); return; }
+  if (!node || typeof node !== 'object') return;
+  visit(node);
+  if (node.type !== 'style') node.children.forEach((child) => walkTree(child, visit));
+}
+function byClass(tree, name) {
+  const found = [];
+  walkTree(tree, (node) => { if (typeof node.props?.className === 'string' && node.props.className.split(/\s+/).includes(name)) found.push(node); });
+  return found;
+}
+function treeText(node) {
+  if (node === null || node === undefined) return '';
+  if (typeof node === 'string' || typeof node === 'number') return String(node);
+  if (Array.isArray(node)) return node.map(treeText).join(' ');
+  if (typeof node !== 'object' || node.type === 'style') return '';
+  return node.children.map(treeText).join(' ');
+}
+
+test('live tiers come only from attached topology: roots, managers with live descendants, and hands-on leaves', () => {
+  const plugin = clientPlugin(fakeReactRuntime().React);
+  const { deriveTiers, defaultTier, shortId, normalizeRoster, dictionaries } = plugin.__internals;
+  const roster = normalizeRoster([
+    { id: 'root-0001', parentId: null, depth: 0, status: 'idle', origin: null, source: 'startup' },
+    { id: 'manager-0002', parentId: 'root-0001', depth: 1, status: 'running', origin: 'subagent', source: 'resume' },
+    { id: 'worker-0003', parentId: 'manager-0002', depth: 2, status: 'idle', origin: 'subagent', source: 'resume' },
+    { id: 'hand-0004', parentId: 'root-0001', depth: 1, status: 'running', origin: 'subagent', source: 'startup' },
+    { id: 'leaf-manager-0005', parentId: 'root-0001', depth: 1, status: 'unknown', origin: null, source: 'startup' },
+    { id: 'second-root-0006', parentId: null, depth: 0, status: 'idle', origin: null, source: 'resume' },
+    { id: 'orphan-0007', parentId: 'not-attached', depth: 1, status: 'idle', origin: 'subagent', source: 'startup' },
+    { id: 'bad-depth', parentId: null, depth: -4, status: 'hibernating', origin: 'subagent', source: 'startup' },
+    { id: 'root-0001', depth: 0, status: 'running', origin: null, source: 'duplicate-must-drop' },
+  ]);
+  assert.equal(roster.length, 8);
+  assert.equal(roster.find((entry) => entry.id === 'bad-depth').depth, 0);
+  assert.equal(roster.find((entry) => entry.id === 'bad-depth').status, 'unknown');
+  const tiers = deriveTiers(roster);
+  assert.deepEqual([...tiers[1].map((entry) => entry.id)], ['root-0001', 'second-root-0006', 'bad-depth']);
+  assert.deepEqual([...tiers[2].map((entry) => entry.id)], ['manager-0002']);
+  assert.deepEqual([...tiers[3].map((entry) => entry.id)], ['hand-0004', 'orphan-0007', 'worker-0003', 'leaf-manager-0005']);
+  assert.equal(defaultTier({ 1: [], 2: [{}], 3: [{}] }), 2);
+  assert.equal(defaultTier({ 1: [], 2: [], 3: [{}] }), 3);
+  assert.equal(defaultTier({ 1: [], 2: [], 3: [] }), 0);
+  assert.equal(shortId('short-id'), 'short-id');
+  assert.equal(shortId('0123456789abcdefghijklmnopqrstuvwxyz'), '…' + '0123456789abcdefghijklmnopqrstuvwxyz'.slice(-15));
+  const zh = dictionaries.zh;
+  assert.ok(zh.agentsEmpty.includes('{n}'));
+});
+
+test('the agent menu renders the trigger, three tiers, status summaries and honest empty states', () => {
+  const runtime = fakeReactRuntime();
+  const plugin = clientPlugin(runtime.React);
+  const { AgentsMenu, dictionaries } = plugin.__internals;
+  const t = (key) => dictionaries.en[key] ?? key;
+  const roster = [
+    { id: 'root-0001', parentId: null, depth: 0, origin: null, status: 'idle', source: 'startup' },
+    { id: 'manager-0002', parentId: 'root-0001', depth: 1, origin: 'subagent', status: 'running', source: 'resume' },
+    { id: 'worker-0003', parentId: 'manager-0002', depth: 2, origin: 'subagent', status: 'idle', source: 'resume' },
+  ];
+  const namedRoster = {
+    status: 'ready', updatedAt: 1,
+    agents: [
+      { name: 'Athena', tier: 'manager', tierNumber: 2, field: 'planning', state: 'working', uses: 4, reports: null, personality: { who: 'Wise strategist', drive: 'Turn uncertainty into a plan.' }, source: 'h-roster' },
+      { name: 'Hephaestus', tier: 'worker', tierNumber: 3, field: 'forge', state: 'primed', uses: 2, reports: 'Athena', personality: { who: 'Maker', drive: 'Make it real, once.' }, source: 'h-roster' },
+      { name: 'Banked Ghost', tier: 'worker', tierNumber: 3, field: 'none', state: 'banked', uses: 0, reports: null, personality: { who: 'Hidden', drive: 'Hidden' }, source: 'h-roster' },
+    ],
+  };
+  runtime.render(AgentsMenu, { roster, namedRoster, t, harnessName: 'Fixture Harness' });
+  let tree = runtime.tree;
+  const trigger = byClass(tree, 'ah-ah-trigger')[0];
+  assert.equal(trigger.props['aria-haspopup'], 'dialog');
+  assert.equal(trigger.props['aria-expanded'], false);
+  assert.equal(trigger.props['aria-controls'], 'ah-ah-panel-ah-test');
+  assert.equal(trigger.props['data-running'], 'true');
+  assert.match(treeText(trigger), /Agents/);
+  assert.match(treeText(trigger), /2\/5/);
+  assert.equal(byClass(tree, 'ah-ah-panel').length, 0, 'closed menus render no dialog');
+  trigger.props.onClick();
+  tree = runtime.tree;
+  assert.equal(byClass(tree, 'ah-ah-panel').length, 1, 'clicking the trigger opens the portalled dialog content');
+  assert.equal(byClass(tree, 'ah-ah-trigger')[0].props['aria-expanded'], true);
+  assert.match(treeText(tree), /Fixture Harness/);
+  assert.match(treeText(tree), /Live agents/);
+  assert.match(treeText(tree), /Non-banked · live in this workspace/);
+  let tiers = byClass(tree, 'ah-ah-tier');
+  assert.equal(tiers.length, 3);
+  assert.deepEqual(tiers.map((button) => button.props['aria-expanded']), [true, false, false]);
+  assert.match(tiers[0].props['aria-label'], /Tier 1, Judgment: 1 idle, 1 live/);
+  assert.match(tiers[1].props['aria-label'], /Tier 2, Orchestration: 1 running · 1 working, 2 live/);
+  assert.match(tiers[2].props['aria-label'], /Tier 3, Execution: 1 idle · 1 primed, 2 live/);
+  let regions = byClass(tree, 'ah-ah-region');
+  assert.equal(regions[0].props['data-open'], 'true');
+  assert.equal(regions[1].props['aria-hidden'], 'true');
+  assert.match(treeText(regions[0]), /root-0001/);
+  assert.match(treeText(regions[0]), /Idle/);
+  assert.doesNotMatch(treeText(regions[0]), /Athena|Hephaestus|Banked Ghost/);
+  // Selecting Tier 2 expands only it; its row still names the real parent, origin and source.
+  tiers[1].props.onClick();
+  tree = runtime.tree;
+  tiers = byClass(tree, 'ah-ah-tier');
+  assert.deepEqual(tiers.map((button) => button.props['aria-expanded']), [false, true, false]);
+  regions = byClass(tree, 'ah-ah-region');
+  assert.deepEqual(regions.map((region) => region.props['data-open']), ['false', 'true', 'false']);
+  const managerRegion = treeText(regions[1]);
+  assert.match(managerRegion, /manager-0002/);
+  assert.match(managerRegion, /subagent/);
+  assert.match(managerRegion, /resume/);
+  assert.match(managerRegion, /root-0001/);
+  assert.match(managerRegion, /Running/);
+  assert.match(managerRegion, /Named Harness minds · 1/);
+  assert.match(managerRegion, /Athena/);
+  assert.match(managerRegion, /planning/);
+  assert.match(managerRegion, /Working/);
+  assert.match(managerRegion, /Turn uncertainty into a plan\./);
+  assert.doesNotMatch(managerRegion, /Banked Ghost/);
+  assert.equal(byClass(tree, 'ah-ah-agent').filter((row) => row.props['data-status'] === 'running').length, 1);
+  // Tier 3 shows both the DSH worker (with parent) and the real named worker.
+  tiers[2].props.onClick();
+  tree = runtime.tree;
+  tiers = byClass(tree, 'ah-ah-tier');
+  assert.deepEqual(tiers.map((button) => button.props['aria-expanded']), [false, false, true]);
+  const workerRegion = treeText(byClass(tree, 'ah-ah-region')[2]);
+  assert.match(workerRegion, /worker-0003/);
+  assert.match(workerRegion, /Hephaestus/);
+  assert.match(workerRegion, /forge/);
+  assert.match(workerRegion, /Primed/);
+  assert.match(workerRegion, /Make it real, once\./);
+  assert.match(workerRegion, /manager-0002/);
+
+  // A roster with only a Tier 1 root: Tier 2 and Tier 3 must say so plainly.
+  const lonely = fakeReactRuntime();
+  const lonelyPlugin = clientPlugin(lonely.React);
+  lonely.render(lonelyPlugin.__internals.AgentsMenu, { roster: [roster[0]], namedRoster: { status: 'ready', agents: [] }, t });
+  let lonelyTree = lonely.tree;
+  byClass(lonelyTree, 'ah-ah-trigger')[0].props.onClick();
+  lonelyTree = lonely.tree;
+  let lonelyTiers = byClass(lonelyTree, 'ah-ah-tier');
+  assert.deepEqual(lonelyTiers.map((button) => button.props['aria-expanded']), [true, false, false]);
+  assert.match(lonelyTiers[1].props['aria-label'], /Tier 2, Orchestration: No live agents, 0 live/);
+  assert.match(lonelyTiers[2].props['aria-label'], /Tier 3, Execution: No live agents, 0 live/);
+  lonelyTiers[1].props.onClick();
+  lonelyTree = lonely.tree;
+  let lonelyRegions = byClass(lonelyTree, 'ah-ah-region');
+  assert.equal(lonelyRegions[1].props['data-open'], 'true');
+  assert.match(treeText(lonelyRegions[1]), /No Tier 2 agents are active/);
+  assert.match(treeText(lonelyRegions[2]), /No Tier 3 agents are active/);
+  assert.equal(byClass(lonelyTree, 'ah-ah-agent').length, 1);
+  // Selecting the open tier again collapses the accordion without inventing rows.
+  byClass(lonelyTree, 'ah-ah-tier')[1].props.onClick();
+  lonelyTree = lonely.tree;
+  assert.deepEqual(byClass(lonelyTree, 'ah-ah-tier').map((button) => button.props['aria-expanded']), [false, false, false]);
+  assert.equal(byClass(lonelyTree, 'ah-ah-agent').length, 1);
+});
+
+test('an unavailable or loading named roster is reported honestly and never replaced by invented rows', () => {
+  const t = (key) => clientPlugin(fakeReactRuntime().React).__internals.dictionaries.en[key] ?? key;
+  const roster = [{ id: 'root-0001', parentId: null, depth: 0, origin: null, status: 'idle', source: 'startup' }];
+
+  const down = fakeReactRuntime();
+  const downMenu = clientPlugin(down.React).__internals.AgentsMenu;
+  down.render(downMenu, { roster, namedRoster: { status: 'unavailable', updatedAt: 5, agents: [] }, t });
+  byClass(down.tree, 'ah-ah-trigger')[0].props.onClick();
+  let tree = down.tree;
+  let trigger = byClass(tree, 'ah-ah-trigger')[0];
+  assert.match(trigger.props['aria-label'], /named roster unavailable/);
+  let tiers = byClass(tree, 'ah-ah-tier');
+  assert.match(tiers[1].props['aria-label'], /Named roster unavailable, 0 known live/);
+  assert.equal(tiers[1].props['aria-expanded'], false);
+  byClass(tree, 'ah-ah-tier')[1].props.onClick();
+  tree = down.tree;
+  let region = treeText(byClass(tree, 'ah-ah-region')[1]);
+  assert.match(region, /Named Harness roster unavailable/);
+  assert.doesNotMatch(region, /No Tier 2 agents are active/);
+  assert.equal(byClass(tree, 'ah-ah-named-agent').length, 0, 'no fake named rows');
+  assert.equal(byClass(tree, 'ah-ah-agent').length, 1, 'only the real DSH root exists');
+
+  const waiting = fakeReactRuntime();
+  const waitingMenu = clientPlugin(waiting.React).__internals.AgentsMenu;
+  waiting.render(waitingMenu, { roster, namedRoster: { status: 'loading', updatedAt: null, agents: [] }, t });
+  byClass(waiting.tree, 'ah-ah-trigger')[0].props.onClick();
+  tree = waiting.tree;
+  byClass(tree, 'ah-ah-tier')[2].props.onClick();
+  tree = waiting.tree;
+  region = treeText(byClass(tree, 'ah-ah-region')[2]);
+  assert.match(region, /Reading the named Harness roster…/);
+  assert.doesNotMatch(region, /No Tier 3 agents are active/);
+  assert.equal(byClass(tree, 'ah-ah-named-agent').length, 0);
 });
 
 test('project discovery finds the nearest installed Harness and ignores ordinary folders', (t) => {
@@ -139,7 +429,7 @@ test('project discovery finds the nearest installed Harness and ignores ordinary
 test('only attached Agents get the tool and compact prompt; snapshots and disposal follow them', (t) => {
   const root = fixture(t);
   const ctx = new FakeContext();
-  apply(ctx, {});
+  apply(ctx, { namedRoster: false });
   const a = agent('session-a', root);
   const plain = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-dsh-unattached-'));
   t.after(() => fs.rmSync(plain, { recursive: true, force: true }));
@@ -213,7 +503,7 @@ test('harness_query validates inputs, stays bounded, and defaults learn to proje
     return { ok: true, text: argv[0] === 'show' ? 'x'.repeat(200) : 'result from fixture', code: 0 };
   };
   const ctx = new FakeContext();
-  apply(ctx, { runner, maxOutputChars: 80 });
+  apply(ctx, { runner, maxOutputChars: 80, namedRoster: false });
   const a = agent('session-tool', root);
   ctx.emit('agent/created', { agent: a, source: 'startup' });
   const tool = a.tools[0];
@@ -257,6 +547,55 @@ test('harness_query validates inputs, stays bounded, and defaults learn to proje
   assert.deepEqual(toolStats.byAction.invalid, { calls: 1, failed: 1, outputChars: 0 });
 });
 
+test('the attached DSH tool can read live account balances without exposing credentials or inventing a value', async (t) => {
+  const root = fixture(t);
+  const calls = [];
+  const ctx = new FakeContext();
+  const runner = async () => { throw new Error('balance must not launch the project CLI'); };
+  apply(ctx, { runner, dshVersion: 'fixture-version', locale: 'en-US', namedRoster: false });
+  ctx.deepseekAccount = {
+    async getBalance(metadata) {
+      calls.push(metadata);
+      return { status: 'ready', value: [{ currency: 'CNY', balance: '12.3400' }, { currency: 'USD', balance: '0E-16' }], bonusWallets: [{ currency: 'CNY', balance: '5.00' }] };
+    },
+  };
+  const a = agent('session-balance', root);
+  ctx.emit('agent/created', { agent: a, source: 'startup' });
+  const tool = a.tools[0];
+  assert.ok(tool.parameters.properties.action.enum.includes('balance'));
+  const read = await tool.execute({ action: 'balance' }, {});
+  assert.equal(read.text, 'DeepSeek account balance — topped-up: 12.3400 CNY, 0E-16 USD; granted: 5.00 CNY.');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].version, 'fixture-version');
+  assert.equal(calls[0].locale, 'en-US');
+  assert.equal(Number.isInteger(calls[0].timezoneOffsetSeconds), true);
+  assert.deepEqual(Object.keys(calls[0]).sort(), ['locale', 'timezoneOffsetSeconds', 'version']);
+  const telemetry = fs.readFileSync(path.join(root, '.harness', 'state', 'dsh-bridge', 'tools.jsonl'), 'utf8');
+  const event = JSON.parse(telemetry.trim().split('\n').at(-1));
+  assert.equal(event.action, 'balance');
+  assert.equal(event.ok, true);
+  assert.equal(event.outputChars, read.text.length);
+  assert.equal(telemetry.includes('12.3400'), false, 'balances are returned live, not stored in tool telemetry');
+
+  ctx.deepseekAccount = { async getBalance() { return null; } };
+  const signedOut = await tool.execute({ action: 'balance' }, {});
+  assert.match(signedOut.text, /No DeepSeek account is signed in/);
+  ctx.deepseekAccount = { async getBalance() { return { status: 'failed' }; } };
+  assert.match((await tool.execute({ action: 'balance' }, {})).text, /could not be read\. No amount is assumed to be zero/);
+  ctx.deepseekAccount = { async getBalance() { throw new Error('credential secretly bad'); } };
+  assert.match((await tool.execute({ action: 'balance' }, {})).text, /could not be read\. No amount is assumed to be zero/);
+  delete ctx.deepseekAccount;
+  assert.match((await tool.execute({ action: 'balance' }, {})).text, /unavailable in this Host profile/);
+  const stats = JSON.parse(response().body || '{}');
+  assert.equal(stats.attached, undefined);
+  let snapshot = response();
+  ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-balance' }, snapshot);
+  const tools = JSON.parse(snapshot.body).attached[0].tools;
+  assert.equal(tools.byAction.balance.calls, 5);
+  assert.equal(tools.byAction.balance.failed, 4);
+  assert.equal(telemetry.includes('credential secretly bad'), false);
+});
+
 test('the real h CLI runs as a child without a shell, receives stdin, and reports failure honestly', async (t) => {
   const root = fixture(t, { hBody: [
     "let input = '';",
@@ -287,7 +626,7 @@ test('the real h CLI runs as a child without a shell, receives stdin, and report
 test('every attached model call is observed without changing a chunk and only numeric usage is recorded', async (t) => {
   const root = fixture(t);
   const ctx = new FakeContext();
-  apply(ctx, {});
+  apply(ctx, { namedRoster: false });
   const a = agent('session-usage', root);
   ctx.emit('agent/created', { agent: a, source: 'resume' });
   const observe = ctx.handlers.get('llm/stream')[0];
@@ -384,6 +723,198 @@ test('every attached model call is observed without changing a chunk and only nu
   assert.equal(fs.readFileSync(attemptFile, 'utf8').trim().split('\n').length, 2);
 });
 
+test('state adds a same-root live DSH roster with truthful metadata, status updates and disposal', (t) => {
+  const root = fixture(t);
+  const other = fixture(t);
+  const ctx = new FakeContext();
+  apply(ctx, { namedRoster: false });
+  const ids = {
+    root: 'root-session-000001', manager: 'manager-session-000002', worker: 'worker-session-000003',
+    hand: 'hand-session-000004', hostile: 'hostile-session-000005', foreign: 'foreign-session-000006',
+  };
+  const rootAgent = agent(ids.root, root, {
+    status: 'running', prompt: 'PRIVATE ROOT PROMPT', messages: [{ text: 'PRIVATE ROOT MESSAGE' }],
+    header: { prompt: 'PRIVATE HEADER PROMPT', task: 'PRIVATE HEADER TASK' }, session: { messages: [{ text: 'PRIVATE SESSION' }] },
+  });
+  const manager = agent(ids.manager, root, { status: 'running', header: { parentSession: ids.root, delegationDepth: 1, origin: 'subagent', task: 'PRIVATE TASK' } });
+  const worker = agent(ids.worker, root, { status: 'idle', header: { parentSession: ids.manager, delegationDepth: 2, origin: 'subagent' } });
+  const hand = agent(ids.hand, root, { status: 'idle', header: { parentSession: ids.root, delegationDepth: 1, origin: 'subagent' } });
+  const hostile = agent(ids.hostile, root, {
+    status: 'sleeping', prompt: 'PRIVATE HOSTILE PROMPT',
+    header: { parentSession: { secret: 'PRIVATE OBJECT' }, delegationDepth: -2, origin: { secret: 'PRIVATE ORIGIN' } },
+  });
+  const foreign = agent(ids.foreign, other, { status: 'running' });
+  ctx.emit('agent/created', { agent: rootAgent, source: 'startup' });
+  ctx.emit('agent/created', { agent: manager, source: 'resume' });
+  ctx.emit('agent/created', { agent: worker, source: 'startup' });
+  ctx.emit('agent/created', { agent: hand, source: 'resume' });
+  ctx.emit('agent/created', { agent: hostile, source: 'startup' });
+  ctx.emit('agent/created', { agent: foreign, source: 'startup' });
+
+  const get = (url) => {
+    const res = response();
+    ctx.routes[0].handler({ method: 'GET', url }, res);
+    assert.equal(res.status, 200);
+    return { res, payload: JSON.parse(res.body) };
+  };
+  let { res, payload } = get(`/api/agnostic-harness/state?sessionId=${ids.worker}`);
+  assert.equal(payload.attached.length, 1);
+  assert.equal(payload.attached[0].sessionId, ids.worker);
+  assert.deepEqual(payload.attached[0].agent, { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle' });
+  assert.deepEqual(Object.keys(payload.roster[0]).sort(), ['depth', 'id', 'origin', 'parentId', 'source', 'status']);
+  assert.deepEqual(payload.roster.map((entry) => entry.id), [ids.hostile, ids.hand, ids.manager, ids.root, ids.worker].sort());
+  let rosterById = Object.fromEntries(payload.roster.map((entry) => [entry.id, entry]));
+  assert.deepEqual(rosterById[ids.root], { id: ids.root, parentId: null, depth: 0, origin: null, status: 'running', source: 'startup' });
+  assert.deepEqual(rosterById[ids.manager], { id: ids.manager, parentId: ids.root, depth: 1, origin: 'subagent', status: 'running', source: 'resume' });
+  assert.deepEqual(rosterById[ids.worker], { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle', source: 'startup' });
+  assert.deepEqual(rosterById[ids.hostile], { id: ids.hostile, parentId: null, depth: 0, origin: null, status: 'unknown', source: 'startup' });
+  assert.equal(rosterById[ids.foreign], undefined, 'another project root is not in this roster');
+  for (const secret of ['PRIVATE', 'sleeping', 'secret']) assert.equal(res.body.includes(secret), false, secret);
+
+  // Lifecycle status follows agent/status for attached agents only.
+  ctx.emit('agent/status', { agent: worker, status: 'running' });
+  ctx.emit('agent/status', { agent: agent('never-attached', root), status: 'running' });
+  ctx.emit('agent/status', { agent: foreign, status: 'idle' });
+  ({ payload } = get(`/api/agnostic-harness/state?sessionId=${ids.worker}`));
+  assert.equal(payload.attached[0].agent.status, 'running');
+  assert.equal(payload.roster.find((entry) => entry.id === ids.worker).status, 'running');
+  ({ payload } = get(`/api/agnostic-harness/state?sessionId=${ids.root}`));
+  assert.equal(payload.roster.some((entry) => entry.id === ids.foreign), false);
+  ({ payload } = get(`/api/agnostic-harness/state?sessionId=${ids.foreign}`));
+  assert.equal(payload.attached[0].agent.status, 'idle');
+
+  // No sessionId keeps the existing authenticated all-attached snapshot; roster is all attached too.
+  ({ payload } = get('/api/agnostic-harness/state'));
+  assert.equal(payload.attached.length, 6);
+  assert.equal(payload.roster.length, 6);
+  assert.deepEqual(payload.roster.map((entry) => entry.id), [...payload.roster.map((entry) => entry.id)].sort());
+  assert.equal(payload.attached.every((entry) => entry.agent && entry.agent.id === entry.sessionId), true);
+
+  // Disposal removes the agent from both attached and roster; an unattached request has no roster.
+  ctx.emit('agent/disposed', { agent: worker });
+  assert.equal(worker.tools[0].removed, true);
+  ({ payload } = get(`/api/agnostic-harness/state?sessionId=${ids.worker}`));
+  assert.deepEqual(payload.attached, []);
+  assert.deepEqual(payload.roster, []);
+  ({ payload } = get(`/api/agnostic-harness/state?sessionId=${ids.root}`));
+  assert.deepEqual(payload.attached.map((entry) => entry.sessionId), [ids.root]);
+  assert.equal(payload.roster.some((entry) => entry.id === ids.worker), false);
+  assert.equal(payload.roster.some((entry) => entry.id === ids.manager), true);
+  ctx.dispose();
+});
+
+test('named AH minds come only from read-only h roster, drop banked rows, cache and refresh, and fail honestly', async (t) => {
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const root = fixture(t);
+  const calls = [];
+  const rows = [
+    { name: 'Athena', tier: 'manager', tierNumber: 2, field: 'planning', state: 'working', uses: 4, reports: null, personality: { who: 'Wise strategist', drive: 'Turn uncertainty into a plan.', secret: 'PRIVATE WHOLE' }, prompt: 'PRIVATE PROMPT' },
+    { name: 'Hephaestus', tier: 'worker', tierNumber: 3, field: 'forge', state: 'primed', uses: 2, reports: 'Athena', personality: { who: 'Maker', drive: 'Make it real, once.' } },
+    { name: 'Calliope', tier: 'artist', tierNumber: 3, field: 'illustration', state: 'summoned', uses: 1, reports: 'Athena', personality: { who: 'Muse', drive: 'Colour the world.' } },
+    { name: 'Morpheus', tier: 'dreamer', tierNumber: 3, field: 'dreams', state: 'working', uses: 9, reports: null, personality: { who: 'Dreamer', drive: 'Imagine beyond.' } },
+    { name: 'BankedOne', tier: 'worker', tierNumber: 3, field: 'hidden', state: 'banked', uses: 99, reports: null, personality: { who: 'Banked', drive: 'Hidden' } },
+    { name: 'UnknownTier', tier: 'intern', tierNumber: 3, field: 'x', state: 'working', uses: 0, reports: null, personality: { who: '', drive: '' } },
+  ];
+  const runner = async (cwd, argv, options) => {
+    calls.push({ cwd, argv: [...argv], options });
+    if (argv[0] !== 'roster') return { ok: false, text: 'unexpected command' };
+    return { ok: true, stdout: JSON.stringify(rows), text: JSON.stringify(rows) };
+  };
+  const ctx = new FakeContext();
+  apply(ctx, { runner, rosterCacheMs: 60000, rosterTimeoutMs: 1500 });
+  const a = agent('session-named', root);
+  ctx.emit('agent/created', { agent: a, source: 'startup' });
+  const get = () => {
+    const res = response();
+    ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-named' }, res);
+    return { res, payload: JSON.parse(res.body) };
+  };
+  let { res, payload } = get();
+  assert.deepEqual(payload.namedRoster, { status: 'loading', updatedAt: null, agents: [] });
+  assert.equal(payload.roster.length, 1, 'DSH roster is independent of the named roster');
+  await wait(20);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].cwd, root);
+  assert.deepEqual(calls[0].argv, ['roster']);
+  assert.equal(calls[0].options.timeoutMs, 1500);
+  ({ res, payload } = get());
+  assert.equal(payload.namedRoster.status, 'ready');
+  assert.equal(typeof payload.namedRoster.updatedAt, 'number');
+  assert.deepEqual(payload.namedRoster.agents.map((entry) => entry.name), ['Athena', 'Calliope', 'Hephaestus', 'Morpheus']);
+  assert.deepEqual(payload.namedRoster.agents.map((entry) => entry.tierNumber), [2, 3, 3, 3]);
+  assert.deepEqual(payload.namedRoster.agents.map((entry) => entry.state), ['working', 'summoned', 'primed', 'working']);
+  for (const entry of payload.namedRoster.agents) {
+    assert.deepEqual(Object.keys(entry).sort(), ['field', 'name', 'personality', 'reports', 'source', 'state', 'tier', 'tierNumber', 'uses']);
+    assert.deepEqual(Object.keys(entry.personality).sort(), ['drive', 'who']);
+    assert.equal(entry.source, 'h-roster');
+  }
+  const athena = payload.namedRoster.agents.find((entry) => entry.name === 'Athena');
+  assert.equal(athena.field, 'planning');
+  assert.equal(athena.uses, 4);
+  assert.equal(athena.personality.who, 'Wise strategist');
+  assert.equal(athena.personality.drive, 'Turn uncertainty into a plan.');
+  assert.equal(payload.namedRoster.agents.find((entry) => entry.name === 'Hephaestus').reports, 'Athena');
+  for (const secret of ['PRIVATE', 'BankedOne', 'UnknownTier', 'secret']) assert.equal(res.body.includes(secret), false, secret);
+  get();
+  assert.equal(calls.length, 1, 'a fresh reading is served from cache');
+
+  // A failed command never crashes the route or invents named rows.
+  const downRoot = fixture(t);
+  let downCalls = 0;
+  const downCtx = new FakeContext();
+  apply(downCtx, {
+    rosterCacheMs: 60000,
+    runner: async () => { downCalls += 1; throw new Error('PRIVATE failure detail'); },
+  });
+  downCtx.emit('agent/created', { agent: agent('session-down', downRoot), source: 'startup' });
+  const downGet = () => {
+    const responseObject = response();
+    downCtx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-down' }, responseObject);
+    return { res: responseObject, payload: JSON.parse(responseObject.body) };
+  };
+  assert.equal(downGet().payload.namedRoster.status, 'loading');
+  await wait(20);
+  const down = downGet();
+  assert.equal(down.payload.namedRoster.status, 'unavailable');
+  assert.equal(down.payload.namedRoster.updatedAt === null, false);
+  assert.deepEqual(down.payload.namedRoster.agents, []);
+  assert.equal(down.res.body.includes('PRIVATE'), false);
+  assert.equal(downCalls, 1);
+  downGet();
+  assert.equal(downCalls, 1, 'negative results are cached briefly too');
+  downCtx.dispose();
+
+  // After the short cache window the next request refreshes without blocking the response.
+  const refreshRoot = fixture(t);
+  let revision = 0;
+  let refreshCalls = 0;
+  const refreshCtx = new FakeContext();
+  apply(refreshCtx, {
+    rosterCacheMs: 60, rosterTimeoutMs: 1000,
+    runner: async () => {
+      refreshCalls += 1;
+      const name = revision++ === 0 ? 'FirstMind' : 'SecondMind';
+      const body = JSON.stringify([{ name, tier: 'worker', tierNumber: 3, field: 'craft', state: 'primed', uses: 1, reports: null, personality: { who: 'A maker', drive: 'Do it well.' } }]);
+      return { ok: true, stdout: body, text: body };
+    },
+  });
+  refreshCtx.emit('agent/created', { agent: agent('session-refresh', refreshRoot), source: 'startup' });
+  const refreshGet = () => {
+    const res = response();
+    refreshCtx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-refresh' }, res);
+    return JSON.parse(res.body).namedRoster;
+  };
+  assert.equal(refreshGet().status, 'loading');
+  await wait(20);
+  assert.equal(refreshGet().agents[0].name, 'FirstMind');
+  await wait(80);
+  assert.equal(refreshGet().agents[0].name, 'FirstMind', 'stale response is served while the refresh runs');
+  await wait(20);
+  assert.equal(refreshGet().agents[0].name, 'SecondMind');
+  assert.ok(refreshCalls >= 2);
+  refreshCtx.dispose();
+});
+
 test('pure projections handle missing or hostile values without inventing numbers', (t) => {
   const root = fixture(t, { panel: { on: false, usage: { percent: 'wrong', week: null }, tiers: { worker: { working: -4 } }, deepseek: { on: 'yes' } } });
   const panel = readPanel(root);
@@ -394,7 +925,7 @@ test('pure projections handle missing or hostile values without inventing number
   assert.equal(panel.deepseek.on, false);
   assert.equal(JSON.stringify(panel).includes('wrong'), false);
   assert.deepEqual(readProject(root), { name: 'Fixture Project', harness: 'Fixture Harness', goal: 'Prove the bridge.' });
-  assert.match(harnessBrief(readProject(root)), /^Agnostic Harness is attached/);
+    assert.match(harnessBrief(readProject(root)), /^Fixture Harness is attached/);
   const stats = emptyUsage();
   addUsage(stats, { inputTokens: -9, outputTokens: 3.9, cacheReadTokens: 700, cacheWriteTokens: 20, reasoningTokens: 2 }, { at: 5 });
   assert.deepEqual(stats, { calls: 1, inputTokens: 0, outputTokens: 3, totalTokens: 723, cacheReadTokens: 700, cacheWriteTokens: 20, reasoningTokens: 2, errors: 0, lastAt: 5 });
