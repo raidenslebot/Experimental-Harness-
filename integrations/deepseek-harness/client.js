@@ -21,7 +21,7 @@ window.__ModuleLoader__.load({
         noUsage: 'No model calls recorded for this session yet.',
         open: 'Show Agnostic Harness details', close: 'Hide Agnostic Harness details',
         agents: 'Agents', agentsTitle: 'Live agents', agentsBrand: 'AGNOSTIC HARNESS',
-        agentsNote: 'Non-banked · live in this workspace', agentsDialog: 'Live agents by tier',
+        agentsNote: 'Recorded roles · unassigned sessions shown separately', agentsDialog: 'Live agents by assigned tier',
         agentsTrigger: 'Agents — {running} running of {total} live',
         agentsTriggerPartial: 'Agents — {running} running · {total} DSH live · named roster unavailable',
         agentsLivePartial: '{n} DSH live',
@@ -35,6 +35,7 @@ window.__ModuleLoader__.load({
         agentsSource: 'source {value}', agentsReportsTo: 'reports to {id}',
         agentsStatusRunning: 'Running', agentsStatusIdle: 'Idle', agentsStatusUnknown: 'Status unknown',
         namedWorking: '{n} working', namedPrimed: '{n} primed', namedSummoned: '{n} summoned',
+        agentsUnassigned: 'Delegated sessions · no assigned tier',
         namedGroup: 'Named Harness minds · {n}', namedLoading: 'Reading the named Harness roster…',
         namedUnavailable: 'Named Harness roster unavailable',
         namedLoadingShort: 'Reading named roster…', namedUnavailableShort: 'Named roster unavailable',
@@ -54,7 +55,7 @@ window.__ModuleLoader__.load({
         noUsage: '本次会话尚未记录模型调用。',
         open: '显示 Agnostic Harness 详情', close: '隐藏 Agnostic Harness 详情',
         agents: '智能体', agentsTitle: '实时智能体', agentsBrand: 'AGNOSTIC HARNESS',
-        agentsNote: '未入库 · 在此工作区实时运行', agentsDialog: '按层级查看实时智能体',
+        agentsNote: '已记录角色 · 未分配层级的工作会话单独列出', agentsDialog: '按已分配层级查看实时智能体',
         agentsTrigger: '智能体 — {total} 个实时中 {running} 个运行中',
         agentsTriggerPartial: '智能体 — {running} 个运行中 · {total} 个 DSH 实时 · 具名名册不可用',
         agentsLivePartial: '{n} 个 DSH 实时',
@@ -68,6 +69,7 @@ window.__ModuleLoader__.load({
         agentsSource: '接入方式 {value}', agentsReportsTo: '汇报给 {id}',
         agentsStatusRunning: '运行中', agentsStatusIdle: '空闲', agentsStatusUnknown: '状态未知',
         namedWorking: '{n} 个工作中', namedPrimed: '{n} 个待命', namedSummoned: '{n} 个已应召',
+        agentsUnassigned: '受委托的会话 · 尚未分配层级',
         namedGroup: '具名 Harness 成员 · {n}', namedLoading: '正在读取具名 Harness 名册…',
         namedUnavailable: '具名 Harness 名册暂不可用',
         namedLoadingShort: '正在读取具名名册…', namedUnavailableShort: '具名名册不可用',
@@ -281,43 +283,16 @@ window.__ModuleLoader__.load({
     }
 
     // ---- Agnostic Harness live agent tiers ---------------------------------
-    // Tier is derived only from attached, live topology. Nothing comes from an
-    // old panel roster, the bank, or any other roster: depth 0 is Tier 1; a
-    // non-root agent with a live attached descendant is Tier 2; every other
-    // non-root agent is Tier 3. A direct child of the lead with no children of
-    // its own is therefore a worker.
+    // Provider topology proves who delegates to whom, not who holds Harness
+    // authority. The human-facing root is the workspace Tier 1. Other live
+    // sessions remain unassigned here until the Harness records their role.
+    // Tier 2/3 members shown in these tiers come only from named recorded roles.
     function deriveTiers(roster) {
-      const tiers = { 1: [], 2: [], 3: [] };
-      const byId = new Map(roster.map((agent) => [agent.id, agent]));
-      const children = new Map();
-      for (const agent of roster) {
-        if (!agent.parentId || agent.parentId === agent.id || !byId.has(agent.parentId)) continue;
-        const list = children.get(agent.parentId) || [];
-        list.push(agent.id);
-        children.set(agent.parentId, list);
-      }
-      const hasLiveDescendant = (id) => {
-        const stack = [...(children.get(id) || [])];
-        const seen = new Set([id]);
-        while (stack.length) {
-          const next = stack.pop();
-          if (seen.has(next)) continue;
-          seen.add(next);
-          if (byId.has(next)) return true;
-          const grand = children.get(next);
-          if (grand) stack.push(...grand);
-        }
-        return false;
-      };
+      const tiers = { 1: [], 2: [], 3: [], unassigned: [] };
       const rank = { running: 0, idle: 1, unknown: 2 };
-      for (const agent of roster) {
-        let tier;
-        if (agent.depth === 0) tier = 1;
-        else tier = hasLiveDescendant(agent.id) ? 2 : 3;
-        tiers[tier].push(agent);
-      }
+      for (const agent of roster) (agent.depth === 0 ? tiers[1] : tiers.unassigned).push(agent);
       const order = (a, b) => (rank[a.status] - rank[b.status]) || (a.depth - b.depth) || compareId(a.id, b.id);
-      tiers[1].sort(order); tiers[2].sort(order); tiers[3].sort(order);
+      tiers[1].sort(order); tiers.unassigned.sort(order);
       return tiers;
     }
     function defaultTier(tiers) {
@@ -452,6 +427,8 @@ window.__ModuleLoader__.load({
 .ah-ah-agent[data-status="running"] .ah-ah-state, .ah-ah-agent[data-status="working"] .ah-ah-state { color: var(--dsw-alias-state-success-primary); }
 .ah-ah-agent[data-status="unknown"] .ah-ah-state, .ah-ah-agent[data-status="summoned"] .ah-ah-state { color: var(--dsw-alias-state-warn-primary); }
 .ah-ah-named { margin-top: 5px; padding-top: 7px; border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 76%, transparent); }
+.ah-ah-unassigned { margin-top: 4px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--dsw-alias-border-l1) 76%, transparent); }
+.ah-ah-unassigned-head { padding: 1px 8px 4px; color: var(--dsw-alias-label-secondary); font-size: 9.5px; line-height: 14px; font-weight: 650; letter-spacing: 0.075em; text-transform: uppercase; opacity: 0.86; }
 .ah-ah-named-label { padding: 1px 8px 4px; color: var(--dsw-alias-label-secondary); font-size: 9.5px; line-height: 14px; font-weight: 650; letter-spacing: 0.085em; text-transform: uppercase; opacity: 0.82; }
 .ah-ah-named-name-row { display: flex; align-items: baseline; flex-wrap: wrap; column-gap: 7px; row-gap: 1px; min-width: 0; }
 .ah-ah-named-name { color: var(--dsw-alias-label-primary); font-size: 12.5px; line-height: 17px; font-weight: 600; letter-spacing: -0.002em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
@@ -584,7 +561,7 @@ window.__ModuleLoader__.load({
               fill(t(namedReady ? 'agentsLive' : 'agentsLivePartial'), { n: totalKnown }),
             ]),
           ]),
-          h('div', { key: 'body', className: 'ah-ah-body' }, TIER_META.map((meta) => {
+          h('div', { key: 'body', className: 'ah-ah-body' }, [...TIER_META.map((meta) => {
             const title = t(meta.titleKey);
             const tierList = tiers[meta.n];
             const namedList = namedByTier[meta.n];
@@ -680,7 +657,20 @@ window.__ModuleLoader__.load({
                 ]),
               ]),
             ]);
-          })),
+          }), tiers.unassigned.length ? h('div', { key: 'unassigned', className: 'ah-ah-unassigned' }, [
+            h('div', { key: 'head', className: 'ah-ah-unassigned-head', role: 'heading', 'aria-level': 4 }, `${t('agentsUnassigned')} · ${tiers.unassigned.length}`),
+            h('div', { key: 'list', className: 'ah-ah-group', role: 'list', 'aria-label': t('agentsUnassigned') }, tiers.unassigned.map((agent) => {
+              const label = statusLabel(t, agent.status);
+              return h('div', { key: agent.id, className: 'ah-ah-agent', role: 'listitem', 'data-status': agent.status }, [
+                h('span', { key: 'dot', className: 'ah-ah-dot', 'aria-hidden': true }),
+                h('span', { key: 'main', className: 'ah-ah-agent-main' }, [
+                  h('span', { key: 'id', className: 'ah-ah-agent-id' }, shortId(agent.id)),
+                  h('span', { key: 'meta', className: 'ah-ah-agent-meta' }, [agent.origin, agent.source, agent.parentId ? `↳ ${shortId(agent.parentId)}` : null].filter(Boolean).join(' · ')),
+                ]),
+                h('span', { key: 'state', className: 'ah-ah-state' }, label),
+              ]);
+            })),
+          ]) : null].filter(Boolean)),
         ]);
         overlay = Portal ? h(Portal, { key: 'portal' }, panel) : panel;
       }

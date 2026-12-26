@@ -244,7 +244,7 @@ function treeText(node) {
   return node.children.map(treeText).join(' ');
 }
 
-test('live tiers come only from attached topology: roots, managers with live descendants, and hands-on leaves', () => {
+test('provider topology never assigns Harness authority: only roots are Tier 1 and other live sessions stay unassigned', () => {
   const plugin = clientPlugin(fakeReactRuntime().React);
   const { deriveTiers, defaultTier, shortId, normalizeRoster, dictionaries } = plugin.__internals;
   const roster = normalizeRoster([
@@ -263,8 +263,9 @@ test('live tiers come only from attached topology: roots, managers with live des
   assert.equal(roster.find((entry) => entry.id === 'bad-depth').status, 'unknown');
   const tiers = deriveTiers(roster);
   assert.deepEqual([...tiers[1].map((entry) => entry.id)], ['root-0001', 'second-root-0006', 'bad-depth']);
-  assert.deepEqual([...tiers[2].map((entry) => entry.id)], ['manager-0002']);
-  assert.deepEqual([...tiers[3].map((entry) => entry.id)], ['hand-0004', 'orphan-0007', 'worker-0003', 'leaf-manager-0005']);
+  assert.equal(tiers[2].length, 0);
+  assert.equal(tiers[3].length, 0);
+  assert.deepEqual([...tiers.unassigned.map((entry) => entry.id)], ['hand-0004', 'manager-0002', 'orphan-0007', 'worker-0003', 'leaf-manager-0005']);
   assert.equal(defaultTier({ 1: [], 2: [{}], 3: [{}] }), 2);
   assert.equal(defaultTier({ 1: [], 2: [], 3: [{}] }), 3);
   assert.equal(defaultTier({ 1: [], 2: [], 3: [] }), 0);
@@ -308,13 +309,13 @@ test('the agent menu renders the trigger, three tiers, status summaries and hone
   assert.equal(byClass(tree, 'ah-ah-trigger')[0].props['aria-expanded'], true);
   assert.match(treeText(tree), /Fixture Harness/);
   assert.match(treeText(tree), /Live agents/);
-  assert.match(treeText(tree), /Non-banked · live in this workspace/);
+  assert.match(treeText(tree), /Recorded roles · unassigned sessions shown separately/);
   let tiers = byClass(tree, 'ah-ah-tier');
   assert.equal(tiers.length, 3);
   assert.deepEqual(tiers.map((button) => button.props['aria-expanded']), [true, false, false]);
   assert.match(tiers[0].props['aria-label'], /Tier 1, Judgment: 1 idle, 1 live/);
-  assert.match(tiers[1].props['aria-label'], /Tier 2, Orchestration: 1 running · 1 working, 2 live/);
-  assert.match(tiers[2].props['aria-label'], /Tier 3, Execution: 1 idle · 1 primed, 2 live/);
+  assert.match(tiers[1].props['aria-label'], /Tier 2, Orchestration: 1 working, 1 live/);
+  assert.match(tiers[2].props['aria-label'], /Tier 3, Execution: 1 primed, 1 live/);
   let regions = byClass(tree, 'ah-ah-region');
   assert.equal(regions[0].props['data-open'], 'true');
   assert.equal(regions[1].props['aria-hidden'], 'true');
@@ -322,7 +323,14 @@ test('the agent menu renders the trigger, three tiers, status summaries and hone
   assert.match(treeText(tree), /Fixture Harness · Named Harness minds · 1/, 'named minds are visibly scoped to their own workspace');
   assert.match(treeText(regions[0]), /Idle/);
   assert.doesNotMatch(treeText(regions[0]), /Athena|Hephaestus|Banked Ghost/);
-  // Selecting Tier 2 expands only it; its row still names the real parent, origin and source.
+  // Selecting Tier 2 expands only it; the named manager is assigned by its record.
+  let unassigned = byClass(tree, 'ah-ah-unassigned');
+  assert.equal(unassigned.length, 1);
+  assert.match(treeText(unassigned[0]), /Delegated sessions · no assigned tier · 2/);
+  assert.match(treeText(unassigned[0]), /manager-0002/);
+  assert.match(treeText(unassigned[0]), /worker-0003/);
+  assert.match(treeText(unassigned[0]), /↳ root-0001/);
+  assert.match(treeText(unassigned[0]), /Running/);
   tiers[1].props.onClick();
   tree = runtime.tree;
   tiers = byClass(tree, 'ah-ah-tier');
@@ -330,11 +338,6 @@ test('the agent menu renders the trigger, three tiers, status summaries and hone
   regions = byClass(tree, 'ah-ah-region');
   assert.deepEqual(regions.map((region) => region.props['data-open']), ['false', 'true', 'false']);
   const managerRegion = treeText(regions[1]);
-  assert.match(managerRegion, /manager-0002/);
-  assert.match(managerRegion, /subagent/);
-  assert.match(managerRegion, /resume/);
-  assert.match(managerRegion, /root-0001/);
-  assert.match(managerRegion, /Running/);
   assert.match(managerRegion, /Named Harness minds · 1/);
   assert.match(managerRegion, /Athena/);
   assert.match(managerRegion, /planning/);
@@ -342,18 +345,16 @@ test('the agent menu renders the trigger, three tiers, status summaries and hone
   assert.match(managerRegion, /Turn uncertainty into a plan\./);
   assert.doesNotMatch(managerRegion, /Banked Ghost/);
   assert.equal(byClass(tree, 'ah-ah-agent').filter((row) => row.props['data-status'] === 'running').length, 1);
-  // Tier 3 shows both the DSH worker (with parent) and the real named worker.
+  // Tier 3 shows the real named worker, not a DSH leaf by topology.
   tiers[2].props.onClick();
   tree = runtime.tree;
   tiers = byClass(tree, 'ah-ah-tier');
   assert.deepEqual(tiers.map((button) => button.props['aria-expanded']), [false, false, true]);
   const workerRegion = treeText(byClass(tree, 'ah-ah-region')[2]);
-  assert.match(workerRegion, /worker-0003/);
   assert.match(workerRegion, /Hephaestus/);
   assert.match(workerRegion, /forge/);
   assert.match(workerRegion, /Primed/);
   assert.match(workerRegion, /Make it real, once\./);
-  assert.match(workerRegion, /manager-0002/);
 
   // A roster with only a Tier 1 root: Tier 2 and Tier 3 must say so plainly.
   const lonely = fakeReactRuntime();
