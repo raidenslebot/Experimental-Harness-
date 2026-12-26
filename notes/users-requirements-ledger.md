@@ -34,6 +34,16 @@ Last audited: 2026-12-26, round 21. This is the durable answer to "go through ev
 | 28 | Finish remaining modpack fault/order/measurement/visual/play-test work; report built/tested/installed distinctly. | **not done; in progress** | Pending rj manager actual triage. Known latest artifact: Phidias READY at10:17 includes first tank turret family after last installed10:10; latest probe `last-art-12261021` ended hang in stderr, unproven/not accepted. No claim installed. |
 | 29 | Do all remaining art/visuals/animations at highest quality that DeepSeek can; avoid low-value work with limited usage. | **not done / pending** | Existing superior Claude art preserved. Need inspect pending hand-in/pipeline failure first; no new DeepSeek-created art accepted. Art is not just generated placeholder. |
 | 30 | Report results exact, no fake claims; unfinished is not done. | **must remain enforced** | Tests/docs fixtures only where not live; real ledger4 rows; actual balance dated; statuses above distinguish proof from plans. |
+| 31 | Human can endlessly add tasks without manual root message-by-message orchestration; the Harness absorbs them seamlessly like water into a lake, with cost rising gracefully under intelligent control. | **in progress** | `agnostic-lead` assigned durable atomic intake, decomposition, ownership, dedup, zero-token-at-rest queues, event-driven budgeted drain, compact root reporting and flood/restart/failure tests. Current root is still manual intake; not claimed done. |
+
+## Operating architecture confirmed by the human (round 26)
+
+- **Original root Tier 1 is the Harness itself**, directly addressed by the human. Its job is governance: identity, priorities, responsibility, quality and cost across simultaneous work domains. It is not a fourth hands-on manager.
+- **Experimental/Agnostic Harness:** independent Tier 1.5 `agnostic-lead`; owns the generic shared core and its continuous self-improvement.
+- **Website Harness:** independent Tier 1.5 `website-lead`; owns the new external domain adaptation and its staff. It builds Harness capability, not a website.
+- **RimWorld modpack:** Tier 2 `rj-modpack-manager`; owns the game/modpack handover, approval-gated tests/installs and modpack workers.
+- **RimWorld Harness:** distinct Tier 2 `rj-harness-manager`; owns the tailored local Harness instance and adapter only, never the modpack. Having one Tier2 for both RimWorld domains was incomplete.
+- Leads own their domain queues and workers. Root should receive compact decisions/exceptions/accepted evidence, not repeated raw reports. Any implementation must preserve the authority lineage of the original Tier1 across workspaces; workspace-local root is delegated authority, not a replacement identity.
 
 ## Standing corrections to prevent recurrence
 
