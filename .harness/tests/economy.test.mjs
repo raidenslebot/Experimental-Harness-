@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { aggregateDshUsage, attemptsLedger, evaluateRoutes, outcomesFile, priceAttempt, priceDshSession, readAttempts, readOutcomes, recordOutcome, reportText, routeReportText, summarize } from '../lead/economy.mjs';
+import { aggregateDshUsage, attemptsLedger, evaluateRoutes, evaluateWorkflows, outcomesFile, priceAttempt, priceDshSession, readAttempts, readOutcomes, recordOutcome, reportText, routeReportText, summarize, workflowReportText } from '../lead/economy.mjs';
 import { project } from './helper.mjs';
 
 function state(t) {
@@ -216,6 +216,7 @@ test('record validation rejects missing, impossible or ambiguous facts without w
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', usd: 'free' }, /at least 0/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', tokens: 2, session: 's' }, /Give one source of usage/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', class: 'bad class' }, /class must start/],
+    [{ task: 'x', tier: 3, model: 'm', result: 'accepted', workflow: 'bad workflow' }, /workflow must start/],
     [{ task: 'x', tier: 3, model: 'm', result: 'accepted', effort: 'extreme' }, /effort must be low/],
   ];
   for (const [input, pattern] of bad) await assert.rejects(() => recordOutcome(input, { state: dir }), pattern);
@@ -342,5 +343,144 @@ test('the real h economy command reports class/effort evidence and a candidate w
   assert.equal(p.h(['economy', 'routes']).code, 0);
   assert.match(`${p.h(['economy', 'routes'])}`, /No cheaper route is eligible|No Tier 1 baseline clears/);
   assert.equal(p.h(['economy', 'routes', '--min-attempts', '0']).code, 1);
+  assert.equal(p.errors(), '');
+});
+
+test('workflow evidence allows cheap imperfect drafts when recovered final results preserve quality and total cascade cost falls', () => {
+  const rows = [];
+  const add = (workflow, task, tier, model, result, score, usd, tokens = 1000) => rows.push({
+    task, class: 'code-edit', workflow, tier, provider: 'lab', model, result, score,
+    usage: tokens === null ? null : { totalTokens: tokens }, usd,
+  });
+  for (const [i, score] of [[1, 90], [2, 92], [3, 94]]) add('tier1-direct', `direct-${i}`, 1, 'strong', 'accepted', score, 0.1, 5000);
+
+  // Each draft is rejected: only 50% stage acceptance and no final score. Paying
+  // for every draft plus the repair still beats direct generation.
+  for (const [i, derived, final] of [[1, 91, 93], [2, 93, 94], [3, 95, 96]]) {
+    add('draft_then_repair', `task-${i}`, 3, 'cheap', 'rejected', final - 20, 0.001, 300);
+    add('draft_then_repair', `task-${i}`, 1, 'strong', 'accepted', derived, 0.04, 2000);
+  }
+  // A lower draft score is irrelevant if the delivered result clears every final
+  // quality gate; stage scores are deliberately not used by the evaluator.
+  for (const [i, score] of [[1, 90], [2, 92], [3, 94]]) {
+    add('quality_floor', `task-${i}`, 3, 'cheap', 'rejected', 1, 0.001, 300);
+    add('quality_floor', `task-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
+  }
+  for (const [i, score] of [[1, 89], [2, 94], [3, 95]]) {
+    add('weak_tail', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    add('weak_tail', `task-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
+  }
+  for (const [i, score] of [[1, 90], [2, 91], [3, 93]]) {
+    add('weaker_mean', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    add('weaker_mean', `task-${i}`, 1, 'strong', 'accepted', score, 0.04, 2000);
+  }
+  // One task never reaches final acceptance. Its rejected draft's cheap cost
+  // cannot hide the missing delivered result.
+  for (const i of [1, 2, 3]) {
+    add('unrecovered', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    if (i < 3) add('unrecovered', `task-${i}`, 1, 'strong', 'accepted', 95, 0.04, 2000);
+  }
+  // A missing price on any rejected stage makes total cascade money unknown.
+  for (const i of [1, 2, 3]) {
+    add('unpriced_draft', `task-${i}`, 3, 'cheap', 'rejected', 40, i === 3 ? null : 0.001, 300);
+    add('unpriced_draft', `task-${i}`, 1, 'strong', 'accepted', 95, 0.04, 2000);
+  }
+  for (const [i, score] of [[1, 95], [2, 96], [3, 97]]) {
+    add('premium_repair', `task-${i}`, 3, 'cheap', 'rejected', 40, 0.001, 300);
+    add('premium_repair', `task-${i}`, 1, 'strong', 'accepted', score, 0.12, 2000);
+  }
+
+  const result = evaluateWorkflows(rows, { minTasks: 3, baseline: 'Tier1-Direct' });
+  assert.equal(result.baseline, 'tier1-direct');
+  const item = result.classes[0];
+  assert.equal(item.class, 'code-edit');
+  assert.equal(item.status, 'candidate-observed');
+  assert.equal(item.baseline.meanFinalScore, 92);
+  assert.equal(item.baseline.minFinalScore, 90);
+  assert.ok(Math.abs(item.baseline.costPerAcceptedTask - 0.1) < 1e-12);
+  assert.deepEqual(item.eligible.map((g) => g.workflow), ['draft_then_repair', 'quality_floor']);
+  assert.equal(item.cheapest.workflow, 'draft_then_repair');
+  assert.equal(item.cheapest.stageAcceptanceRate, 0.5);
+  assert.equal(item.cheapest.finalAcceptanceRate, 1);
+  assert.equal(item.cheapest.attempts, 6);
+  assert.equal(item.cheapest.acceptedTasks, 3);
+  assert.equal(item.cheapest.restoredTasks, 3);
+  assert.equal(item.cheapest.meanFinalScore, 93);
+  assert.equal(item.cheapest.minFinalScore, 91);
+  assert.equal(item.cheapest.totalTokens, 6900, 'both rejected drafts and accepted repairs count');
+  assert.equal(item.cheapest.tokensPerAcceptedTask, 2300);
+  assert.equal(item.cheapest.attemptsPerAcceptedTask, 2);
+  assert.ok(Math.abs(item.cheapest.costPerAcceptedTask - 0.041) < 1e-12);
+  assert.ok(Math.abs(item.cheapest.totalUsd - 0.123) < 1e-12);
+  const wf = (name) => item.workflows.find((g) => g.workflow === name);
+  assert.match(wf('weak_tail').reasons.join('; '), /worst final quality 89\.0 below baseline 90\.0/);
+  assert.equal(wf('weak_tail').meanFinalScore > 92, true, 'mean alone does not excuse a worse final tail');
+  assert.match(wf('weaker_mean').reasons.join('; '), /mean final quality 91\.3 below baseline 92\.0/);
+  assert.match(wf('unrecovered').reasons.join('; '), /final acceptance 66\.7% below baseline 100%/);
+  assert.match(wf('unpriced_draft').reasons.join('; '), /total cascade money incomplete/);
+  assert.equal(wf('unpriced_draft').totalUsd, null);
+  assert.equal(wf('unpriced_draft').costPerAcceptedTask, null);
+  assert.match(wf('premium_repair').reasons.join('; '), /not cheaper per finally accepted task/);
+  assert.equal(wf('tier1-direct').eligible, false);
+  const text = workflowReportText(result);
+  assert.match(text, /^Workflow evidence \(at least 3 decided tasks per workflow; complete total money across every decided attempt; scored finally accepted results\)\./);
+  assert.match(text, /Rejected intermediate drafts count as cost, not as final quality\./);
+  assert.match(text, /code-edit: baseline workflow tier1-direct — 3\/3 finally accepted \(100%\), final score mean 92\.0\/100, worst 90\.0, \$0\.100 per finally accepted task across 3 decided attempts → workflow draft_then_repair — 3\/3 finally accepted, final score mean 93\.0\/100, worst 91\.0, \$0\.041 per finally accepted task across 6 decided attempts \(3 restored after rejection; saves 59% per finally accepted task\)\./);
+  assert.match(text, /No alternative workflow has been recorded|Stage acceptance and draft scores are diagnostics/);
+});
+
+test('workflow evidence refuses an incomplete baseline or missing final quality and does not merge task classes', () => {
+  const mk = (workflow, task, cls, tier, result, score, usd) => ({ workflow, task, class: cls, tier, model: tier === 1 ? 'strong' : 'cheap', result, score, usd, usage: { totalTokens: 100 } });
+  const rows = [
+    mk('tier1-direct', 'base', 'small', 1, 'accepted', null, 0.1),
+    mk('tier1-direct', 'other-class', 'other', 1, 'accepted', 95, 0.1),
+    mk('draft', 'task', 'small', 3, 'rejected', 10, 0.001),
+    mk('draft', 'task', 'small', 1, 'accepted', 96, 0.05),
+    mk('draft', 'unscored', 'small', 1, 'accepted', null, 0.05),
+  ];
+  const result = evaluateWorkflows(rows, { minTasks: 1 });
+  assert.equal(result.classes.find((c) => c.class === 'small').status, 'no-verified-baseline');
+  assert.equal(result.classes.find((c) => c.class === 'other').status, 'no-alternative-workflow-observed');
+  assert.equal(workflowReportText(evaluateWorkflows([], { minTasks: 1 })), 'No workflow outcomes recorded for end-to-end comparison.');
+  assert.throws(() => evaluateWorkflows(rows, { minTasks: 0 }), /positive whole number/);
+  assert.throws(() => evaluateWorkflows(rows, { baseline: 'bad baseline' }), /baseline must start/);
+
+  const baselineRows = Array.from({ length: 3 }, (_, i) => mk('tier1-direct', `base-${i}`, 'small', 1, 'accepted', 95, 0.1));
+  const candidate = [
+    mk('draft', 'good', 'small', 1, 'accepted', 96, 0.05),
+    mk('draft', 'missing-score', 'small', 1, 'accepted', null, 0.05),
+    mk('draft', 'only-rejected', 'small', 3, 'rejected', 99, 0.001),
+  ];
+  const incomplete = evaluateWorkflows([...baselineRows, ...candidate], { minTasks: 3 });
+  const d = incomplete.classes[0].workflows.find((g) => g.workflow === 'draft');
+  assert.equal(d.finalQualityComplete, false);
+  assert.match(d.reasons.join('; '), /an accepted final result has no quality score/);
+  assert.match(d.reasons.join('; '), /final acceptance 66\.7% below baseline 100%/);
+  assert.equal(d.eligible, false);
+});
+
+test('the CLI records a normalized workflow label and reports a cheaper recovered cascade', async (t) => {
+  const p = project(t);
+  const record = (task, tier, model, result, score, usd, workflow, cls = 'repair') => {
+    const r = p.h(['economy', 'record', task, '--tier', `${tier}`, '--provider', 'lab', '--model', model, '--class', cls, '--workflow', workflow, '--result', result, '--score', `${score}`, '--tokens', '1000', '--usd', `${usd}`]);
+    assert.equal(r.code, 0, `${r}`);
+    return r;
+  };
+  for (const i of [1, 2, 3]) record(`base-${i}`, 1, 'strong', 'accepted', 94 + i - 2, 0.1, 'Tier1-Direct');
+  for (const i of [1, 2, 3]) {
+    record(`trial-${i}`, 3, 'cheap', 'rejected', 50, 0.001, 'Cheap-Draft-Repair');
+    record(`trial-${i}`, 1, 'strong', 'accepted', 94 + i - 2, 0.04, 'Cheap-Draft-Repair');
+  }
+  const rows = readOutcomes(p.at('.harness/state'));
+  assert.equal(rows.find((r) => r.task === 'trial-1' && r.result === 'rejected').workflow, 'cheap-draft-repair');
+  assert.equal(rows.find((r) => r.task === 'trial-1' && r.result === 'accepted').workflow, 'cheap-draft-repair');
+  const listed = p.h(['economy', 'list', '--task', 'trial-1']);
+  assert.match(`${listed}`, /workflow cheap-draft-repair/);
+  const report = p.h(['economy', 'workflows', '--class', 'repair', '--min-tasks', '3']);
+  assert.equal(report.code, 0, `${report}`);
+  assert.match(`${report}`, /Cheap-Draft-Repair|cheap-draft-repair/);
+  assert.match(`${report}`, /3\/3 finally accepted, final score mean 94\.0\/100, worst 93\.0, \$0\.041 per finally accepted task across 6 decided attempts \(3 restored after rejection; saves 59% per finally accepted task\)/);
+  assert.equal(p.h(['economy', 'workflows', '--min-tasks', '0']).code, 1);
+  assert.equal(p.h(['economy', 'record', 'bad-wf', '--tier', '3', '--model', 'm', '--result', 'accepted', '--workflow', 'bad workflow']).code, 1);
   assert.equal(p.errors(), '');
 });

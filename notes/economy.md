@@ -7,7 +7,8 @@
 ```text
 h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|rejected
     [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>]
-    [--provider "<name>"] [--class "<kind>"] [--effort low|medium|high|xhigh|max]
+    [--provider "<name>"] [--class "<kind>"] [--workflow "<id>"]
+    [--effort low|medium|high|xhigh|max]
     [--score <0-100>] [--usd <amount>]
     [--by "<who>"] [--note "<why>"]
 ```
@@ -15,6 +16,7 @@ h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|r
 - `task-id` joins attempts on the same piece of work. Use a new ID for each task so retries and escalation are visible.
 - `tier` is the role of the attempt: 1 for the quality standard/judgment, 2 for a manager's work, 3 for delegated hands-on work. An attempt is classified by what it did, not by who paid for it.
 - `--class` names the kind of work (for example `code-edit`, `code-review`, `test-writing`, `research-read`), normalized to lowercase. It is how routes are compared fairly: a cheap seat excellent at one kind is not assumed excellent at another. `--effort` records the requested thinking level (`low`, `medium`, `high`, `xhigh`, `max`). Reports split the same seat by effort; omitting these fields keeps older records valid but classifies them as effort-unspecified under `unclassified`.
+- `--workflow` names the complete delivery policy being evaluated (for example `tier1-direct` or `cheap-draft-repair`), normalized to lowercase. All decided attempts for the same task in that workflow share the label: rejected cheap drafts, the verifier's accepted result, and any later repaired result. A draft's `rejected` verdict is final for that candidate; it does not lower the quality score of the pipeline's delivered result. Older rows have no workflow label and are grouped as `unlabelled` for workflow evidence only. Reports still break down individual seats; use `economy list` to see a row's workflow.
 - With `--attempt`, usage comes from one record in `.harness/state/economy/attempts.jsonl`, appended automatically by the bridge at an attached DSH turn boundary. It carries the session, turn, observed call count, token buckets, duration and errors. Choose this over `--session` when a session contains multiple tasks or verdicts, because it does not mix turns. Mixed seats/providers are refused rather than guessed. `h economy attempts [--session <id>] [--limit <n>]` lists captured turns as `awaiting verdict` or with their recorded outcome. Attempts are evidence, never acceptance.
 - A captured attempt also carries its **Harness lookup telemetry** for that turn: total calls, failures, returned characters, and counts by action. This is the exact text size returned by the bounded `harness_query` tool, not a token estimate and not proof that the lookup saved tokens. The linked outcome retains those counters. Reports total lookup calls, failures and returned characters when any decided attempt used them, and `h economy attempts` shows lookups per captured turn. Before/after context cost savings still require controlled measurement against a no-lookup baseline.
 - With `--session`, usage is read from `.harness/state/dsh-bridge/usage.jsonl` for all calls observed in that DSH session. The bridge must already have observed the calls. Mixed seats/providers in one session are refused rather than guessed. One session should therefore stand for one seat's attempt; prefer captured `--attempt` IDs when one session holds several turns.
@@ -41,7 +43,7 @@ Decisions are stored in `.harness/state/economy/outcomes.jsonl`; captured automa
 
 ## Route evidence
 
-`h economy routes [--class <kind>] [--min-attempts <n>] [--days <n>]` compares observed cheaper-tier routes with the strongest observed Tier 1 route for each task class. The default sample gate is 5 decided attempts per route. It is a conservative evidence report, **not** a statistical equivalence proof and never an automatic route change.
+`h economy routes [--class <kind>] [--min-attempts <n>] [--days <n>]` compares observed cheaper-tier routes with the strongest observed Tier 1 route for each task class when that one route does the task alone. The default sample gate is 5 decided attempts per route. It is a conservative evidence report, **not** a statistical equivalence proof and never an automatic route change.
 
 For a task class, the observed Tier 1 baseline is the route with at least the required attempts and an accepted score, highest mean accepted score first, then acceptance rate. A Tier 2/3 candidate is listed as the cheapest observed candidate only when it clears every independent gate:
 
@@ -53,6 +55,24 @@ For a task class, the observed Tier 1 baseline is the route with at least the re
 
 Eligible candidates are ordered by measured money per accepted task, the cheapest first. If none clear every gate, the report names the baseline and explains why each cheaper route is not yet eligible. A candidate is an observation worth trying under independent review, not a guarantee that future quality or cost will match the sample. Automatic policy may use this table only after enough real task-class records exist; no real outcomes have been invented to populate it.
 
+These gates deliberately apply only to a **single route used alone**. A cheap draft with a low individual acceptance or quality score fails them; that does not disqualify it as one stage of a better pipeline. Evaluate pipelines with `economy workflows` below.
+
+## End-to-end workflow evidence
+
+`h economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>]` compares complete delivery pipelines on the outcome that matters: **quality of the final delivered result and total money spent reaching it**. The default baseline is the explicitly labelled `tier1-direct` workflow; `--baseline` names another. Default sample gate is 5 decided tasks per workflow. No real workflow outcomes are invented or inferred from a finished turn.
+
+For each task class and workflow, task IDs group all decided attempts. Each row's `accepted` means that candidate is finally acceptable on its own; `rejected` means it must not be delivered as-is. The evaluator counts **every decided attempt's cost and tokens**, including rejected drafts, verification attempts and repairs. It takes the last accepted attempt's reviewer score as the delivered quality (use a fresh task ID if the same output is independently scored twice). It never averages in a cheap draft's low score, and it never excludes a rejected draft's cost.
+
+An alternative workflow becomes an observed candidate only when all gates pass:
+
+1. **Enough final outcomes:** at least `--min-tasks` distinct decided tasks, with at least one finally accepted task and a quality score on every accepted final result.
+2. **Complete cascade money:** every decided attempt in the workflow is priced, including every rejected draft and repair. One unpriced stage makes total cost and cost per accepted task unknown, so it cannot be called cheaper.
+3. **Final delivery reliability:** final acceptance rate at least the baseline's. Intermediate acceptance rate is shown for diagnosis only; a 20% first-pass rate is allowed if the other 80% are actually verified and recovered before delivery.
+4. **Final quality, not just the average:** mean reviewer score of finally accepted results at least the baseline's **and** the worst final accepted score at least the baseline's. Draft scores are ignored. A high mean cannot excuse a worse delivered tail.
+5. **Lower total cascade cost:** strictly lower recorded cost per finally accepted task, with rejected drafts and repairs included. Tokens per accepted task and attempts per accepted task are also reported when complete, but eligibility uses money because token buckets have different prices.
+
+Example: direct Tier 1 delivers three tasks at $0.10 each with scores 90/92/94. A cheap draft is rejected on every task for $0.001, then a Tier 1 repair accepts each for $0.04 with delivered scores 91/93/95. The pipeline's stage acceptance is only 50%, but its final acceptance is 3/3, mean/worst final quality 93/91 exceeds 92/90, and total cost is $0.041 per finally accepted task across six decided attempts: 59% cheaper with no final quality regression in this sample. The report calls that a candidate, not a proof about future tasks. If only two drafts were recovered, or one accepted result lacked a score, or one draft's price was unknown, it would be ineligible and the reason would be shown.
+
 ## What this enables next
 
-The remaining loop is evidence → choice → result → review. Use the route report to choose a candidate, record every attempt under its class and effort, record reviewer verdicts against captured attempts, and let only accepted quality and complete cost claim savings. Escalate when independent review rejects cheaper work. Automatic verdict capture, automatic seat/effort changes and live budget enforcement are still future work; the current commands make those policies measurable and testable. Lookup counters are diagnostics, not by themselves evidence of token savings.
+The remaining loop is evidence → choice → result → review. Record every stage under its class, effort and workflow label; record reviewer verdicts against captured attempts; let only final accepted quality and complete cascade cost claim savings. The human's policy is that an intermediate stage need not be lossless: savings from cheap imperfect drafts, compression or routing may fund verification, retries and escalation, provided the delivered result meets the baseline. The gates measure whether that happened in the sample. Automatic verdict capture, verifier-calibrated routing, automatic seat/effort changes and live budget enforcement are still future work; current commands make those policies measurable and testable. Lookup counters are diagnostics, not by themselves evidence of token savings. DSH's live compaction pilot and its measured limits are in `notes/dsh-compaction-pilot-2026-12-26.md`.

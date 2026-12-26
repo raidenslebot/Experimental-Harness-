@@ -91,6 +91,8 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   if (tier < 1 || tier > 3) throw new Problem('tier must be 1, 2, or 3.');
   const taskClass = input.class === undefined ? null : text(input.class, 'class', 64).toLowerCase();
   if (taskClass !== null && !/^[a-z0-9][a-z0-9_.-]*$/.test(taskClass)) throw new Problem('class must start with a letter or digit and use only lowercase letters, digits, dots, hyphens or underscores (at most 64 characters).');
+  const workflow = input.workflow === undefined ? null : text(input.workflow, 'workflow', 64).toLowerCase();
+  if (workflow !== null && !/^[a-z0-9][a-z0-9_.-]*$/.test(workflow)) throw new Problem('workflow must start with a letter or digit and use only lowercase letters, digits, dots, hyphens or underscores (at most 64 characters).');
   const effort = input.effort === undefined ? null : text(input.effort, 'effort', 24).toLowerCase();
   if (effort !== null && !/^(?:low|medium|high|xhigh|max)$/.test(effort)) throw new Problem('effort must be low, medium, high, xhigh, or max.');
   const session = text(input.session, 'session', 240, false);
@@ -152,7 +154,7 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   if (input.usd === undefined && attempt) usd = priceAttempt(readAttempts(state).find((r) => r.id === attempt), priceList);
   else if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
   const row = {
-    version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, class: taskClass, effort, tier, provider, model,
+    version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, class: taskClass, workflow, effort, tier, provider, model,
     result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source, tools: toolUse,
   };
   appendLine(outcomesFile(state), row);
@@ -282,7 +284,7 @@ export function evaluateRoutes(rows, { minAttempts = 5 } = {}) {
 export function routeReportText(result) {
   const { minAttempts, classes } = result;
   if (!classes.length) return 'No outcomes recorded for route comparison.';
-  const out = [`Route evidence (at least ${plural(minAttempts, 'decided attempt')} per route; complete money; accepted quality score). Tier 1 baseline is the observed highest accepted-score route, then pass rate. This is measured evidence, not an automatic route change or proof of equivalence beyond these samples.`];
+  const out = [`Route evidence (at least ${plural(minAttempts, 'decided attempt')} per route; complete money; accepted quality score). Tier 1 baseline is the observed highest accepted-score route, then pass rate. These gates compare a route used alone; a lossy draft can instead enter a workflow evaluated on final delivered quality and total cascade cost. This is measured evidence, not an automatic route change or proof of equivalence beyond these samples.`];
   for (const item of classes) {
     const b = item.baseline;
     if (!b) {
@@ -302,15 +304,136 @@ export function routeReportText(result) {
   return out.join('\n');
 }
 
+const workflowLabel = (g) => `workflow ${g.workflow}`;
+
+/**
+ * Evaluate complete delivery pipelines on the final result and the total cost
+ * of getting there. A pipeline's rejected drafts may be cheap and imperfect:
+ * their quality is diagnostic, while their cost and the final attempt's accepted
+ * quality both count. All money across every decided attempt is required.
+ */
+export function evaluateWorkflows(rows, { minTasks = 5, baseline = 'tier1-direct' } = {}) {
+  if (!Number.isInteger(minTasks) || minTasks < 1) throw new Problem('minTasks must be a positive whole number.');
+  const baselineName = text(baseline, 'baseline', 64).toLowerCase();
+  if (!/^[a-z0-9][a-z0-9_.-]*$/.test(baselineName)) throw new Problem('baseline must start with a letter or digit and use only lowercase letters, digits, dots, hyphens or underscores (at most 64 characters).');
+  const byClass = new Map();
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const key = typeof row.class === 'string' && row.class ? row.class : 'unclassified';
+    if (!byClass.has(key)) byClass.set(key, []);
+    byClass.get(key).push(row);
+  }
+  const classes = [];
+  for (const [name, list] of [...byClass].sort(([a], [b]) => a.localeCompare(b))) {
+    const byWorkflow = new Map();
+    for (const row of list) {
+      const key = typeof row.workflow === 'string' && row.workflow ? row.workflow : 'unlabelled';
+      if (!byWorkflow.has(key)) byWorkflow.set(key, new Map());
+      const tasksForWorkflow = byWorkflow.get(key);
+      if (!tasksForWorkflow.has(row.task)) tasksForWorkflow.set(row.task, []);
+      tasksForWorkflow.get(row.task).push(row);
+    }
+    const workflows = [...byWorkflow].map(([workflow, taskRows]) => {
+      let attempts = 0, rejectedAttempts = 0, acceptedTasks = 0, restoredTasks = 0, costComplete = true, tokenComplete = true, totalUsd = 0, totalTokens = 0;
+      const finalScores = [];
+      let unscoredAcceptedTasks = 0;
+      for (const taskAttempts of taskRows.values()) {
+        attempts += taskAttempts.length;
+        const accepted = taskAttempts.filter((r) => r.result === 'accepted');
+        const rejected = taskAttempts.length - accepted.length;
+        rejectedAttempts += rejected;
+        if (accepted.length) {
+          acceptedTasks += 1;
+          if (rejected) restoredTasks += 1;
+          const final = accepted[accepted.length - 1];
+          if (typeof final.score === 'number' && Number.isFinite(final.score)) finalScores.push(final.score);
+          else unscoredAcceptedTasks += 1;
+        }
+        for (const r of taskAttempts) {
+          if (typeof r.usd === 'number' && Number.isFinite(r.usd) && r.usd >= 0) totalUsd += r.usd;
+          else costComplete = false;
+          const tokens = r.usage && typeof r.usage === 'object' && Number.isFinite(r.usage.totalTokens) && r.usage.totalTokens >= 0 ? r.usage.totalTokens : null;
+          if (tokens !== null) totalTokens += tokens;
+          else tokenComplete = false;
+        }
+      }
+      const tasks = taskRows.size;
+      return {
+        workflow, tasks, attempts, rejectedAttempts, acceptedTasks, restoredTasks,
+        finalAcceptanceRate: tasks ? acceptedTasks / tasks : null,
+        acceptedAttempts: attempts - rejectedAttempts, stageAcceptanceRate: attempts ? (attempts - rejectedAttempts) / attempts : null,
+        totalUsd: costComplete ? totalUsd : null, costComplete, costPerAcceptedTask: costComplete && acceptedTasks ? totalUsd / acceptedTasks : null,
+        totalTokens: tokenComplete ? totalTokens : null, tokenComplete, tokensPerAcceptedTask: tokenComplete && acceptedTasks ? totalTokens / acceptedTasks : null,
+        attemptsPerAcceptedTask: acceptedTasks ? attempts / acceptedTasks : null,
+        scoredFinals: finalScores.length, unscoredAcceptedTasks,
+        finalQualityComplete: acceptedTasks > 0 && unscoredAcceptedTasks === 0,
+        meanFinalScore: mean(finalScores), minFinalScore: finalScores.length ? Math.min(...finalScores) : null,
+      };
+    }).sort((a, b) => a.workflow.localeCompare(b.workflow));
+    const baselineRow = workflows.find((g) => g.workflow === baselineName) ?? null;
+    const baselineReady = Boolean(baselineRow && baselineRow.tasks >= minTasks && baselineRow.acceptedTasks > 0 && baselineRow.finalQualityComplete && baselineRow.costComplete && baselineRow.costPerAcceptedTask !== null);
+    const baselineResult = baselineReady ? baselineRow : null;
+    const annotated = workflows.map((g) => {
+      const reasons = [];
+      if (g.workflow === baselineName) return { ...g, reasons: [], eligible: false };
+      if (!baselineResult) reasons.push(`no ${baselineName} baseline with enough final outcomes, final quality scores and complete money`);
+      if (g.tasks < minTasks) reasons.push(`${g.tasks}/${minTasks} decided tasks`);
+      if (g.acceptedTasks === 0) reasons.push('no finally accepted task');
+      if (!g.costComplete) reasons.push('total cascade money incomplete');
+      if (g.acceptedTasks > 0 && !g.finalQualityComplete) reasons.push('an accepted final result has no quality score');
+      if (baselineResult) {
+        if (g.finalAcceptanceRate < baselineResult.finalAcceptanceRate) reasons.push(`final acceptance ${pct(g.acceptedTasks, g.tasks)} below baseline ${pct(baselineResult.acceptedTasks, baselineResult.tasks)}`);
+        if (g.finalQualityComplete) {
+          if (g.meanFinalScore < baselineResult.meanFinalScore) reasons.push(`mean final quality ${g.meanFinalScore.toFixed(1)} below baseline ${baselineResult.meanFinalScore.toFixed(1)}`);
+          if (g.minFinalScore < baselineResult.minFinalScore) reasons.push(`worst final quality ${g.minFinalScore.toFixed(1)} below baseline ${baselineResult.minFinalScore.toFixed(1)}`);
+        }
+        if (g.costPerAcceptedTask !== null && g.costPerAcceptedTask >= baselineResult.costPerAcceptedTask) reasons.push(`not cheaper per finally accepted task than baseline (${dollars(g.costPerAcceptedTask)} vs ${dollars(baselineResult.costPerAcceptedTask)})`);
+      }
+      return { ...g, reasons, eligible: reasons.length === 0 };
+    });
+    const eligible = annotated.filter((g) => g.eligible).sort((a, b) => (a.costPerAcceptedTask - b.costPerAcceptedTask) || (b.tasks - a.tasks));
+    let status = 'candidate-observed';
+    if (!baselineResult) status = 'no-verified-baseline';
+    else if (!annotated.some((g) => g.workflow !== baselineName)) status = 'no-alternative-workflow-observed';
+    else if (!eligible.length) status = 'no-cheaper-workflow-verified';
+    classes.push({ class: name, status, baseline: baselineResult, cheapest: eligible[0] ?? null, eligible, workflows: annotated });
+  }
+  return { minTasks, baseline: baselineName, classes };
+}
+
+export function workflowReportText(result) {
+  const { minTasks, classes } = result;
+  if (!classes.length) return 'No workflow outcomes recorded for end-to-end comparison.';
+  const out = [`Workflow evidence (at least ${plural(minTasks, 'decided task')} per workflow; complete total money across every decided attempt; scored finally accepted results). Rejected intermediate drafts count as cost, not as final quality. A candidate needs final acceptance, mean final quality and worst final quality at least matching the baseline, with strictly lower cost per finally accepted task. This is sample evidence, not statistical proof or an automatic route change.`];
+  for (const item of classes) {
+    const b = item.baseline;
+    if (!b) {
+      out.push(`  ${item.class}: no ${result.baseline} baseline clears sample, final-quality and complete-cost gates. No alternative workflow is eligible.`);
+      continue;
+    }
+    const baselineText = `${workflowLabel(b)} — ${b.acceptedTasks}/${b.tasks} finally accepted (${pct(b.acceptedTasks, b.tasks)}), final score mean ${b.meanFinalScore.toFixed(1)}/100, worst ${b.minFinalScore.toFixed(1)}, ${dollars(b.costPerAcceptedTask)} per finally accepted task across ${b.attempts} decided attempts`;
+    const alternatives = item.workflows.filter((g) => g.workflow !== result.baseline);
+    if (!item.cheapest) {
+      const why = alternatives.length ? ` No alternative clears every final-result gate: ${alternatives.map((g) => `${workflowLabel(g)} (${g.reasons.join('; ')})`).join(' | ')}.` : ' No alternative workflow has been recorded for this class.';
+      out.push(`  ${item.class}: baseline ${baselineText}.${why}`);
+      continue;
+    }
+    const c = item.cheapest;
+    out.push(`  ${item.class}: baseline ${baselineText} → ${workflowLabel(c)} — ${c.acceptedTasks}/${c.tasks} finally accepted, final score mean ${c.meanFinalScore.toFixed(1)}/100, worst ${c.minFinalScore.toFixed(1)}, ${dollars(c.costPerAcceptedTask)} per finally accepted task across ${c.attempts} decided attempts (${c.restoredTasks} restored after rejection; saves ${pct(b.costPerAcceptedTask - c.costPerAcceptedTask, b.costPerAcceptedTask)} per finally accepted task).`);
+  }
+  out.push('Stage acceptance and draft scores are diagnostics, not final quality. Missing cascade money or final scores never count as success.');
+  return out.join('\n');
+}
+
 export async function economyCommand(args) {
   const action = args._[0] || 'report';
   if (action === 'record') {
     const pick = (key) => args[key];
     const row = await recordOutcome({
-      task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'), class: pick('class'), effort: pick('effort'),
+      task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'), class: pick('class'), workflow: pick('workflow'), effort: pick('effort'),
       attempt: pick('attempt'), session: pick('session'), tokens: pick('tokens'), usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
     }, { priceList: prices() });
-    return `Recorded ${row.id}: task ${row.task}, tier ${row.tier}, ${row.provider ? `${row.provider}/` : ''}${row.model}, ${row.result}${row.score === null ? '' : `, score ${row.score}/100`}${row.usage ? `, ${short(row.usage.totalTokens)} tokens${row.usage.calls ? ` over ${plural(row.usage.calls, 'recorded call')}` : ''}` : ', no token record'}${row.usd === null ? '' : `, ${dollars(row.usd)}`}.`;
+    return `Recorded ${row.id}: task ${row.task}, tier ${row.tier}, ${row.provider ? `${row.provider}/` : ''}${row.model}, ${row.result}${row.score === null ? '' : `, score ${row.score}/100`}${row.workflow ? `, ${workflowLabel(row)}` : ''}${row.usage ? `, ${short(row.usage.totalTokens)} tokens${row.usage.calls ? ` over ${plural(row.usage.calls, 'recorded call')}` : ''}` : ', no token record'}${row.usd === null ? '' : `, ${dollars(row.usd)}`}.`;
   }
   if (action === 'attempts') {
     const limit = args.limit === undefined ? 20 : nonNegative(args.limit, 'limit', true);
@@ -333,12 +456,21 @@ export async function economyCommand(args) {
     if (args.class) rows = rows.filter((r) => (r.class || 'unclassified') === String(args.class).toLowerCase());
     return routeReportText(evaluateRoutes(rows, { minAttempts }));
   }
-  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--class <kind>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
+  if (action === 'workflows') {
+    const minTasks = args['min-tasks'] === undefined ? 5 : nonNegative(args['min-tasks'], 'min-tasks', true);
+    if (minTasks < 1) throw new Problem('--min-tasks must be at least 1.');
+    const days = args.days === undefined ? null : nonNegative(args.days, 'days');
+    const since = days === null ? 0 : Date.now() - days * 864e5;
+    let rows = readOutcomes().filter((r) => r.at >= since);
+    if (args.class) rows = rows.filter((r) => (r.class || 'unclassified') === String(args.class).toLowerCase());
+    return workflowReportText(evaluateWorkflows(rows, { minTasks, baseline: args.baseline ?? 'tier1-direct' }));
+  }
+  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--class <kind>] [--workflow <id>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
   const days = args.days === undefined ? null : nonNegative(args.days, 'days');
   const since = days === null ? 0 : Date.now() - days * 864e5;
   let rows = readOutcomes().filter((r) => r.at >= since);
   if (args.task) rows = rows.filter((r) => r.task === String(args.task));
   const summary = summarize(rows);
-  if (action === 'list') return rows.length ? rows.map((r) => `${r.id} ${new Date(r.at).toISOString().slice(0, 10)} ${r.task} · T${r.tier} ${r.provider ? `${r.provider}/` : ''}${r.model} · ${r.result}${r.score === null || r.score === undefined ? '' : ` ${r.score}/100`}${r.usage ? ` · ${short(r.usage.totalTokens)} tokens` : ''}${typeof r.usd === 'number' ? ` · ${dollars(r.usd)}` : ''}`).join('\n') : 'No outcomes recorded.';
+  if (action === 'list') return rows.length ? rows.map((r) => `${r.id} ${new Date(r.at).toISOString().slice(0, 10)} ${r.task} · T${r.tier} ${r.provider ? `${r.provider}/` : ''}${r.model} · ${r.result}${r.score === null || r.score === undefined ? '' : ` ${r.score}/100`}${r.workflow ? ` · workflow ${r.workflow}` : ''}${r.usage ? ` · ${short(r.usage.totalTokens)} tokens` : ''}${typeof r.usd === 'number' ? ` · ${dollars(r.usd)}` : ''}`).join('\n') : 'No outcomes recorded.';
   return reportText(summary);
 }
