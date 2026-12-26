@@ -148,7 +148,17 @@ export class Lake {
     this.inboxDir = path.join(this.ledgerDir, 'inbox');
     this.eventsFile = path.join(this.stateDir, 'events.jsonl');
     this.nowFn = now;
-    this.basePolicy = policy;
+    this.policyFile = path.join(this.ledgerDir, 'policy.json');
+    let installed = {};
+    try {
+      const raw = fs.readFileSync(this.policyFile, 'utf8');
+      installed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      if (!installed || typeof installed !== 'object' || Array.isArray(installed)) throw new Error('policy must be a JSON object');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw new Error(`Lake policy ${this.policyFile} is invalid: ${error.message}`);
+      installed = {};
+    }
+    this.basePolicy = { ...installed, ...policy };
   }
   nowMs() { const v = this.nowFn(); return typeof v === 'number' ? v : Date.parse(v); }
   iso(value) { if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return new Date(Date.parse(value)).toISOString(); const n = finite(value) ?? this.nowMs(); return new Date(n).toISOString(); }

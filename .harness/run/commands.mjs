@@ -32,7 +32,7 @@ const tier1 = () => {
 
 export const commands = {
   // The lake: durable intake, deterministic ownership routing and zero-token waiting
-  lake: { use: 'lake submit "<raw>" [--key id] [--source human] [--workspace id] [--domain name] | lake tick [--worker name] [--json] | lake complete <lease> --evidence "..." [--usd n] [--tokens n] [--quality n] | lake fail <lease> "<reason>" [--usd n] [--tokens n] | lake decide <W-id> "<decision>" | lake report [--json] | lake brief', flags: ['json'], run: async (a) => {
+  lake: { use: 'lake submit "<raw>" [--key id] [--source human] [--workspace id] [--domain name] | lake run [--json] | lake tick [--worker name] [--json] | lake complete <lease> --evidence "..." [--usd n] [--tokens n] [--quality n] | lake fail <lease> "<reason>" [--usd n] [--tokens n] | lake decide <W-id> "<decision>" | lake report [--json] | lake brief', flags: ['json'], run: async (a) => {
     const m = await part('lake'), action = a._[0];
     const num = (v) => (v === undefined || v === null || v === '' || v === true ? undefined : Number(v));
     const evidence = () => (a.evidence !== undefined && a.evidence !== true ? String(a.evidence) : said(a, 2));
@@ -53,6 +53,11 @@ export const commands = {
       return `${r.outcome} recorded against ${r.itemId} (attempt ${r.attempt}); item is ${r.status}.`;
     }
     if (action === 'decide') { const id = a._[1]; const decision = said(a, 2); if (!id || !decision) throw new Problem('lake decide needs a work item id and the decision.'); const r = m.decide(id, decision, { by: 'human' }); return `Authority decision recorded for ${r.itemId}; item is ${r.status}.`; }
+    if (action === 'run') {
+      const r = await (await part('lakeRunner')).runOnce();
+      if (a.json) return JSON.stringify(r);
+      return `Lake runner: ${r.handled.length} handled, ${r.spawned} worker process${r.spawned === 1 ? '' : 'es'}, waiting ${r.waiting}; accepted ${r.report.items.completed}/${r.report.items.total}, failed ${r.report.items.failed}, queued ${r.report.items.queued}.`;
+    }
     if (action === 'report') { const r = m.report(); return a.json ? JSON.stringify(r) : JSON.stringify(r, null, 2); }
     if (action === 'brief' || !action) return m.brief();
     throw new Problem(commands.lake.use);
