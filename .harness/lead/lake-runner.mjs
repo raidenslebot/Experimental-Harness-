@@ -4,7 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { lock, ROOT, STATE } from '../core/util.mjs';
 import { aggregateDshUsage, priceAttempt, priceDshSession, readAttempts } from './economy.mjs';
 import { lake as defaultLake } from './lake.mjs';
@@ -108,14 +108,41 @@ export class LakeRunner {
     this.children = new Map();
     this.cancelPolls = new Map();
     this.cancelledLeases = new Set();
+    this.researchTail = Promise.resolve();
   }
   workers(policy = {}) { return policy.workers ?? this.explicitWorkers ?? this.lake.basePolicy.workers ?? {}; }
+  researchConfigured(policy = {}) { const r = policy.research; return Boolean(r && r.enabled === true && typeof r.adapter === 'string' && r.adapter.trim()); }
   resolve(lease, policy) {
     const table = this.workers(policy), worker = table[lease.owner];
     if (!worker || typeof worker.command !== 'string' || !worker.command) throw new Error(`No configured worker command for owner "${lease.owner}".`);
     return worker;
   }
   async execute(lease, item, policy) {
+    if (this.researchConfigured(policy)) {
+      // Research waves share an evidence/cache ledger: serialize them so two
+      // simultaneously leased items cannot both pay for the same unknown fact.
+      await this.researchTail;
+      let releaseResearch; this.researchTail = new Promise((resolve) => { releaseResearch = resolve; });
+      try {
+      const { triageResearch, ResearchController, EvidenceCache } = await import('./research.mjs');
+      const cfg = policy.research, controllerPolicy = cfg.policy || {}, cacheFile = cfg.cacheFile ? path.resolve(ROOT, cfg.cacheFile) : path.join(path.dirname(this.lake.stateDir), 'research', 'cache.json');
+      const cache = new EvidenceCache({ file: cacheFile });
+      const task = { id: item.id, text: item.text || item.rawDemand, asOf: cfg.asOf || new Date(this.lake.nowMs ? this.lake.nowMs() : Date.now()).toISOString() };
+      const triage = triageResearch({ task, localEvidence: Array.isArray(cfg.localEvidence) ? cfg.localEvidence : [], cache, policy: controllerPolicy, now: this.lake.nowMs ? this.lake.nowMs() : Date.now() });
+      if (triage.needInternet) {
+        const adapterFile = path.isAbsolute(cfg.adapter) ? cfg.adapter : path.resolve(ROOT, cfg.adapter);
+        const mod = await import(pathToFileURL(adapterFile).href), adapter = mod.default ?? mod;
+        if (typeof adapter.collector !== 'function' || typeof adapter.verifier !== 'function') throw new Error('Configured research adapter must export collector and verifier functions.');
+        const pack = await new ResearchController({ task, collector: adapter.collector, verifier: adapter.verifier, policy: controllerPolicy, cache, localEvidence: Array.isArray(cfg.localEvidence) ? cfg.localEvidence : [], stateDir: this.economyStateDir, priceList: this.priceList }).run();
+        const actualUsd = pack.spend.usdUnknownCalls ? null : pack.spend.actualUsdKnown;
+        const actualTokens = pack.spend.tokensUnknownCalls ? null : pack.spend.actualTokensKnown;
+        if (!pack.sufficient) return { ok: false, error: `Research ${pack.status}: ${pack.stopReason}${pack.stopDetail ? ` (${pack.stopDetail})` : ''}; unresolved gaps: ${pack.gaps.map((g) => `${g.claimId}: ${g.reason}`).join(' | ')}`, actualUsd, actualTokens, retryable: false, research: pack };
+        const citations = pack.evidence.map((e) => `${e.publisher || e.url}: ${e.quote} [${e.url} ${e.locator} published ${e.publishedAt || 'unknown'}]`).join(' | ');
+        return { ok: true, evidence: `Research verified ${pack.materialCoverage.covered}/${pack.materialCoverage.total} material claims via ${pack.rounds} round(s). ${citations}`, actualUsd, actualTokens, quality: pack.materialCoverage.percent / 100, research: pack };
+      }
+      // No external research signal: fall through to the normal configured owner worker.
+      } finally { releaseResearch(); }
+    }
     const worker = this.resolve(lease, policy);
     this.spawned += 1;
     const job = { protocol: 1, runnerPid: process.pid, lease, item };
@@ -160,7 +187,7 @@ export class LakeRunner {
   /** One bounded event-driven pass over currently ready work. Each lease spawns at most one child process. */
   async runOnce({ policy = {}, worker = 'lake-runner', onSpawn = null } = {}) {
     const configured = this.workers(policy);
-    if (!configured || typeof configured !== 'object' || Object.keys(configured).length === 0) {
+    if ((!configured || typeof configured !== 'object' || Object.keys(configured).length === 0) && !this.researchConfigured(policy)) {
       return { handled: [], waiting: 'no-configured-workers', spawned: 0, report: this.lake.report({ policy }) };
     }
     const before = this.spawned;
@@ -182,7 +209,8 @@ export const runOnce = (options) => (sharedRunner ??= new LakeRunner()).runOnce(
 export function ensureRunner({ lake = defaultLake(), env = process.env, cwd = ROOT } = {}) {
   if (env.HARNESS_LAKE_AUTOSTART === '0') return { started: false, reason: 'autostart-disabled' };
   const workers = lake.basePolicy?.workers;
-  if (!workers || typeof workers !== 'object' || Object.keys(workers).length === 0) return { started: false, reason: 'no-configured-workers' };
+  const r = lake.basePolicy?.research;
+  if ((!workers || typeof workers !== 'object' || Object.keys(workers).length === 0) && !(r && r.enabled === true && typeof r.adapter === 'string' && r.adapter.trim())) return { started: false, reason: 'no-configured-workers' };
   const lockFile = path.join(lake.stateDir, 'lake-runner.lock');
   try { if (fs.existsSync(lockFile) && Date.now() - fs.statSync(lockFile).mtimeMs < 5000) return { started: false, reason: 'already-running-or-starting' }; } catch { /* spawn and let lock arbitrate */ }
   const child = spawn(process.execPath, [fileURLToPath(import.meta.url), '--serve'], { cwd, env, detached: true, stdio: 'ignore', windowsHide: true });
@@ -221,7 +249,7 @@ export async function serve({ lake = defaultLake(), pollMs: pollOverride = null,
       if (stopping || fs.existsSync(stopFile)) { reason = 'stop-request'; break; }
       try { lake.reloadPolicy(); } catch { /* keep last valid policy */ }
       const workers = runner.workers(lake.basePolicy);
-      if (!workers || Object.keys(workers).length === 0) { reason = 'no-configured-workers'; break; }
+      if ((!workers || Object.keys(workers).length === 0) && !runner.researchConfigured(lake.basePolicy)) { reason = 'no-configured-workers'; break; }
       const before = runner.spawned;
       const result = await runner.runOnce({ worker: 'lake-resident' });
       const spawned = runner.spawned - before;

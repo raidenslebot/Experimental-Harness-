@@ -2,6 +2,7 @@
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { caller, within } from '../core/call.mjs';
 import { count } from '../lead/meter.mjs';
 import { abs, cost, HOME, now, parseArgs, list, plural, Problem, read, readJson, rel, ROOT, splitLine, STATE } from '../core/util.mjs';
@@ -65,6 +66,39 @@ export const commands = {
     if (action === 'report') { const r = m.report(); return a.json ? JSON.stringify(r) : JSON.stringify(r, null, 2); }
     if (action === 'brief' || !action) return m.brief();
     throw new Problem(commands.lake.use);
+  } },
+  // Research loop: deterministic internet-need triage, then tiered collector/verifier waves with evidence cache and accounting.
+  research: { use: 'research triage "<question>" [--claims "C1: claim | C2: claim"] [--local evidence.json] [--json] | research run "<question>" --adapter adapter.mjs [--claims ...] [--local evidence.json] [--policy policy.json] [--cache cache.json] [--id R-id] [--json]', flags: ['json'], run: async (a) => {
+    const m = await part('research'), action = a._[0];
+    if (!['triage', 'run'].includes(action)) throw new Problem(commands.research.use);
+    const text = said(a, 1) || await given(); if (!text.trim()) throw new Problem('research needs a question or task text.');
+    const jsonFile = (flag, label) => { if (flag === undefined) return null; if (flag === true) throw new Problem(`research ${label} needs a JSON file path.`); return JSON.parse(read(abs(String(flag))).replace(/^\uFEFF/, '')); };
+    let claims;
+    if (a.claims !== undefined) {
+      if (a.claims === true) throw new Problem('research --claims needs JSON or "C1: claim | C2: claim".');
+      try { claims = JSON.parse(String(a.claims)); } catch { claims = String(a.claims).split('|').map((part) => { const at = part.indexOf(':'); return at < 0 ? { text: part.trim() } : { id: part.slice(0, at).trim(), text: part.slice(at + 1).trim() }; }).filter((c) => c.text); }
+    }
+    const localEvidence = jsonFile(a.local, '--local') || [];
+    const policyFile = a.policy && a.policy !== true ? abs(String(a.policy)) : path.join(abs('.harness/ledger/research'), 'policy.json');
+    const policy = fs.existsSync(policyFile) ? JSON.parse(read(policyFile).replace(/^\uFEFF/, '')) : jsonFile(a.policy, '--policy') || {};
+    const cacheFile = a.cache && a.cache !== true ? abs(String(a.cache)) : path.join(STATE, 'research', 'cache.json');
+    const cache = new m.EvidenceCache({ file: cacheFile });
+    const task = { id: a.id && a.id !== true ? String(a.id) : `R-${Date.now().toString(36)}`, text, materialClaims: claims, asOf: a['as-of'] && a['as-of'] !== true ? String(a['as-of']) : undefined };
+    if (action === 'triage') {
+      const r = m.triageResearch({ task, localEvidence, cache, policy });
+      if (a.json) return JSON.stringify(r);
+      return `Research internet: ${r.needInternet ? 'needed' : 'not needed'}; why: ${r.reasons.map((x) => x.code).join(', ')}; material claims ${r.claims.length}; local/cache usable ${r.localEvidenceUsed.length}; paid calls 0.`;
+    }
+    if (!a.adapter || a.adapter === true) throw new Problem('research run needs --adapter <module.mjs> exporting collector(brief) and verifier(request); no live web adapter is bundled, so no paid or fabricated run occurs without one.');
+    const mod = await import(pathToFileURL(abs(String(a.adapter))).href);
+    const adapter = mod.default ?? mod;
+    if (typeof adapter.collector !== 'function' || typeof adapter.verifier !== 'function') throw new Problem('research adapter must export collector(brief) and verifier(request) functions.');
+    const report = await m.runResearch({ task, collector: adapter.collector, verifier: adapter.verifier, policy, cache, localEvidence });
+    const dir = path.join(STATE, 'research', 'reports'); fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `${String(report.task).replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 80)}-${Date.now()}.json`);
+    fs.writeFileSync(file, JSON.stringify(report, null, 2) + '\n', 'utf8');
+    if (a.json) return JSON.stringify({ ...report, reportFile: file });
+    return `Research ${report.status}: ${report.stopReason}${report.stopDetail ? ` (${report.stopDetail})` : ''}; material coverage ${report.materialCoverage.covered}/${report.materialCoverage.total}; accepted evidence ${report.evidence.length}; residual gaps ${report.gaps.length}; actual USD ${report.spend.usdUnknownCalls ? `${report.spend.actualUsdKnown} known + ${report.spend.usdUnknownCalls} unknown` : report.spend.actualUsdKnown}; charged USD ${report.spend.chargedUsd}; report ${file}`;
   } },
   // Many steps in one, and only the result comes back
   do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(await given(), a) },
