@@ -11,6 +11,7 @@ import {
   BRIDGE_VERSION, addUsage, appendAttempt, appendRole, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
   harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, readRoles, runHarness, samePath, toolCallsFile,
 } from './lib/harness.js';
+import { applyDshAuthority } from '../../.harness/lead/authority.mjs';
 
 export const name = 'agnostic-harness-dsh-bridge';
 export const inject = ['systemPrompt', 'webServer', 'workingDirectory'];
@@ -103,6 +104,12 @@ export function apply(ctx, config = {}) {
   const allowed = Array.isArray(options.allowedRoots) ? options.allowedRoots.filter((p) => typeof p === 'string' && p.trim()) : [];
   const attached = new Map();
   const namedCache = new Map();
+  // Non-optional when DSH exposes its real tools.guard. Register before any
+  // attach listener so a new/resumed agent is resolved before attachment.
+  const authority = applyDshAuthority(ctx, {
+    now: typeof options.now === 'function' ? options.now : undefined,
+    idFactory: typeof options.authorityIdFactory === 'function' ? options.authorityIdFactory : undefined,
+  });
 
   const warn = (...parts) => {
     try { ctx.logger?.warn?.('[agnostic-harness]', ...parts); } catch { /* logging must never break an Agent */ }
@@ -266,6 +273,7 @@ export function apply(ctx, config = {}) {
     try { cwd = ctx.workingDirectory?.get(agent.session); } catch (error) { warn('could not read the working directory', error); return undefined; }
     const root = findHarnessRoot(cwd);
     if (!root || !allowedRoot(root)) return undefined;
+    if (authority.enforceable && authority.getVerdict(agent.id)?.status !== 'verified') return undefined;
     const project = readProject(root);
     if (!project) return undefined;
     let header = {};
