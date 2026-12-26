@@ -8,12 +8,25 @@
  */
 import path from 'node:path';
 import {
-  BRIDGE_VERSION, addUsage, appendAttempt, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
-  harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, runHarness, samePath,
+  BRIDGE_VERSION, addUsage, appendAttempt, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
+  harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, runHarness, samePath, toolCallsFile,
 } from './lib/harness.js';
 
 export const name = 'agnostic-harness-dsh-bridge';
 export const inject = ['systemPrompt', 'webServer', 'workingDirectory'];
+const HARNESS_ACTIONS = new Set(['now', 'pack', 'find', 'show', 'check', 'learn']);
+const emptyToolStats = () => ({ calls: 0, failed: 0, outputChars: 0, byAction: {} });
+function addToolEvent(stats, event) {
+  stats.calls += 1;
+  if (!event.ok) stats.failed += 1;
+  stats.outputChars += event.outputChars;
+  const a = stats.byAction[event.action] || { calls: 0, failed: 0, outputChars: 0 };
+  a.calls += 1;
+  if (!event.ok) a.failed += 1;
+  a.outputChars += event.outputChars;
+  stats.byAction[event.action] = a;
+}
+const copyToolStats = (s) => ({ calls: s.calls, failed: s.failed, outputChars: s.outputChars, byAction: Object.fromEntries(Object.entries(s.byAction).map(([k, v]) => [k, { ...v }])) });
 
 export function apply(ctx, config = {}) {
   const options = {
@@ -44,6 +57,7 @@ export function apply(ctx, config = {}) {
     harness: entry.project.harness,
     goal: entry.project.goal,
     lastAttemptId: entry.lastAttemptId ?? null,
+    tools: copyToolStats(entry.tools),
     panel: readPanel(entry.root),
     usage: {
       ...entry.usage,
@@ -79,11 +93,25 @@ export function apply(ctx, config = {}) {
       },
       timeoutMs: Math.max(1000, Math.min(120000, Number(options.commandTimeoutMs) + 5000)),
       async execute(args, exec) {
-        const result = await invokeHarnessAction(entry.root, args, {
-          timeoutMs: options.commandTimeoutMs, executable: options.nodeExecutable,
-          env: options.env ?? process.env, signal: exec?.signal,
-        }, runner);
-        return { text: limitText(result.text || (result.ok ? '(no output)' : '(no output; the Harness command failed)'), options.maxOutputChars) };
+        const started = Date.now();
+        let text = '', ok = false;
+        try {
+          const result = await invokeHarnessAction(entry.root, args, {
+            timeoutMs: options.commandTimeoutMs, executable: options.nodeExecutable,
+            env: options.env ?? process.env, signal: exec?.signal,
+          }, runner);
+          ok = result.ok;
+          text = limitText(result.text || (result.ok ? '(no output)' : '(no output; the Harness command failed)'), options.maxOutputChars);
+          return { text };
+        } finally {
+          const event = {
+            version: 1, at: Date.now(), sessionId: entry.id, action: HARNESS_ACTIONS.has(args?.action) ? args.action : 'invalid',
+            ok, durationMs: Date.now() - started, outputChars: text.length,
+          };
+          addToolEvent(entry.tools, event);
+          addToolEvent(entry.turnTools, event);
+          appendToolCall(entry.root, event);
+        }
       },
     };
   }
@@ -96,7 +124,7 @@ export function apply(ctx, config = {}) {
     if (!root || !allowedRoot(root)) return undefined;
     const project = readProject(root);
     if (!project) return undefined;
-    const entry = { id: agent.id, root, project, source, usage: emptyUsage(), panel: readPanel(root), disposeTool: null, turnSeats: new Map(), lastAttemptId: null };
+    const entry = { id: agent.id, root, project, source, usage: emptyUsage(), panel: readPanel(root), disposeTool: null, turnSeats: new Map(), lastAttemptId: null, tools: emptyToolStats(), turnTools: emptyToolStats() };
     try {
       if (options.queryTool && agent.ctx?.tools?.register) entry.disposeTool = agent.ctx.tools.register(makeTool(entry));
     } catch (error) { warn('query tool registration failed', error); }
@@ -173,10 +201,13 @@ export function apply(ctx, config = {}) {
     });
     ctx.on('agent/turn-stopping', ({ agent, turn }) => {
       const entry = attached.get(agent?.id);
-      if (!entry || !entry.turnSeats?.size) return undefined;
-      if (options.captureAttempts === false) { entry.turnSeats.clear(); return undefined; }
+      if (!entry) return undefined;
+      if (!entry.turnSeats?.size) { entry.turnTools = emptyToolStats(); return undefined; }
+      if (options.captureAttempts === false) { entry.turnSeats.clear(); entry.turnTools = emptyToolStats(); return undefined; }
       const seats = [...entry.turnSeats.values()].map(({ provider, model, ...u }) => ({ provider, model, ...u }));
       entry.turnSeats.clear();
+      const tools = copyToolStats(entry.turnTools);
+      entry.turnTools = emptyToolStats();
       const totals = emptyUsage();
       let durationMs = 0;
       for (const seat of seats) {
@@ -194,6 +225,7 @@ export function apply(ctx, config = {}) {
         })),
         calls: totals.calls, inputTokens: totals.inputTokens, outputTokens: totals.outputTokens, totalTokens: totals.totalTokens,
         cacheReadTokens: totals.cacheReadTokens, cacheWriteTokens: totals.cacheWriteTokens, reasoningTokens: totals.reasoningTokens, errors: totals.errors, durationMs,
+        tools,
       };
       if (appendAttempt(entry.root, record)) entry.lastAttemptId = id;
       return undefined;
@@ -223,4 +255,4 @@ export function apply(ctx, config = {}) {
 }
 
 /** Pure helpers exported for tests and other bridges. */
-export { attemptsFile, findHarnessRoot, readPanel, readProject, harnessBrief, invokeHarnessAction, runHarness };
+export { attemptsFile, toolCallsFile, findHarnessRoot, readPanel, readProject, harnessBrief, invokeHarnessAction, runHarness };

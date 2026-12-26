@@ -30,6 +30,7 @@ The bridge starts `h.mjs` directly as a child process (no shell), with a timeout
 
 - A live **Agnostic Harness** pill in the DSH composer dock for attached sessions, with project name, total tokens and cache-hit share. No pill appears in an ordinary project.
 - Pressing the pill opens the project goal, this session's input/cache/output/call accounting, and live manager/worker/bank activity from `.harness/state/panel.json`.
+- When `harness_query` has been used, the expanded view also shows its cumulative call count, returned characters and failures for this session.
 - English and Simplified Chinese labels registered through DSH's locale service; colours come from DSH theme tokens.
 
 ## Accounting
@@ -40,11 +41,13 @@ Every attached model call crosses the bridge's `llm/stream` observer. The observ
 
 No prompt or response content is written. Counts follow DSH's disjoint-bucket rule: `inputTokens` is uncached input, cache read/write are separate, and reasoning tokens are already inside output tokens. Cache-hit share is `cacheRead / (uncachedInput + cacheRead + cacheWrite)`.
 
+Each `harness_query` call appends one telemetry row to `.harness/state/dsh-bridge/tools.jsonl`: `version, at, sessionId, action, ok, durationMs, outputChars`. Invalid arguments are recorded as action `invalid`. It stores no task text, draft, lookup target, rule, proof, result or error message—only which bounded action ran, whether it succeeded, how long it took and how many characters it returned to the model. The live snapshot exposes cumulative counts via `tools.calls`, `tools.failed`, `tools.outputChars` and `tools.byAction[action]`.
+
 ### From observed calls to an outcome
 
-When an attached Agent reaches `agent/turn-stopping`, the calls observed since its previous boundary are summed into one append-only record in `.harness/state/economy/attempts.jsonl` (default `captureAttempts: true`). It contains the session, turn number, provider/seat mix, call count, disjoint token buckets, errors and duration. A boundary with no calls writes nothing. The per-turn delta resets, so a later turn never inherits an earlier turn's usage. The usage observer remains pass-through.
+When an attached Agent reaches `agent/turn-stopping`, the calls observed since its previous boundary are summed into one append-only record in `.harness/state/economy/attempts.jsonl` (default `captureAttempts: true`). It contains the session, turn number, provider/seat mix, call count, disjoint token buckets, errors and duration, plus the `tools` delta for lookup calls, failures and returned characters during that turn. A boundary with no calls writes nothing. Both per-turn deltas reset, so a later turn never inherits an earlier turn's usage or lookups. The usage observer remains pass-through.
 
-An attempt is evidence, **not** acceptance. A reviewer later runs `h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|rejected --attempt <id>`. The economy command prices the captured seats from the shared price table when complete and links the decision to exactly that turn. `h economy attempts` lists captured attempts and whether a verdict exists.
+An attempt is evidence, **not** acceptance. A reviewer later runs `h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|rejected --attempt <id>`. The economy command prices the captured seats from the shared price table when complete and links the decision to exactly that turn and its lookup counters. `h economy attempts` lists captured attempts and whether a verdict exists.
 
 ## Configure
 
@@ -68,7 +71,7 @@ Override the row's config in the profile:
 node --test integrations/deepseek-harness/tests/bridge.test.mjs
 ```
 
-`tests/bridge.test.mjs` covers manifest/resources, browser registration, root discovery, Agent scoping, allowlist, disposal, tool validation and bounds, real child-process `h` execution, stream pass-through, usage persistence, turn-boundary attempt capture and delta reset, failure handling, and hostile/missing panel values. `.harness/tests/dsh-bridge.test.mjs` includes the same tests in the core suite.
+`tests/bridge.test.mjs` covers manifest/resources, browser registration, root discovery, Agent scoping, allowlist, disposal, tool validation and bounds, privacy-preserving lookup telemetry and shape, real child-process `h` execution, stream pass-through, usage persistence, turn-boundary attempt capture and per-turn lookup/usage delta reset, failure handling, and hostile/missing panel values. `.harness/tests/dsh-bridge.test.mjs` includes the same tests in the core suite.
 
 ## Current boundary
 

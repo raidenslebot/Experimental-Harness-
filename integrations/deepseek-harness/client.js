@@ -16,6 +16,7 @@ window.__ModuleLoader__.load({
         cacheHit: 'Cache hit', total: 'Total', callsLabel: 'Model calls',
         tiers: 'Live tier activity', managers: 'Managers', workers: 'Workers',
         working: '{n} working', primed: '{n} resting', bank: '{n}/{m} in bank',
+        lookups: 'Harness lookups', lookupValue: '{calls} calls · {chars} characters returned', failed: '{n} failed',
         noUsage: 'No model calls recorded for this session yet.',
         open: 'Show Agnostic Harness details', close: 'Hide Agnostic Harness details',
       },
@@ -28,6 +29,7 @@ window.__ModuleLoader__.load({
         cacheHit: '缓存命中', total: '合计', callsLabel: '模型调用',
         tiers: '实时层级活动', managers: '管理者', workers: '工作者',
         working: '{n} 工作中', primed: '{n} 待命', bank: '人才库 {n}/{m}',
+        lookups: 'Harness 查询', lookupValue: '{calls} 次调用 · 返回 {chars} 字符', failed: '{n} 次失败',
         noUsage: '本次会话尚未记录模型调用。',
         open: '显示 Agnostic Harness 详情', close: '隐藏 Agnostic Harness 详情',
       },
@@ -76,6 +78,7 @@ window.__ModuleLoader__.load({
       if (!entry) return null;
       const usage = entry.usage || {};
       const panel = entry.panel;
+      const lookupStats = entry.tools || {};
       const active = !panel || panel.on !== false;
       const hasUsage = (usage.calls || 0) > 0;
       const cache = typeof usage.cacheHitPercent === 'number' ? Math.round(usage.cacheHitPercent) : null;
@@ -128,6 +131,9 @@ window.__ModuleLoader__.load({
           cache !== null ? row(t('cacheHit'), `${cache}%`) : null,
           row(t('output'), compact(usage.outputTokens)),
         ].filter(Boolean)) : h('div', { key: 'empty', style: { color: muted, marginBottom: panel ? '8px' : 0 } }, t('noUsage')),
+        (lookupStats.calls || 0) > 0 ? h('dl', { key: 'lookups', style: { margin: '0 0 8px', paddingBottom: '7px', borderBottom: panel ? `1px solid ${border}` : 'none' } }, [
+          row(t('lookups'), `${fill(t('lookupValue'), { calls: compact(lookupStats.calls), chars: compact(lookupStats.outputChars) })}${(lookupStats.failed || 0) > 0 ? ` · ${fill(t('failed'), { n: compact(lookupStats.failed) })}` : ''}`),
+        ]) : null,
         panel ? h('dl', { key: 'tiers', style: { margin: 0 } }, [
           h('div', { key: 'tt', style: { color: muted, marginBottom: '3px' } }, t('tiers')),
           row(t('managers'), `${fill(t('working'), { n: panel.tiers?.manager?.working ?? 0 })} · ${fill(t('primed'), { n: panel.tiers?.manager?.primed ?? 0 })}`),

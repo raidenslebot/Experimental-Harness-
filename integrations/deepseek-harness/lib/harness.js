@@ -123,10 +123,24 @@ export function attemptsFile(root) {
   return path.join(root, '.harness', 'state', 'economy', 'attempts.jsonl');
 }
 
+export function toolCallsFile(root) {
+  return path.join(root, '.harness', 'state', 'dsh-bridge', 'tools.jsonl');
+}
+
 /** Append one completed DSH turn's usage. A verdict is recorded later in outcomes.jsonl. */
 export function appendAttempt(root, record) {
   try {
     const file = attemptsFile(root);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.appendFileSync(file, JSON.stringify(record) + '\n', 'utf8');
+    return true;
+  } catch { return false; }
+}
+
+/** Append one harness_query telemetry row: action, size, outcomes and time only. */
+export function appendToolCall(root, record) {
+  try {
+    const file = toolCallsFile(root);
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.appendFileSync(file, JSON.stringify(record) + '\n', 'utf8');
     return true;

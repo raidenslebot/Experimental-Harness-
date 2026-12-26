@@ -233,6 +233,28 @@ test('harness_query validates inputs, stays bounded, and defaults learn to proje
   assert.equal(long.text.length, 200);
   assert.equal(bounded.text.length <= 80 + 80, true);
   assert.match(bounded.text, /truncated by Agnostic Harness bridge/);
+  const telemetryFile = path.join(root, '.harness', 'state', 'dsh-bridge', 'tools.jsonl');
+  const events = fs.readFileSync(telemetryFile, 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(events.map((e) => e.action), ['pack', 'check', 'learn', 'invalid', 'learn', 'show']);
+  assert.deepEqual(events.map((e) => e.ok), [true, true, true, false, false, true]);
+  assert.equal(events[0].outputChars, 'result from fixture'.length);
+  assert.equal(events[1].outputChars, 'result from fixture'.length);
+  assert.equal(events[5].outputChars, bounded.text.length);
+  for (const e of events) {
+    assert.equal(e.sessionId, 'session-tool');
+    assert.equal(e.durationMs >= 0, true);
+    assert.deepEqual(Object.keys(e).sort(), ['action', 'at', 'durationMs', 'ok', 'outputChars', 'sessionId', 'version']);
+  }
+  const rawTelemetry = fs.readFileSync(telemetryFile, 'utf8');
+  for (const privateText of ['where is login parsed', 'src/a.ts', 'Validate at the boundary', 'boundary-check', 'long-result', 'x'.repeat(30)]) assert.equal(rawTelemetry.includes(privateText), false, privateText);
+  let snapshot = response();
+  ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-tool' }, snapshot);
+  const toolStats = JSON.parse(snapshot.body).attached[0].tools;
+  assert.equal(toolStats.calls, 6);
+  assert.equal(toolStats.failed, 2);
+  assert.equal(toolStats.outputChars, events.reduce((n, e) => n + e.outputChars, 0));
+  assert.deepEqual(toolStats.byAction.learn, { calls: 2, failed: 1, outputChars: 'result from fixture'.length });
+  assert.deepEqual(toolStats.byAction.invalid, { calls: 1, failed: 1, outputChars: 0 });
 });
 
 test('the real h CLI runs as a child without a shell, receives stdin, and reports failure honestly', async (t) => {
@@ -311,6 +333,8 @@ test('every attached model call is observed without changing a chunk and only nu
   assert.equal(fs.readFileSync(logFile, 'utf8').trim().split('\n').length, 2);
 
   // Closing the attached turn turns the observed calls into one attributable attempt.
+  const lookup = await a.tools[0].execute({ action: 'now' }, {});
+  assert.equal(lookup.text.trim(), 'stub now');
   const attemptFile = path.join(root, '.harness', 'state', 'economy', 'attempts.jsonl');
   assert.equal(fs.existsSync(attemptFile), false, 'nothing is captured before a turn boundary');
   ctx.emit('agent/turn-stopping', { agent: a, turn: 2 });
@@ -330,10 +354,16 @@ test('every attached model call is observed without changing a chunk and only nu
   assert.equal(attempt.totalTokens, 1120);
   assert.equal(attempt.seats.length, 1);
   assert.equal(attempt.seats[0].durationMs >= 0, true);
+  assert.equal(attempt.tools.calls, 1);
+  assert.equal(attempt.tools.failed, 0);
+  assert.equal(attempt.tools.outputChars, lookup.text.length);
+  assert.deepEqual(attempt.tools.byAction.now, { calls: 1, failed: 0, outputChars: lookup.text.length });
   assert.equal(JSON.stringify(attempt).includes('private answer'), false);
   res = response();
   ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=session-usage' }, res);
-  assert.equal(JSON.parse(res.body).attached[0].lastAttemptId, attempt.id);
+  const afterFirst = JSON.parse(res.body).attached[0];
+  assert.equal(afterFirst.lastAttemptId, attempt.id);
+  assert.equal(afterFirst.tools.calls, 1);
 
   // A second turn starts its own delta rather than carrying the first turn's totals.
   async function* nextTurn() { yield { type: 'usage', usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } }; yield { type: 'finish', reason: 'stop' }; }
@@ -344,6 +374,7 @@ test('every attached model call is observed without changing a chunk and only nu
   assert.equal(two[1].calls, 1);
   assert.equal(two[1].totalTokens, 15);
   assert.equal(two[1].turn, 3);
+  assert.equal(two[1].tools.calls, 0, 'a later turn does not inherit the previous turn lookup count');
   assert.notEqual(two[1].id, two[0].id);
   // An empty turn boundary, a disposed Agent, and an unattached session write nothing.
   ctx.emit('agent/turn-stopping', { agent: a, turn: 4 });

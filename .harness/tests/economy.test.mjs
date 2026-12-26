@@ -162,7 +162,9 @@ const capturedTurn = (id = 'A-turn-1', extra = {}) => ({
 test('a captured DSH turn is one attempt; a verdict references it and is priced from its seats', async (t) => {
   const dir = state(t);
   fs.mkdirSync(path.join(dir, 'economy'), { recursive: true });
-  fs.writeFileSync(attemptsLedger(dir), JSON.stringify(capturedTurn()) + '\n');
+  const withTools = capturedTurn();
+  withTools.tools = { calls: 2, failed: 0, outputChars: 321, byAction: { pack: { calls: 1, failed: 0, outputChars: 200 }, show: { calls: 1, failed: 0, outputChars: 121 } } };
+  fs.writeFileSync(attemptsLedger(dir), JSON.stringify(withTools) + '\n');
   const table = [{ at: 'fixture', model: 'deepseek-flash', in: 1, read: 0.1, write: 1, out: 2, source: 'fixture' }];
   const captured = readAttempts(dir);
   assert.equal(captured.length, 1);
@@ -178,10 +180,16 @@ test('a captured DSH turn is one attempt; a verdict references it and is priced 
   assert.equal(row.usage.totalTokens, 1437449);
   assert.ok(Math.abs(row.usd - expected) < 1e-15);
   assert.equal(row.session, null);
+  assert.equal(row.tools.calls, 2);
+  assert.equal(row.tools.failed, 0);
+  assert.equal(row.tools.outputChars, 321);
+  assert.deepEqual(row.tools.byAction.show, { calls: 1, failed: 0, outputChars: 121 });
   assert.equal(readOutcomes(dir)[0].attempt, 'A-turn-1');
   const s = summarize(readOutcomes(dir));
   assert.equal(s.groups[0].tokensPerAccepted, 1437449);
   assert.ok(Math.abs(s.groups[0].costPerAccepted - expected) < 1e-15);
+  assert.equal(s.groups[0].toolCalls, 2);
+  assert.match(reportText(s), /Harness lookups in decided attempts: 2 calls, 0 failures, 321 returned characters\./);
   await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'missing', result: 'accepted' }, { state: dir }), /No captured attempt missing exists/);
   await assert.rejects(() => recordOutcome({ task: 'x', tier: 3, attempt: 'A-turn-1', tokens: 5, result: 'accepted' }, { state: dir }), /Give one source of usage/);
   fs.appendFileSync(attemptsLedger(dir), JSON.stringify(capturedTurn('A-mixed', {

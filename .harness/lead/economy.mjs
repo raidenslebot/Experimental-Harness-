@@ -97,7 +97,7 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   const attempt = text(input.attempt, 'attempt', 160, false);
   const explicitTokens = input.tokens === undefined ? null : nonNegative(input.tokens, 'tokens', true);
   if ([session, attempt, explicitTokens !== null].filter(Boolean).length > 1) throw new Problem('Give one source of usage: an --attempt captured at a DSH turn boundary, a --session with bridge records, or --tokens. They cannot be combined.');
-  let usage = null, source = null, provider = text(input.provider, 'provider', 120, false), model = text(input.model, 'model', 160, false);
+  let usage = null, source = null, toolUse = null, provider = text(input.provider, 'provider', 120, false), model = text(input.model, 'model', 160, false);
   if (attempt) {
     const captured = readAttempts(state).find((r) => r.id === attempt);
     if (!captured) throw new Problem(`No captured attempt ${attempt} exists. Run h economy attempts to list turn-boundary records supplied by the DSH bridge.`);
@@ -116,6 +116,16 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
       totalTokens: nonNegative(captured.totalTokens, 'totalTokens', true), durationMs: nonNegative(captured.durationMs ?? 0, 'durationMs', true), errors: nonNegative(captured.errors ?? 0, 'errors', true),
     };
     source = 'dsh-attempt';
+    if (captured.tools && typeof captured.tools === 'object') {
+      const byAction = {};
+      if (captured.tools.byAction && typeof captured.tools.byAction === 'object') {
+        for (const [name, value] of Object.entries(captured.tools.byAction)) {
+          if (!/^[a-z]+$/.test(name) || !value || typeof value !== 'object') continue;
+          byAction[name] = { calls: nonNegative(value.calls ?? 0, 'tool calls', true), failed: nonNegative(value.failed ?? 0, 'failed tool calls', true), outputChars: nonNegative(value.outputChars ?? 0, 'tool output chars', true) };
+        }
+      }
+      toolUse = { calls: nonNegative(captured.tools.calls ?? 0, 'tool calls', true), failed: nonNegative(captured.tools.failed ?? 0, 'failed tool calls', true), outputChars: nonNegative(captured.tools.outputChars ?? 0, 'tool output chars', true), byAction };
+    }
   } else if (session) {
     const dsh = aggregateDshUsage(session, state);
     if (!dsh) throw new Problem(`No DSH usage records exist for session ${session}. Record the answered calls through the DeepSeek Harness bridge first, or give --tokens explicitly.`);
@@ -141,7 +151,7 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   else if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
   const row = {
     version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, class: taskClass, effort, tier, provider, model,
-    result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source,
+    result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source, tools: toolUse,
   };
   appendLine(outcomesFile(state), row);
   return row;
@@ -154,13 +164,14 @@ export function summarize(rows) {
   const groups = new Map(), tasks = new Map();
   for (const row of rows.filter((r) => r && typeof r === 'object')) {
     const key = `${row.tier}\u0000${row.provider || ''}\u0000${row.model || ''}\u0000${row.effort || ''}`;
-    const g = groups.get(key) || { tier: row.tier, provider: row.provider || null, model: row.model || null, effort: row.effort || null, attempts: 0, accepted: 0, tokens: 0, tokenRows: 0, usd: 0, costRows: 0, scores: [], durationMs: 0 };
+    const g = groups.get(key) || { tier: row.tier, provider: row.provider || null, model: row.model || null, effort: row.effort || null, attempts: 0, accepted: 0, tokens: 0, tokenRows: 0, usd: 0, costRows: 0, scores: [], durationMs: 0, toolCalls: 0, toolFailed: 0, toolChars: 0 };
     g.attempts += 1;
     if (row.result === 'accepted') { g.accepted += 1; if (typeof row.score === 'number' && Number.isFinite(row.score)) g.scores.push(row.score); }
     const tokens = row.usage && Number.isFinite(row.usage.totalTokens) && row.usage.totalTokens >= 0 ? row.usage.totalTokens : null;
     if (tokens !== null) { g.tokens += tokens; g.tokenRows += 1; }
     if (typeof row.usd === 'number' && Number.isFinite(row.usd) && row.usd >= 0) { g.usd += row.usd; g.costRows += 1; }
     if (row.usage && Number.isFinite(row.usage.durationMs)) g.durationMs += row.usage.durationMs;
+    if (row.tools && typeof row.tools === 'object') { g.toolCalls += Number(row.tools.calls) || 0; g.toolFailed += Number(row.tools.failed) || 0; g.toolChars += Number(row.tools.outputChars) || 0; }
     groups.set(key, g);
     const t = tasks.get(row.task) || { attempts: 0, accepted: false, tiers: new Set(), models: new Set() };
     t.attempts += 1; t.accepted ||= row.result === 'accepted'; t.tiers.add(row.tier); if (row.model) t.models.add(row.model);
@@ -188,6 +199,7 @@ export function summarize(rows) {
       tokens: list.reduce((s, g) => s + g.tokens, 0), tokenRows: list.reduce((s, g) => s + g.tokenRows, 0),
       usd: list.reduce((s, g) => s + g.usd, 0), costRows: list.reduce((s, g) => s + g.costRows, 0),
       meanAcceptedScore: mean(acceptedScores), scoredAccepted: acceptedScores.length,
+      toolCalls: list.reduce((s, g) => s + g.toolCalls, 0), toolFailed: list.reduce((s, g) => s + g.toolFailed, 0), toolChars: list.reduce((s, g) => s + g.toolChars, 0),
     },
     groups: list, tasks: taskList,
   };
@@ -203,6 +215,7 @@ export function reportText(summary) {
   out.push(`Economy: ${plural(t.tasks, 'task')}, ${t.acceptedTasks} accepted; ${plural(t.attempts, 'decided attempt')}, ${t.accepted} accepted (${pct(t.accepted, t.attempts)}). ${t.firstPassAcceptedTasks} task${t.firstPassAcceptedTasks === 1 ? '' : 's'} accepted on the first attempt; ${t.multiAttemptTasks} had more than one decided attempt.`);
   out.push(`Tokens are known for ${t.tokenRows}/${t.attempts} attempts: ${short(t.tokens)} recorded${t.tokenRows === t.attempts && t.acceptedTasks ? `, ${short(t.tokens / t.acceptedTasks)} tokens per accepted task` : ''}. Money is recorded for ${t.costRows}/${t.attempts} attempts: ${t.costRows ? dollars(t.usd) : 'unknown'}${t.costRows === t.attempts && t.acceptedTasks ? `, ${dollars(t.usd / t.acceptedTasks)} per accepted task` : ''}.`);
   if (t.scoredAccepted) out.push(`Accepted quality: mean reviewer score ${(t.meanAcceptedScore).toFixed(1)}/100 from ${t.scoredAccepted} scored accepted attempt${t.scoredAccepted === 1 ? '' : 's'}.`);
+  if (t.toolCalls) out.push(`Harness lookups in decided attempts: ${plural(t.toolCalls, 'call')}, ${plural(t.toolFailed, 'failure')}, ${t.toolChars.toLocaleString('en-US')} returned characters.`);
   for (const g of groups) {
     const label = `Tier ${g.tier} ${g.provider ? `${g.provider}/` : ''}${g.model || 'seat unknown'}${g.effort ? ` [effort ${g.effort}]` : ''}`;
     const bits = [`${plural(g.attempts, 'attempt')}`, `${g.accepted} accepted (${pct(g.accepted, g.attempts)})`];
@@ -306,7 +319,7 @@ export async function economyCommand(args) {
     return shown.map((r) => {
       const outcome = decided.get(r.id);
       const priced = priceAttempt(r, prices());
-      return `${r.id} ${new Date(r.at).toISOString()} turn ${r.turn ?? '?'} · ${r.provider ?? 'mixed route'}${r.model ? `/${r.model}` : ''} · ${plural(r.calls ?? 0, 'recorded call')}, ${short(r.totalTokens ?? 0)} tokens${priced === null ? '' : `, ${dollars(priced)}`} · ${outcome ? `${outcome.result} (${outcome.id})` : 'awaiting verdict'}`;
+      return `${r.id} ${new Date(r.at).toISOString()} turn ${r.turn ?? '?'} · ${r.provider ?? 'mixed route'}${r.model ? `/${r.model}` : ''} · ${plural(r.calls ?? 0, 'recorded call')}, ${short(r.totalTokens ?? 0)} tokens${priced === null ? '' : `, ${dollars(priced)}`}${r.tools?.calls ? `, ${plural(r.tools.calls, 'Harness lookup')} (${r.tools.outputChars.toLocaleString('en-US')} characters returned)` : ''} · ${outcome ? `${outcome.result} (${outcome.id})` : 'awaiting verdict'}`;
     }).join('\n');
   }
   if (action === 'routes') {
