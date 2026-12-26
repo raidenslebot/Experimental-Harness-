@@ -34,6 +34,13 @@ const stamp = (child, age = 2 * 60 * 1000) => {
 };
 const help = (child) => node(child.dir, ['.harness/h.mjs', 'help'], { env: { ...child.env, HARNESS_QUIET: '' }, timeout: 15000 });
 const autoLog = (child) => JSON.parse(child.read('.harness/state/sync.json'));
+const doneFile = (child) => { try { return child.read('.harness/state/auto-inherit.last'); } catch { return ''; } };
+const reuse = (child, files) => {
+  const proj = JSON.parse(child.read('.harness/project.json'));
+  proj.reusable = files;
+  child.put('.harness/project.json', JSON.stringify(proj));
+};
+const promotion = (child) => JSON.parse(child.read('.harness/state/promote.json'));
 const snapshot = (dir) => {
   const out = {};
   const walk = (d, prefix = '') => {
@@ -63,7 +70,7 @@ test('an accepted parent update reaches an old unchanged child by itself, once, 
   stamp(child);
   const r = help(child);
   assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  await waitFor('automatic pull through the ordinary command path', () => child.read(notes).includes('accepted update from parent') && autoLog(child).text.includes('Fetched automatically') && !home.exists('.harness/state/sync.lock'));
+  await waitFor('automatic pull through the ordinary command path', () => child.read(notes).includes('accepted update from parent') && autoLog(child).text.includes('Fetched automatically') && doneFile(child) && !home.exists('.harness/state/sync.lock'));
   assert.equal(accepted(home.dir), commit, 'the parent accepted history did not move');
   assert.equal(child.read('.harness/project.json'), identity, 'child identity survives');
   assert.equal(child.read('.harness/know/local-only.mjs'), '// child private note\n');
@@ -86,7 +93,8 @@ test('an ordinary command kicks a detached pull, and the throttle stops the next
   stamp(child);
   const quick = help(child);
   assert.equal(quick.status, 0, `${quick.stdout}${quick.stderr}`);
-  await waitFor('first interval pull', () => child.read(notes).includes('interval first') && autoLog(child).text.includes('Fetched automatically') && !home.exists('.harness/state/sync.lock'));
+  await waitFor('first interval pull', () => child.read(notes).includes('interval first') && autoLog(child).text.includes('Fetched automatically') && doneFile(child) && !home.exists('.harness/state/sync.lock'));
+  const firstDone = doneFile(child);
   add(home, 'know/notes.mjs', 'interval second');
   const stampBefore = fs.statSync(child.at('.harness/state/auto-pull.stamp')).mtimeMs;
   assert.equal(help(child).status, 0);
@@ -95,7 +103,7 @@ test('an ordinary command kicks a detached pull, and the throttle stops the next
   assert.equal(fs.statSync(child.at('.harness/state/auto-pull.stamp')).mtimeMs, stampBefore, 'a throttled call does not even refresh the stamp');
   stamp(child);
   assert.equal(help(child).status, 0);
-  await waitFor('second interval pull after the throttle expired', () => child.read(notes).includes('interval second') && !home.exists('.harness/state/sync.lock'));
+  await waitFor('second interval pull after the throttle expired', () => child.read(notes).includes('interval second') && autoLog(child).text.includes('Fetched automatically') && doneFile(child) && doneFile(child) !== firstDone && !home.exists('.harness/state/sync.lock'));
 });
 
 test('automatic pull never promotes local edits, merges both-sided edits, or exchanges lessons and values', async (t) => {
@@ -239,4 +247,154 @@ test('an interrupted apply is restored from its journal on the next pull and nev
   assert.match(`${again}`, /had been interrupted/);
   assert.equal(child.read('.harness/state/sync.json'), log);
   assert.equal(child.read(first), oldFirst);
+});
+
+test('an explicitly reusable child improvement is promoted automatically, reaches the parent, and is idempotent', async (t) => {
+  const { home, child } = family(t);
+  const rel = 'know/general.mjs', content = '// A reusable helper, valid in any project.\nexport const twice = (n) => n * 2;\n';
+  child.put(`.harness/${rel}`, content);
+  reuse(child, [rel]);
+  const oldCommit = accepted(home.dir), doneBefore = doneFile(child);
+  stamp(child);
+  assert.equal(help(child).status, 0);
+  await waitFor('automatic reusable promotion', () => child.exists('.harness/state/promote.json') && promotion(child).ok === true && doneFile(child) && doneFile(child) !== doneBefore && !home.exists('.harness/state/sync.lock'));
+  const commit = accepted(home.dir), logText = child.read('.harness/state/promote.json'), log = promotion(child);
+  assert.notEqual(commit, oldCommit);
+  assert.equal(home.read(`.harness/${rel}`), content);
+  assert.match(home.run('git', ['log', '-1', '--format=%s']), /Adopt a reusable improvement from a project: know\/general\.mjs/);
+  assert.doesNotMatch(home.run('git', ['log', '-1', '--format=%B']), /Zorgon/);
+  assert.equal(log.commit, commit);
+  assert.deepEqual(log.files, [rel]);
+  const audit = fs.readFileSync(home.at('.harness/state/inherited.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).at(-1);
+  assert.equal(audit.commit, commit);
+  assert.equal(audit.from, 'Zorgon');
+  const baseText = child.read('.harness/base.json'), base = JSON.parse(baseText);
+  assert.equal(base.from[rel], commit);
+  assert.ok(base.files[rel]);
+  const again = child.h(['promote']);
+  assert.match(`${again}`, /Promoted automatically/);
+  assert.equal(accepted(home.dir), commit);
+  assert.equal(child.read('.harness/state/promote.json'), logText);
+  assert.equal(child.read('.harness/base.json'), baseText);
+  assert.equal(fs.readFileSync(home.at('.harness/state/inherited.jsonl'), 'utf8').trim().split('\n').length, 1);
+});
+
+test('a reusable child file naming the child project is refused before it can leak to the parent', async (t) => {
+  const { home, child } = family(t);
+  const rel = 'know/private.mjs', content = '// Helpful only in Zorgon.\nexport const only = () => "Zorgon";\n';
+  child.put(`.harness/${rel}`, content);
+  reuse(child, [rel]);
+  const beforeCommit = accepted(home.dir), beforeBase = child.read('.harness/base.json');
+  const commitsBefore = home.run('git', ['rev-list', '--count', 'HEAD']).trim();
+  const r = child.h(['promote']);
+  assert.match(`${r}`, /Automatic promotion refused/);
+  assert.match(`${r}`, /know\/private\.mjs/);
+  assert.match(`${r}`, /Zorgon/);
+  assert.equal(accepted(home.dir), beforeCommit);
+  assert.equal(home.exists(`.harness/${rel}`), false);
+  assert.equal(home.exists('.harness/state/inherited.jsonl'), false);
+  assert.equal(home.run('git', ['rev-list', '--count', 'HEAD']).trim(), commitsBefore, 'no commit was created for the private file');
+  assert.equal(home.run('git', ['grep', '-n', 'Zorgon', beforeCommit, '--', '.harness']).trim(), '', 'nothing private is in the accepted tree');
+  assert.equal(child.read('.harness/base.json'), beforeBase);
+  const logText = child.read('.harness/state/promote.json');
+  assert.equal(JSON.parse(logText).ok, false);
+  await sleep(1100);
+  assert.match(`${child.h(['promote'])}`, /Automatic promotion refused/);
+  assert.equal(child.read('.harness/state/promote.json'), logText);
+  assert.equal(accepted(home.dir), beforeCommit);
+});
+
+test('a failing parent gate leaves the parent and baseline whole and is not retried', async (t) => {
+  const { home, child } = family(t);
+  const rel = 'tests/failing-promotion.test.mjs';
+  child.put(`.harness/${rel}`, "import { test } from 'node:test';\ntest('a not-yet-reusable check intentionally fails', () => { throw new Error('the child still needs work'); });\n");
+  reuse(child, [rel]);
+  const beforeCommit = accepted(home.dir), beforeBase = child.read('.harness/base.json');
+  const r = child.h(['promote']);
+  assert.match(`${r}`, /Automatic promotion refused by the parent gate/);
+  assert.match(`${r}`, /not-yet-reusable check intentionally fails/);
+  assert.equal(accepted(home.dir), beforeCommit);
+  assert.equal(home.exists(`.harness/${rel}`), false);
+  assert.equal(child.read('.harness/base.json'), beforeBase);
+  assert.equal(home.exists('.harness/state/inherited.jsonl'), false);
+  const logText = child.read('.harness/state/promote.json');
+  assert.equal(JSON.parse(logText).ok, false);
+  await sleep(1100);
+  assert.match(`${child.h(['promote'])}`, /Automatic promotion refused by the parent gate/);
+  assert.equal(child.read('.harness/state/promote.json'), logText);
+  assert.equal(accepted(home.dir), beforeCommit);
+  assert.equal(child.read('.harness/base.json'), beforeBase);
+});
+
+test('only explicitly reusable, non-conflicting child files are published', async (t) => {
+  const { home, child } = family(t);
+  const reusable = 'know/reusable.mjs', unlisted = 'know/unlisted.mjs', both = 'know/notes.mjs';
+  child.put(`.harness/${reusable}`, '// A reusable helper for every project.\nexport const one = () => 1;\n');
+  child.put(`.harness/${unlisted}`, '// A project improvement that nobody declared reusable.\nexport const two = () => 2;\n');
+  const childNotes = `${child.read(`.harness/${both}`)}\n// child local note\n`;
+  child.put(`.harness/${both}`, childNotes);
+  reuse(child, [reusable, both]);
+  const parentNotes = `${home.read(`.harness/${both}`)}\n// parent accepted note\n`;
+  home.put(`.harness/${both}`, parentNotes);
+  accepting(home);
+  const beforeCommit = accepted(home.dir), beforeBase = child.read('.harness/base.json');
+  const r = child.h(['promote']);
+  assert.match(`${r}`, /Promoted automatically to the Agnostic Harness as [0-9a-f]+: know\/reusable\.mjs/);
+  const commit = accepted(home.dir);
+  assert.notEqual(commit, beforeCommit);
+  assert.deepEqual(home.run('git', ['show', '--name-only', '--format=', commit]).split('\n').map((x) => x.trim()).filter(Boolean), ['.harness/know/reusable.mjs']);
+  assert.equal(home.exists(`.harness/${unlisted}`), false);
+  assert.equal(home.read(`.harness/${both}`), parentNotes);
+  assert.equal(child.read(`.harness/${both}`), childNotes);
+  assert.match(child.read(`.harness/${unlisted}`), /nobody declared reusable/);
+  const base = JSON.parse(child.read('.harness/base.json'));
+  assert.equal(base.from[reusable], commit);
+  assert.ok(base.files[reusable]);
+  assert.equal(base.files[unlisted], undefined);
+  assert.notEqual(base.from[both], commit);
+  assert.equal(base.from?.[both], JSON.parse(beforeBase).from?.[both]);
+  assert.equal(base.commit, JSON.parse(beforeBase).commit);
+});
+
+test('a dirty parent file is never overwritten and the refusal is cached for manual judgment', (t) => {
+  const { home, child } = family(t);
+  const rel = 'know/notes.mjs';
+  child.put(`.harness/${rel}`, `${child.read(`.harness/${rel}`)}\n// child reusable note\n`);
+  reuse(child, [rel]);
+  const parentLocal = `${home.read(`.harness/${rel}`)}\n// parent local uncommitted work\n`;
+  home.put(`.harness/${rel}`, parentLocal);
+  const beforeCommit = accepted(home.dir), beforeBase = child.read('.harness/base.json');
+  const r = child.h(['promote']);
+  assert.match(`${r}`, /Automatic promotion deferred: the parent has uncommitted local changes/);
+  assert.equal(home.read(`.harness/${rel}`), parentLocal);
+  assert.equal(accepted(home.dir), beforeCommit);
+  assert.match(child.read(`.harness/${rel}`), /child reusable note/);
+  assert.equal(child.read('.harness/base.json'), beforeBase);
+  const logText = child.read('.harness/state/promote.json');
+  assert.equal(JSON.parse(logText).ok, false);
+  assert.match(`${child.h(['promote'])}`, /Automatic promotion deferred: the parent has uncommitted local changes/);
+  assert.equal(child.read('.harness/state/promote.json'), logText);
+  assert.equal(home.read(`.harness/${rel}`), parentLocal);
+  assert.equal(accepted(home.dir), beforeCommit);
+});
+
+test('a parent gate timeout leaves the parent and baseline unchanged and is cached', async (t) => {
+  const { home, child } = family(t);
+  const rel = 'know/timeout-general.mjs';
+  child.put(`.harness/${rel}`, '// A general helper whose parent gate is deliberately given too little time.\nexport const timed = () => 3;\n');
+  reuse(child, [rel]);
+  const beforeCommit = accepted(home.dir), beforeBase = child.read('.harness/base.json');
+  const r = node(child.dir, ['--input-type=module', '-e', "const { promoteAccepted } = await import('./.harness/grow/sync.mjs'); process.stdout.write(String(await promoteAccepted({ timeout: 50 })));"], { env: child.env, timeout: 15000 });
+  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
+  assert.match(r.stdout, /the parent gate did not finish within 50 ms; no change was sent/);
+  assert.equal(accepted(home.dir), beforeCommit);
+  assert.equal(home.exists(`.harness/${rel}`), false);
+  assert.equal(child.read('.harness/base.json'), beforeBase);
+  const logText = child.read('.harness/state/promote.json');
+  assert.equal(JSON.parse(logText).ok, false);
+  await sleep(1100);
+  const again = child.h(['promote']);
+  assert.match(`${again}`, /did not finish within 50 ms/);
+  assert.equal(child.read('.harness/state/promote.json'), logText);
+  assert.equal(accepted(home.dir), beforeCommit);
 });

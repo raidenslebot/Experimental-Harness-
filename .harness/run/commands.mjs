@@ -107,6 +107,14 @@ export const commands = {
   improve: { use: 'improve  where the harness is weak, from evidence | improve start "<weakness>" --case tests/<name>.test.mjs --expect "<what gets measurably better>" [--for <M-id>] | improve check <H-id> | improve drop <H-id> "<lesson>" | improve history | improve answer <M-id> --change <H-id> --test tests/<name>.test.mjs | improve answer <M-id> --impossible "<one line why no check can exist>" | improve adopt <commit> --case tests/<name>.test.mjs --expect "<what gets measurably better>"', heavy: true, flags: ['outside'], run: async (a) => { const i = await part('improve'); if (a._[0]) tier1(); return a._[0] ? act(a, { start: () => i.begin(said(a, 1), a), check: () => i.check(a._[1], a), drop: () => i.drop(a._[1], said(a, 2)), history: () => i.history(), answer: () => i.answer(a._[1], a), adopt: () => i.adopt(a._[1], a) }, commands.improve.use) : i.targets(); } },
   sync: { use: 'sync  exchanges improvements with the Agnostic Harness. --dry only says what would happen', heavy: true, flags: ['dry'], run: async (a) => (await part('sync')).sync(a) },
   pull: { hidden: true, use: 'pull  automatic accepted parent-to-child pull only', run: async () => (await part('sync')).pullAccepted() },
+  promote: { hidden: true, use: 'promote  automatic reusable child-to-parent promotion only', run: async () => (await part('sync')).promoteAccepted() },
+  auto: { hidden: true, use: 'auto  automatic parent pull and reusable child promotion, one after the other', run: async () => {
+    const s = await part('sync'), out = [];
+    try { out.push(await s.pullAccepted()); } catch (e) { out.push(`Automatic pull failed: ${e?.message || e}`); }
+    try { out.push(await s.promoteAccepted()); } catch (e) { out.push(`Automatic promotion failed: ${e?.message || e}`); }
+    try { fs.writeFileSync(path.join(STATE, 'auto-inherit.last'), `${Date.now()} ${Math.random()}\n`); } catch { /* only a trigger marker */ }
+    return out.filter(Boolean).join('\n');
+  } },
   share: { heavy: true, use: 'share <file under .harness>  makes it part of the harness that every project gets', run: async (a) => (await part('sync')).share(a._[0] || '') },
   install: { use: 'install "<project folder>" --name "<Project> Harness"  puts this harness into another project; --library copies the library too', heavy: true, flags: ['force', 'library'], run: async (a) => (await part('setup')).install(a._[0], a) },
   setup: { heavy: true, use: 'setup  makes this folder ready: settings, roles, the running process, the index', run: async () => (await part('setup')).setup() },
@@ -191,6 +199,7 @@ async function background() {
   await step('index', async () => (await part('index')).buildIndex());
   await step('app', async () => (await part('host')).generate({ onlyIfChanged: true }));
   await step('sync', async () => { const s = await part('sync'); if (s.outOfStep()) await s.pullAccepted(); });
+  await step('promote', async () => { const s = await part('sync'); await s.promoteAccepted(); });
   await step('project', async () => { for (const a of await adapters()) if (a.background) await step(`adapter ${a.name}`, () => a.background()); });
   await step('panel', async () => (await import('../lead/panel.mjs')).refresh(true));
   await step('ground', async () => (await part('ground')).tidy());
@@ -200,8 +209,9 @@ async function background() {
   return '';
 }
 
-// Every model that can call an ordinary h command gets automatic parent pulls, even where no Claude hook runs. This only
-// drops a stamp and starts a detached process, at most once per two minutes; the pull itself has the parent's lock.
+// Every model that can call an ordinary h command gets automatic inheritance, even where no Claude hook runs. This only
+// drops a stamp and starts one detached process, at most once per two minutes; it runs pull then promotion, each under the
+// shared sync lock. No second trigger process competes with it for that lock.
 const PULL_EVERY = 2 * 60 * 1000;
 function kickPull() {
   if (process.env.HARNESS_QUIET) return;
@@ -210,7 +220,7 @@ function kickPull() {
     try { if (t - fs.statSync(stamp).mtimeMs < PULL_EVERY) return; } catch { /* first command on a child */ }
     fs.mkdirSync(path.dirname(stamp), { recursive: true });
     fs.writeFileSync(stamp, `${t}\n`);
-    spawn(process.execPath, [path.join(HOME, 'h.mjs'), 'pull'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    spawn(process.execPath, [path.join(HOME, 'h.mjs'), 'auto'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
   } catch (e) { logError(e, 'background pull'); }
 }
 

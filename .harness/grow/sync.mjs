@@ -1,6 +1,6 @@
 // Keeps this project's harness and the Agnostic Harness improving each other. Anything shared that got better here goes
 // there at once, through the same gate as every other change. What was accepted there comes here.
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -8,7 +8,7 @@ import { config } from '../core/config.mjs';
 import { clean, copyHarness, gateOf } from './gate.mjs';
 import { generate } from './host.mjs';
 import { publish, renewed } from './live.mjs';
-import { accept, accepted, commitFiles, exportHarness } from '../core/git.mjs';
+import { ACCEPTED, accept, accepted, commitFiles, exportHarness, tryGit } from '../core/git.mjs';
 import { carry, privateIn } from '../prove/lessons.mjs';
 import { globRe, HOME, isInside, LEDGER, LESSONS, lock, now, plural, read, readJson, readLines, samePath, sha, signature, STATE, write, writeJson } from '../core/util.mjs';
 import { inherit } from '../core/values.mjs';
@@ -227,6 +227,128 @@ export function pullAccepted({ timeout = 60000, onBeforeWrite } = {}) {
     try { said.push(generate()); } catch (e) { said.push(`The pull was saved, but rebuilding generated files failed: ${e?.message || e}`); }
     try { register(u.root); } catch { /* the parent's registry is not part of the child's commit */ }
     return say(true, said.filter(Boolean).join('\n'));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+    release();
+  }
+}
+
+// Automatic promotion is opt-in by exact path or glob in project.json's "reusable" list. Today's "**" shared.json says
+// which files may travel in manual sync, not which changes are reusable in every project; there is no semantic classifier
+// here, and nothing is sent from a child that has not named it.
+const PROMOTE = path.join(STATE, 'promote.json');
+function reusableRules() {
+  const raw = readJson(path.join(HOME, 'project.json'), {}).reusable;
+  if (!Array.isArray(raw)) return [];
+  return raw.map((g) => String(g).trim().replaceAll('\\', '/').replace(/^\.harness\//, '')).filter((g) => g && !g.startsWith('/') && !g.split('/').includes('..'));
+}
+const promotePicture = (root) => sha(JSON.stringify([accepted(root), hashAll(HOME, sharedFiles()), signature(BASE), signature(path.join(HOME, 'project.json'))]));
+const GATE_WRAPPER = [
+  "import { pathToFileURL } from 'node:url';",
+  "const { gateOf } = await import(pathToFileURL(process.argv[1]).href);",
+  "let text = ''; for await (const d of process.stdin) text += d;",
+  "process.stdout.write(JSON.stringify(gateOf(process.argv[2], JSON.parse(text))));",
+].join('\n');
+// The parent's own gate is authoritative. It runs in a child process tree so that a timeout can end the whole gate,
+// including its tests, and leave the parent untouched.
+function gateBounded(base, options, timeout) {
+  return new Promise((done) => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', GATE_WRAPPER, path.join(base, 'grow', 'gate.mjs'), base], { cwd: path.dirname(base), env: { ...clean(), HARNESS_QUIET: '1' }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' });
+    let out = '', err = '', ended = false, timer;
+    const finish = (r) => { if (ended) return; ended = true; clearTimeout(timer); done(r); };
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => finish({ ok: false, problems: [`the parent gate could not start: ${e?.message || e}`] }));
+    child.on('close', (code) => {
+      if (ended) return;
+      try { finish(JSON.parse(out)); } catch { finish({ ok: false, problems: [`the parent gate gave no answer: ${(err || out || 'it ended').split('\n').find((l) => /error/i.test(l)) || `it exited with ${code}`}`] }); }
+    });
+    child.stdin.on('error', () => {});
+    timer = setTimeout(() => {
+      if (ended) return;
+      try {
+        if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+        else { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }
+      } catch { /* the answer below is still the refusal */ }
+      finish({ ok: false, problems: [`the parent gate did not finish within ${timeout} ms; no change was sent`] });
+    }, timeout);
+    child.stdin.end(JSON.stringify(options));
+  });
+}
+// Nothing from a child may land on a parent whose accepted version is not its clean HEAD. Unrelated untracked files are
+// left alone; a new file whose path is already occupied there is not ours to overwrite.
+function parentBlocked(u, there, files) {
+  const head = tryGit(u.root, ['rev-parse', 'HEAD']);
+  if (head !== u.commit) return 'the parent working tree is not at its accepted version (it has unfinished work)';
+  const dirty = tryGit(u.root, ['status', '--porcelain', '--untracked-files=no']);
+  if (dirty === null) return 'the parent working tree could not be read';
+  if (dirty.trim()) return 'the parent has uncommitted local changes';
+  for (const f of files.keys()) if (!fs.existsSync(path.join(there, f)) && fs.existsSync(path.join(u.root, '.harness', f))) return `the parent has a local untracked file at ${f}`;
+  return '';
+}
+
+// Automatic child->parent promotion. Only explicitly reusable, privacy-clean p.promote files are sent; the parent's own
+// gate decides. The shared sync lock is held for one promotion, never across pullAccepted. onBeforeAccept/onBeforeCommit are
+// not exposed: the gate is the only test seam in production paths.
+export async function promoteAccepted({ timeout = 180000 } = {}) {
+  const u = upstream();
+  if (!u.root) return `Nothing to promote automatically: ${u.none}.`;
+  let release;
+  try { release = lock('sync', { wait: false, dir: path.join(u.root, '.harness', 'state') }); }
+  catch (e) { return `Automatic promotion skipped: ${e?.message || e}`; }
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h-promote-'));
+  const say = (ok, text, extra = {}) => { writeJson(PROMOTE, { at: now(), ok, text, state: promotePicture(u.root), auto: true, ...extra }); return text; };
+  try {
+    u.commit = accepted(u.root);
+    if (!u.commit) return 'Automatic promotion skipped: the parent has no accepted version.';
+    const before = promotePicture(u.root), last = readJson(PROMOTE, null);
+    if (last?.state === before) return last.text || '';
+    const rules = reusableRules();
+    const there = exportHarness(u.root, u.commit, path.join(work, 'accepted'));
+    const p = plan(there), files = new Map(), leaks = [];
+    const eligible = p.promote.filter((f) => rules.some((g) => globRe(g).test(f)));
+    if (!eligible.length) return say(true, rules.length ? `Automatic promotion: no explicitly reusable child change is ready${p.promote.length ? ` (${p.promote.length} not listed)` : ''}.` : 'Automatic promotion: no reusable files are declared in project.json; local changes stay here.');
+    // Same privacy boundary as manual h sync, and the public commit message's file names are checked too.
+    const known = sharedFiles(there).map((f) => read(path.join(there, f)) || '').join('\n');
+    for (const f of eligible) {
+      const secrets = [...new Set([...privateIn(fs.readFileSync(path.join(HOME, f), 'utf8'), known), ...privateIn(f, known)])];
+      if (secrets.length) { leaks.push(`${f} names ${secrets.join(', ')}, so it cannot go to the parent`); continue; }
+      files.set(f, fs.readFileSync(path.join(HOME, f)));
+    }
+    if (leaks.length) return say(false, `Automatic promotion refused: ${leaks.join('; ')}. Nothing was sent.`);
+    const blocked = parentBlocked(u, there, files);
+    if (blocked) return say(false, `Automatic promotion deferred: ${blocked}. Nothing was sent; manual h sync can settle it.`);
+    const next = path.join(work, 'next', '.harness');
+    copyHarness(there, next);
+    for (const [f, c] of files) write(path.join(next, f), c);
+    const g = await gateBounded(there, { candidate: next, worth: '', changed: {} }, timeout);
+    if (!g.ok) return say(false, `Automatic promotion refused by the parent gate: ${(g.problems || ['no reason given']).join('; ')}. Parent and baseline are unchanged.`);
+    const again = parentBlocked(u, there, files);
+    if (again) return say(false, `Automatic promotion deferred: ${again}. Nothing was sent; manual h sync can settle it.`);
+    if (accepted(u.root) !== u.commit) return say(false, 'Automatic promotion deferred: the accepted parent version moved on while the gate ran. Nothing was sent.');
+    const names = [...files.keys()], message = `Adopt a reusable improvement from a project: ${names.join(', ')}`;
+    const commit = commitFiles(u.root, u.commit, new Map([...files].map(([f, c]) => [`.harness/${f}`, c])), message);
+    let landed;
+    try { landed = accept(u.root, commit); }
+    catch (e) { return say(false, `Automatic promotion refused: ${e?.message || e}. Parent and baseline are unchanged.`); }
+    if (!landed) {
+      const back = tryGit(u.root, ['update-ref', ACCEPTED, u.commit, commit]);
+      return say(false, `Automatic promotion deferred: the parent folder could not take ${names.join(', ')} without disturbing its local work. ${back !== null ? 'The accepted version was left where it was.' : `Its accepted version is at ${commit.slice(0, 10)}; merge it by hand.`}`);
+    }
+    const said = [`Promoted automatically to the Agnostic Harness as ${commit.slice(0, 10)}: ${names.join(', ')}`];
+    try { publish(u.root, commit); } catch (e) { said.push(`The parent accepted it, but publishing its live copy failed: ${e?.message || e}`); }
+    try {
+      const old = readJson(BASE, { files: {} }), nb = { ...old, files: { ...(old.files || {}) }, from: { ...(old.from || {}) } };
+      for (const f of names) { nb.files[f] = hash(HOME, f); nb.from[f] = commit; }
+      atomicFile(BASE, `${JSON.stringify(nb, null, 1)}\n`);
+    } catch (e) { said.push(`The parent accepted it, but this child's base.json could not be updated: ${e?.message || e}. h sync settles the baseline.`); }
+    try {
+      fs.mkdirSync(path.join(u.root, '.harness', 'state'), { recursive: true });
+      fs.appendFileSync(path.join(u.root, '.harness', 'state', 'inherited.jsonl'), `${JSON.stringify({ at: now(), from: config().name, harness: config().harness, fromRoot: path.dirname(HOME), previous: u.commit, commit, files: names })}\n`);
+    } catch (e) { said.push(`The parent accepted it, but its local provenance record failed: ${e?.message || e}`); }
+    return say(true, said.join('\n'), { commit, files: names, previous: u.commit });
+  } catch (e) {
+    return say(false, `Automatic promotion failed before anything was accepted: ${e?.message || e}. Parent and baseline are unchanged.`);
   } finally {
     fs.rmSync(work, { recursive: true, force: true });
     release();
