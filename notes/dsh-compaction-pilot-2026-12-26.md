@@ -55,6 +55,20 @@ Those 47 calls had recovered **42.2%** of the checkpoint's own ¥0.38852 off-pea
 
 ## Policy retained after measurement
 
+### Long-horizon follow-up: the checkpoint did pay back
+
+By the next read-only snapshot, after the original turn-5 checkpoint, the session had **266 ordinary calls after** the checkpoint and 266 matching ordinary calls before it. No second checkpoint had started. Using the same published off-peak list-price equivalent (not an invoice):
+
+| Matched ordinary-call window | Reported total tokens | Off-peak list equivalent |
+| --- | ---: | ---: |
+| Preceding 266 calls before checkpoint | 139,967,178 | ¥6.63965024 |
+| First 266 calls after checkpoint | 81,852,518 | ¥2.75129064 |
+| Difference | **−41.5% tokens** | **−¥3.88835960 / −58.6%** |
+
+The checkpoint itself cost ¥0.38851592 at the same proxy. The post-window saving was about **10.01× the checkpoint's own cost**, leaving roughly **¥3.49984 net lower** over the compared windows. At an earlier 60-call slice the saving had been only ¥0.18008, still under half of the checkpoint cost: payback was slow, then large over a longer-running session. The context had regrown to 489,433 tokens by this snapshot.
+
+This is stronger local evidence that proactive checkpoints can pay for themselves on very long work, but it is **not a randomized controlled saving estimate**: earlier and later calls performed different work with different output lengths and cache patterns. One 60-call later block was even more expensive than its matched earlier block. It says nothing about final output quality. The policy remains at the raised 0.6 trigger: no second checkpoint fired at the 489k snapshot, and the next checkpoint still requires a deliberate payback decision rather than frequent rewriting.
+
 Immediately after reading these numbers, the live route policy was raised to `thresholdRatio: 0.6`, retaining `headroomTokens: 65536`, `retainTokens: 32768`, `maxTokens: 8192`, and reloaded with `application: "applied"`. This prevents another earlier checkpoint from arriving at the former 0.25 trigger while the last one is unrecovered. Raising the trigger keeps the smaller resident tail/output cap for a later checkpoint but gives more ordinary calls between checkpoints. It has not yet been proven to save total cost over the installed defaults either.
 
 ## What this means for the next efficiency work
