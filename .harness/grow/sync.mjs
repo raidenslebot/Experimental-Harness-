@@ -1,11 +1,11 @@
 // Keeps this project's harness and the Agnostic Harness improving each other. Anything shared that got better here goes
 // there at once, through the same gate as every other change. What was accepted there comes here.
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { config } from '../core/config.mjs';
-import { copyHarness, gateOf } from './gate.mjs';
+import { clean, copyHarness, gateOf } from './gate.mjs';
 import { generate } from './host.mjs';
 import { publish, renewed } from './live.mjs';
 import { accept, accepted, commitFiles, exportHarness } from '../core/git.mjs';
@@ -94,6 +94,143 @@ export function common(before, commit, agreed, open) {
   const files = { ...agreed }, from = {};
   for (const f of open) if (before.files?.[f]) { files[f] = before.files[f]; from[f] = before.from?.[f] || before.commit; }
   return { commit, files, ...(Object.keys(from).length ? { from } : {}) };
+}
+
+// Automatic inheritance is narrower than h sync. It only takes an untouched child baseline straight to the accepted parent's
+// version. Promotion, three-way merges, lessons, laws and values stay where a person can judge them: in manual h sync.
+const PULL = path.join(STATE, 'pull-journal');
+const atomicFile = (file, content) => {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temp = `${file}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
+  try { fs.writeFileSync(temp, content); fs.renameSync(temp, file); } finally { fs.rmSync(temp, { force: true }); }
+};
+// Puts back every file and the base of a commit that was cut off. Safe to call again if the process dies while restoring.
+function recoverPull() {
+  if (!fs.existsSync(PULL)) return null;
+  const manifest = readJson(path.join(PULL, 'journal.json'), null);
+  if (!manifest) return null;
+  for (const x of [...manifest.files].reverse()) {
+    const dest = path.join(HOME, x.f);
+    if (x.existed) atomicFile(dest, fs.readFileSync(path.join(PULL, x.backup)));
+    else { fs.rmSync(dest, { force: true }); takeOut(HOME, x.f); }
+  }
+  if (manifest.baseExisted) atomicFile(BASE, fs.readFileSync(path.join(PULL, 'base.backup')));
+  else fs.rmSync(BASE, { force: true });
+  fs.rmSync(PULL, { recursive: true, force: true });
+  return manifest;
+}
+// Copies old files, old base and a manifest aside before the first live file is touched. The rename publishes the journal whole.
+function pullJournal(files) {
+  const tag = `${process.pid}-${Math.random().toString(36).slice(2)}`, stage = path.join(STATE, `pull-journal.new-${tag}`);
+  fs.mkdirSync(path.join(stage, 'backup'), { recursive: true });
+  const entries = files.map((f, i) => {
+    const source = path.join(HOME, f);
+    if (!fs.existsSync(source)) return { f, existed: false, backup: null };
+    const backup = `backup/${i}`;
+    fs.copyFileSync(source, path.join(stage, backup));
+    return { f, existed: true, backup };
+  });
+  const baseExisted = fs.existsSync(BASE);
+  if (baseExisted) fs.copyFileSync(BASE, path.join(stage, 'base.backup'));
+  fs.writeFileSync(path.join(stage, 'journal.json'), JSON.stringify({ files: entries, baseExisted }));
+  fs.renameSync(stage, PULL);
+}
+// Checks staged candidates before they go near the live harness: syntax, JSON, and the child's own tests that mention a
+// changed file, plus its quick smoke test when it has one. No applicable test is fine; syntax was still checked.
+function validatePull(candidate, files, timeout) {
+  for (const f of files) {
+    const file = path.join(candidate, '.harness', f);
+    if (/\.json$/.test(f)) try { JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return `${f} is not valid JSON: ${e.message}`; }
+    if (!/\.(?:mjs|cjs|js)$/.test(f)) continue;
+    const r = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: Math.max(1000, Math.min(timeout, 15000)), windowsHide: true, env: { ...clean(), HARNESS_QUIET: '1' } });
+    if (r.error?.code === 'ETIMEDOUT') return `the syntax check of ${f} timed out`;
+    if (r.status !== 0) return `${f} does not parse: ${(String(r.stderr || r.stdout).split('\n').find((l) => /Error/.test(l)) || 'node --check failed').trim()}`;
+  }
+  const dir = path.join(candidate, '.harness', 'tests'), picked = [];
+  const walk = (folder, prefix = '') => {
+    for (const e of fs.readdirSync(folder, { withFileTypes: true })) {
+      const rel = prefix ? `${prefix}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(path.join(folder, e.name), rel);
+      else if (e.name.endsWith('.test.mjs')) {
+        const text = fs.readFileSync(path.join(folder, e.name), 'utf8').replaceAll('\\\\', '/');
+        if (rel === 'quick.test.mjs' || files.some((f) => text.includes(f))) picked.push(rel);
+      }
+    }
+  };
+  if (fs.existsSync(dir)) walk(dir);
+  if (!picked.length) return null;
+  // One process, so a timeout really ends the hanging test instead of leaving its worker behind.
+  const r = spawnSync(process.execPath, ['--test', '--test-isolation=none', '--test-reporter=tap', ...picked.map((f) => path.join('.harness', 'tests', f))], { cwd: candidate, encoding: 'utf8', timeout, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 16 * 1024 * 1024, env: { ...clean(), HARNESS_QUIET: '1' } });
+  if (r.error?.code === 'ETIMEDOUT') return `child tests did not finish within ${timeout} ms`;
+  if (r.error) return `child tests could not start: ${r.error.message}`;
+  if (r.status !== 0) {
+    const failed = [...String(r.stdout).matchAll(/^\s*not ok \d+ - (.+)$/gm)].map((m) => m[1]);
+    return `child tests failed: ${failed.join('; ') || String(r.stderr || r.stdout).trim().split('\n').slice(-3).join(' ')}`;
+  }
+  return null;
+}
+// Automatic parent-to-child pull. Returns a text result like sync; never throws for an ordinary refusal, timeout or failed
+// validation. A result is cached against the whole picture, so a failure is not retried on the next turn. onBeforeWrite is a
+// test seam for cutting the process off in the middle of a commit.
+export function pullAccepted({ timeout = 60000, onBeforeWrite } = {}) {
+  const u = upstream();
+  if (!u.root) return `Nothing to pull automatically: ${u.none}.`;
+  let release;
+  try { release = lock('sync', { wait: false, dir: path.join(u.root, '.harness', 'state') }); }
+  catch (e) { return `Automatic pull skipped: ${e?.message || e}`; }
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'h-pull-'));
+  const say = (ok, text) => { writeJson(LOG, { at: now(), ok, text, state: picture(u.root), auto: true }); return text; };
+  try {
+    u.commit = accepted(u.root);
+    if (!u.commit) return 'Automatic pull skipped: the parent has no accepted version.';
+    // A process cut off during apply left a journal. Put the last healthy state back and refuse to retry it by itself.
+    const recovered = recoverPull();
+    if (recovered) return say(false, `Automatic pull had been interrupted while applying ${recovered.files.map((x) => x.f).join(', ')}. Restored the previous files and base; nothing was retried.`);
+    const last = lastSync();
+    if (last?.state === picture(u.root)) return last.text || '';
+    const there = exportHarness(u.root, u.commit, path.join(work, 'accepted'));
+    let p = plan(there);
+    if (!p.pull.length) {
+      const left = [...p.promote, ...p.merge, ...p.goneHere, ...p.goneThere];
+      return say(true, `Automatic pull: nothing of the parent's accepted files applies to this child${left.length ? ` (left for manual h sync: ${left.join(', ')})` : ''}.`);
+    }
+    const wanted = [...p.pull], candidate = path.join(work, 'candidate'), stage = path.join(candidate, '.harness');
+    copyHarness(HOME, stage);
+    for (const f of wanted) { const dest = path.join(stage, f); fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.copyFileSync(path.join(there, f), dest); }
+    const problem = validatePull(candidate, wanted, timeout);
+    if (problem) return say(false, `Automatic pull refused ${wanted.join(', ')}: ${problem}. Kept the previous files and base.`);
+    // The child may have been edited while its tests ran. Only commit when the same files are still plain parent pulls.
+    p = plan(there);
+    if ([...p.pull].sort().join('\n') !== [...wanted].sort().join('\n')) return say(false, `Automatic pull deferred ${wanted.join(', ')}: the child changed while validation was running. Kept the previous files and base; manual h sync can settle it.`);
+    let done = null;
+    try {
+      pullJournal(wanted);
+      for (const [i, f] of wanted.entries()) {
+        onBeforeWrite?.(f, i);
+        atomicFile(path.join(HOME, f), fs.readFileSync(path.join(stage, f)));
+      }
+      const before = readJson(BASE, { files: {} }), next = { ...before, files: { ...(before.files || {}) }, from: { ...(before.from || {}) } };
+      // Each newly common file remembers the accepted commit it came from, so a later manual three-way merge has its base.
+      for (const f of wanted) { next.files[f] = hash(there, f); next.from[f] = u.commit; }
+      atomicFile(BASE, `${JSON.stringify(next, null, 1)}\n`);
+      // Renaming the journal aside marks the commit complete; a later rollback must never undo a completed one.
+      done = path.join(STATE, `pull-journal.done-${process.pid}-${Math.random().toString(36).slice(2)}`);
+      fs.renameSync(PULL, done);
+    } catch (e) {
+      let restored = false;
+      try { restored = !!recoverPull(); } catch { restored = false; }
+      return say(false, `Automatic pull failed while applying ${wanted.join(', ')}: ${e?.message || e}. ${restored ? 'Restored the previous files and base.' : `The previous state may need manual recovery from ${PULL}.`}`);
+    }
+    if (done) try { fs.rmSync(done, { recursive: true, force: true }); } catch { /* the committed state is already whole */ }
+    const said = [`Fetched automatically from the Agnostic Harness: ${wanted.join(', ')}`];
+    try { renewed(HOME); } catch (e) { said.push(`The pull was saved, but telling the running process failed: ${e?.message || e}`); }
+    try { said.push(generate()); } catch (e) { said.push(`The pull was saved, but rebuilding generated files failed: ${e?.message || e}`); }
+    try { register(u.root); } catch { /* the parent's registry is not part of the child's commit */ }
+    return say(true, said.filter(Boolean).join('\n'));
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+    release();
+  }
 }
 
 export function sync({ dry = false, worth, changed } = {}) {

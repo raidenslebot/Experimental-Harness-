@@ -1,5 +1,5 @@
 // The harness in the hands of a mind. Every command answers in a few lines, and one call may carry many of them.
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { caller, within } from '../core/call.mjs';
@@ -106,6 +106,7 @@ export const commands = {
   // Growing
   improve: { use: 'improve  where the harness is weak, from evidence | improve start "<weakness>" --case tests/<name>.test.mjs --expect "<what gets measurably better>" [--for <M-id>] | improve check <H-id> | improve drop <H-id> "<lesson>" | improve history | improve answer <M-id> --change <H-id> --test tests/<name>.test.mjs | improve answer <M-id> --impossible "<one line why no check can exist>" | improve adopt <commit> --case tests/<name>.test.mjs --expect "<what gets measurably better>"', heavy: true, flags: ['outside'], run: async (a) => { const i = await part('improve'); if (a._[0]) tier1(); return a._[0] ? act(a, { start: () => i.begin(said(a, 1), a), check: () => i.check(a._[1], a), drop: () => i.drop(a._[1], said(a, 2)), history: () => i.history(), answer: () => i.answer(a._[1], a), adopt: () => i.adopt(a._[1], a) }, commands.improve.use) : i.targets(); } },
   sync: { use: 'sync  exchanges improvements with the Agnostic Harness. --dry only says what would happen', heavy: true, flags: ['dry'], run: async (a) => (await part('sync')).sync(a) },
+  pull: { hidden: true, use: 'pull  automatic accepted parent-to-child pull only', run: async () => (await part('sync')).pullAccepted() },
   share: { heavy: true, use: 'share <file under .harness>  makes it part of the harness that every project gets', run: async (a) => (await part('sync')).share(a._[0] || '') },
   install: { use: 'install "<project folder>" --name "<Project> Harness"  puts this harness into another project; --library copies the library too', heavy: true, flags: ['force', 'library'], run: async (a) => (await part('setup')).install(a._[0], a) },
   setup: { heavy: true, use: 'setup  makes this folder ready: settings, roles, the running process, the index', run: async () => (await part('setup')).setup() },
@@ -189,7 +190,7 @@ async function background() {
   await step('usage', async () => (await part('usage')).estimate());
   await step('index', async () => (await part('index')).buildIndex());
   await step('app', async () => (await part('host')).generate({ onlyIfChanged: true }));
-  await step('sync', async () => { const s = await part('sync'); if (s.outOfStep()) await s.sync(); });
+  await step('sync', async () => { const s = await part('sync'); if (s.outOfStep()) await s.pullAccepted(); });
   await step('project', async () => { for (const a of await adapters()) if (a.background) await step(`adapter ${a.name}`, () => a.background()); });
   await step('panel', async () => (await import('../lead/panel.mjs')).refresh(true));
   await step('ground', async () => (await part('ground')).tidy());
@@ -199,12 +200,27 @@ async function background() {
   return '';
 }
 
+// Every model that can call an ordinary h command gets automatic parent pulls, even where no Claude hook runs. This only
+// drops a stamp and starts a detached process, at most once per two minutes; the pull itself has the parent's lock.
+const PULL_EVERY = 2 * 60 * 1000;
+function kickPull() {
+  if (process.env.HARNESS_QUIET) return;
+  try {
+    const stamp = path.join(STATE, 'auto-pull.stamp'), t = Date.now();
+    try { if (t - fs.statSync(stamp).mtimeMs < PULL_EVERY) return; } catch { /* first command on a child */ }
+    fs.mkdirSync(path.dirname(stamp), { recursive: true });
+    fs.writeFileSync(stamp, `${t}\n`);
+    spawn(process.execPath, [path.join(HOME, 'h.mjs'), 'pull'], { cwd: ROOT, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  } catch (e) { logError(e, 'background pull'); }
+}
+
 // One command. ok is false when it could not do what was asked, and text says why.
 export async function run(argv) {
   const [name, ...rest] = argv; let c = commands[name];
   if (name && !c) try { c = (await extra()).get(name); } catch (e) { logError(e, `adapter for h ${name}`); return { ok: false, text: `The adapters of this project do not load: ${e?.message || e}` }; }
   if (!name) return { ok: true, text: await help() };
   if (!c) return { ok: false, text: `There is no command "${name}". h help lists them.` };
+  if (name && !c.hidden) kickPull();
   try {
     const a = parseArgs(rest, c.flags || []);
     if (a.help) return { ok: true, text: await help(name) };
