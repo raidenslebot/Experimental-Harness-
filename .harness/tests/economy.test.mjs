@@ -485,6 +485,40 @@ test('the CLI records a normalized workflow label and reports a cheaper recovere
   assert.equal(p.errors(), '');
 });
 
+test('caller-supplied disjoint usage buckets validate arithmetic and price only with a complete table', async (t) => {
+  const dir = state(t);
+  const buckets = { inputTokens: '1000', cacheReadTokens: '200', cacheWriteTokens: '50', outputTokens: '100', reasoningTokens: '10' };
+  const row = await recordOutcome({ task: 'bucketed', tier: 3, provider: 'lab', model: 'm', result: 'accepted', ...buckets }, { state: dir, at: 1 });
+  assert.equal(row.source, 'caller-buckets');
+  assert.deepEqual(row.usage, { inputTokens: 1000, cacheReadTokens: 200, cacheWriteTokens: 50, outputTokens: 100, reasoningTokens: 10, totalTokens: 1350 });
+  assert.equal(row.usd, null, 'no price table means unknown money, not zero');
+  const table = [{ at: 'fixture', model: 'm', in: 1, read: 0.1, write: 1, out: 2, source: 'fixture' }];
+  const priced = await recordOutcome({ task: 'bucketed-priced', tier: 3, provider: 'lab', model: 'm', result: 'accepted', ...buckets, tokens: '1350' }, { state: dir, at: 2, priceList: table });
+  assert.ok(Math.abs(priced.usd - (1000 + 200 * 0.1 + 50 + 100 * 2) / 1e6) < 1e-15);
+  const summary = summarize(readOutcomes(dir));
+  assert.equal(summary.totals.tokens, 2700, 'both recorded rows count');
+  assert.equal(summary.totals.costRows, 1);
+  await assert.rejects(() => recordOutcome({ task: 'bad-total', tier: 3, model: 'm', result: 'accepted', ...buckets, tokens: 1000 }, { state: dir }), /must equal the four disjoint buckets \(1350\)/);
+  await assert.rejects(() => recordOutcome({ task: 'bad-bucket', tier: 3, model: 'm', result: 'accepted', inputTokens: -1 }, { state: dir }), /at least 0/);
+  await assert.rejects(() => recordOutcome({ task: 'bad-fraction', tier: 3, model: 'm', result: 'accepted', outputTokens: '1.5' }, { state: dir }), /whole number/);
+  await assert.rejects(() => recordOutcome({ task: 'mixed', tier: 3, model: 'm', result: 'accepted', ...buckets, session: 's' }, { state: dir }), /Give one source of usage/);
+  assert.equal(readOutcomes(dir).length, 2, 'rejected records write nothing');
+});
+
+test('the real CLI accepts provider-native token buckets without inventing priced dollars', async (t) => {
+  const p = project(t);
+  const r = p.h(['economy', 'record', 'native-buckets', '--tier', '3', '--provider', 'deepseek-account', '--model', 'deepseek-flash', '--result', 'accepted', '--score', '90', '--input-tokens', '1000', '--cache-read-tokens', '200', '--cache-write-tokens', '50', '--output-tokens', '100', '--reasoning-tokens', '10', '--by', 'lead']);
+  assert.equal(r.code, 0, `${r}`);
+  assert.match(`${r}`, /1\.4k tokens/);
+  const [row] = readOutcomes(p.at('.harness/state'));
+  assert.equal(row.source, 'caller-buckets');
+  assert.equal(row.usage.totalTokens, 1350);
+  assert.equal(row.usage.reasoningTokens, 10);
+  assert.equal(row.usd, null);
+  assert.equal(p.h(['economy', 'record', 'bad-cli', '--tier', '3', '--model', 'm', '--result', 'accepted', '--input-tokens', '5', '--tokens', '4']).code, 1);
+  assert.equal(p.errors(), '');
+});
+
 test('workflow evidence grades only terminal verdicts and counts only true recoveries as restored', () => {
   const mk = (workflow, task, result, score, usd) => ({ task, class: 'edit', workflow, tier: result === 'accepted' ? 1 : 3, provider: 'lab', model: result === 'accepted' ? 'strong' : 'cheap', result, score, usd, usage: { totalTokens: 100 } });
   const rows = [

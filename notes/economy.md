@@ -6,7 +6,9 @@
 
 ```text
 h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|rejected
-    [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>]
+    [--attempt <captured-id> | --session <dsh-session-id> |
+     --input-tokens <n> --cache-read-tokens <n> --cache-write-tokens <n> --output-tokens <n> [--reasoning-tokens <n>] |
+     --tokens <n>]
     [--provider "<name>"] [--class "<kind>"] [--workflow "<id>"]
     [--effort low|medium|high|xhigh|max]
     [--score <0-100>] [--usd <amount>]
@@ -22,6 +24,7 @@ h economy record "<task-id>" --tier <1|2|3> --model "<seat>" --result accepted|r
 - With `--session`, usage is read from `.harness/state/dsh-bridge/usage.jsonl` for all calls observed in that DSH session. The bridge must already have observed the calls. Mixed seats/providers in one session are refused rather than guessed. One session should therefore stand for one seat's attempt; prefer captured `--attempt` IDs when one session holds several turns.
 - With `--attempt` or `--session` and no `--usd`, every recorded call or seat is priced from the shared `.harness/prices.jsonl` table (the same table as `h price`). The verdict gets a money cost only when **every** call or seat has a recorded price; otherwise money stays unknown. `--usd` explicitly overrides the table.
 - Without a DSH session, `--tokens` records only a total supplied by the caller. Nothing is estimated. `--usd` is optional; when absent, cost is unknown.
+- A provider-native usage export can be recorded through the four disjoint buckets `--input-tokens` (uncached), `--cache-read-tokens`, `--cache-write-tokens`, `--output-tokens`; `--reasoning-tokens` is optional and already inside output. At least one bucket flag selects this source. Omitted buckets are zero, fractional/negative values reject. With buckets, `--tokens` is optional but must equal their sum. `source` is `caller-buckets`, and the ledger stores all supplied buckets. Without an explicit `--usd`, the shared price table prices these buckets only when the model has a complete entry; otherwise money stays unknown. This records caller-supplied evidence; it does not authenticate or extract the export itself.
 - `--score 0..100` is an optional reviewer quality score. It is included only for accepted attempts; accepted count and score count are shown separately.
 - `--by` and `--note` say who decided and why. `--result rejected` is a real, useful outcome—not a failed tool call. A record is never overwritten. Corrections are another decided attempt on the same task.
 
@@ -91,6 +94,8 @@ The project ledger `.harness/state/economy/outcomes.jsonl` now contains four act
 The live `h economy` report: **4 tasks, 3 accepted; 16,882,743 recorded tokens, 5,627,581 tokens per accepted task** (all four costs count, including the rejected UI work); accepted score mean 92.3/100 from three accepted rows. Money is known for **0/4**, because the account balance's movement is not a verified per-task USD price and no reliable attribution was invented. `h economy workflows` returns no eligible candidate: there is no `tier1-direct` baseline and no complete money. This is evidence of worker spending and acceptance, not proof of savings or equivalence.
 
 The accepted rows cover two focused code audits/fixes and one research synthesis; the rejected row is an important quality signal: a tested UI slice can still fail the user's final product standard. These are not a representative benchmark. No provider/model route, budget or policy changed automatically from them.
+
+Round 15 added caller-supplied disjoint bucket recording for future exports; the four existing rows above were already written with totals only and are not rewritten. Append-only corrections with new verdicts would be separate attempts, not silent edits.
 
 ## What this enables next
 

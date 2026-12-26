@@ -98,7 +98,12 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   const session = text(input.session, 'session', 240, false);
   const attempt = text(input.attempt, 'attempt', 160, false);
   const explicitTokens = input.tokens === undefined ? null : nonNegative(input.tokens, 'tokens', true);
-  if ([session, attempt, explicitTokens !== null].filter(Boolean).length > 1) throw new Problem('Give one source of usage: an --attempt captured at a DSH turn boundary, a --session with bridge records, or --tokens. They cannot be combined.');
+  const bucketNames = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens'];
+  const suppliedBuckets = bucketNames.some((k) => input[k] !== undefined);
+  const buckets = {};
+  for (const k of bucketNames) buckets[k] = input[k] === undefined ? null : nonNegative(input[k], k, true);
+  const reasoning = input.reasoningTokens === undefined ? null : nonNegative(input.reasoningTokens, 'reasoningTokens', true);
+  if ([session, attempt, explicitTokens !== null || suppliedBuckets].filter(Boolean).length > 1) throw new Problem('Give one source of usage: an --attempt captured at a DSH turn boundary, a --session with bridge records, --input-tokens/--cache-read-tokens/--cache-write-tokens/--output-tokens, or --tokens. They cannot be combined.');
   let usage = null, source = null, toolUse = null, provider = text(input.provider, 'provider', 120, false), model = text(input.model, 'model', 160, false);
   if (attempt) {
     const captured = readAttempts(state).find((r) => r.id === attempt);
@@ -143,6 +148,12 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
       outputTokens: dsh.outputTokens, reasoningTokens: dsh.reasoningTokens, totalTokens: dsh.totalTokens, durationMs: dsh.durationMs, errors: dsh.errors,
     };
     source = 'dsh-bridge';
+  } else if (suppliedBuckets) {
+    const counts = { inputTokens: buckets.inputTokens ?? 0, cacheReadTokens: buckets.cacheReadTokens ?? 0, cacheWriteTokens: buckets.cacheWriteTokens ?? 0, outputTokens: buckets.outputTokens ?? 0, reasoningTokens: reasoning ?? 0 };
+    const computed = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens + counts.outputTokens;
+    if (explicitTokens !== null && explicitTokens !== computed) throw new Problem(`tokens (${explicitTokens}) must equal the four disjoint buckets (${computed}); reasoning is already included in output.`);
+    usage = { ...counts, totalTokens: computed };
+    source = 'caller-buckets';
   } else if (explicitTokens !== null) {
     usage = { totalTokens: explicitTokens };
     source = 'caller';
@@ -153,6 +164,10 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   let usd = input.usd === undefined ? null : nonNegative(input.usd, 'usd');
   if (input.usd === undefined && attempt) usd = priceAttempt(readAttempts(state).find((r) => r.id === attempt), priceList);
   else if (session && input.usd === undefined) usd = priceDshSession(session, state, priceList);
+  else if (suppliedBuckets && input.usd === undefined) {
+    const priced = costOf(model, { input: usage.inputTokens, read: usage.cacheReadTokens, write: usage.cacheWriteTokens, output: usage.outputTokens }, priceList);
+    if (priced !== null && Number.isFinite(priced)) usd = priced;
+  }
   const row = {
     version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, class: taskClass, workflow, effort, tier, provider, model,
     result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source, tools: toolUse,
@@ -452,7 +467,10 @@ export async function economyCommand(args) {
     const pick = (key) => args[key];
     const row = await recordOutcome({
       task: args._[1], result: pick('result'), tier: pick('tier'), model: pick('model'), provider: pick('provider'), class: pick('class'), workflow: pick('workflow'), effort: pick('effort'),
-      attempt: pick('attempt'), session: pick('session'), tokens: pick('tokens'), usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
+      attempt: pick('attempt'), session: pick('session'), tokens: pick('tokens'),
+      inputTokens: pick('input-tokens'), cacheReadTokens: pick('cache-read-tokens'), cacheWriteTokens: pick('cache-write-tokens'),
+      outputTokens: pick('output-tokens'), reasoningTokens: pick('reasoning-tokens'),
+      usd: pick('usd'), score: pick('score'), by: pick('by'), note: pick('note'),
     }, { priceList: prices() });
     return `Recorded ${row.id}: task ${row.task}, tier ${row.tier}, ${row.provider ? `${row.provider}/` : ''}${row.model}, ${row.result}${row.score === null ? '' : `, score ${row.score}/100`}${row.workflow ? `, ${workflowLabel(row)}` : ''}${row.usage ? `, ${short(row.usage.totalTokens)} tokens${row.usage.calls ? ` over ${plural(row.usage.calls, 'recorded call')}` : ''}` : ', no token record'}${row.usd === null ? '' : `, ${dollars(row.usd)}`}.`;
   }
@@ -496,7 +514,7 @@ export async function economyCommand(args) {
     }
     return workflowReportText(result);
   }
-  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --tokens <n>] [--provider "<name>"] [--class <kind>] [--workflow <id>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
+  if (action !== 'report' && action !== 'list') throw new Problem('economy [report] | economy routes [--class <kind>] [--min-attempts <n>] [--days <n>] | economy workflows [--class <kind>] [--baseline <workflow-id>] [--min-tasks <n>] [--days <n>] | economy record "<task-id>" --tier <1|2|3> --model "<name>" --result accepted|rejected [--attempt <captured-id> | --session <dsh-session-id> | --input-tokens <n> --cache-read-tokens <n> --cache-write-tokens <n> --output-tokens <n> [--reasoning-tokens <n>] | --tokens <n>] [--provider "<name>"] [--class <kind>] [--workflow <id>] [--effort low|medium|high|xhigh|max] [--score <0-100>] [--usd <amount>] [--by "<who>"] [--note "<why>"] | economy attempts [--session <id>] [--limit <n>]');
   const days = args.days === undefined ? null : nonNegative(args.days, 'days');
   const since = days === null ? 0 : Date.now() - days * 864e5;
   let rows = readOutcomes().filter((r) => r.at >= since);
