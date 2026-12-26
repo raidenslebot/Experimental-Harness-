@@ -96,6 +96,9 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   const effort = input.effort === undefined ? null : text(input.effort, 'effort', 24).toLowerCase();
   if (effort !== null && !/^(?:low|medium|high|xhigh|max)$/.test(effort)) throw new Problem('effort must be low, medium, high, xhigh, or max.');
   const session = text(input.session, 'session', 240, false);
+  // Attribution from real DSH session logs supplies numeric buckets directly;
+  // observedSession is provenance for the row, not a bridge-usage lookup.
+  const observedSession = text(input.observedSession, 'observedSession', 240, false);
   const attempt = text(input.attempt, 'attempt', 160, false);
   const explicitTokens = input.tokens === undefined ? null : nonNegative(input.tokens, 'tokens', true);
   const bucketNames = ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens'];
@@ -104,6 +107,11 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   for (const k of bucketNames) buckets[k] = input[k] === undefined ? null : nonNegative(input[k], k, true);
   const reasoning = input.reasoningTokens === undefined ? null : nonNegative(input.reasoningTokens, 'reasoningTokens', true);
   if ([session, attempt, explicitTokens !== null || suppliedBuckets].filter(Boolean).length > 1) throw new Problem('Give one source of usage: an --attempt captured at a DSH turn boundary, a --session with bridge records, --input-tokens/--cache-read-tokens/--cache-write-tokens/--output-tokens, or --tokens. They cannot be combined.');
+  const verdict = input.verdict === undefined ? result : String(input.verdict);
+  if (!['accepted', 'rejected', 'inconclusive', 'incomplete'].includes(verdict)) throw new Problem('verdict must be accepted, rejected, inconclusive or incomplete.');
+  if (verdict === 'accepted' && result !== 'accepted') throw new Problem('An accepted verdict needs result accepted.');
+  const attributionKey = text(input.attributionKey, 'attributionKey', 240, false);
+  const evidence = Array.isArray(input.evidence) ? input.evidence.slice(0, 16).map((item) => text(item, 'evidence item', 120)).filter(Boolean) : null;
   let usage = null, source = null, toolUse = null, provider = text(input.provider, 'provider', 120, false), model = text(input.model, 'model', 160, false);
   if (attempt) {
     const captured = readAttempts(state).find((r) => r.id === attempt);
@@ -152,7 +160,8 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
     const counts = { inputTokens: buckets.inputTokens ?? 0, cacheReadTokens: buckets.cacheReadTokens ?? 0, cacheWriteTokens: buckets.cacheWriteTokens ?? 0, outputTokens: buckets.outputTokens ?? 0, reasoningTokens: reasoning ?? 0 };
     const computed = counts.inputTokens + counts.cacheReadTokens + counts.cacheWriteTokens + counts.outputTokens;
     if (explicitTokens !== null && explicitTokens !== computed) throw new Problem(`tokens (${explicitTokens}) must equal the four disjoint buckets (${computed}); reasoning is already included in output.`);
-    usage = { ...counts, totalTokens: computed };
+    const calls = input.calls === undefined ? undefined : nonNegative(input.calls, 'calls', true);
+    usage = { ...(calls === undefined ? {} : { calls }), ...counts, totalTokens: computed };
     source = 'caller-buckets';
   } else if (explicitTokens !== null) {
     usage = { totalTokens: explicitTokens };
@@ -170,7 +179,9 @@ export async function recordOutcome(input, { state = STATE, at = Date.now(), pri
   }
   const row = {
     version: 1, id: `E-${at.toString(36)}-${Math.random().toString(36).slice(2, 8)}`, at, task, class: taskClass, workflow, effort, tier, provider, model,
-    result, score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false), session, attempt, usage, usd, source, tools: toolUse,
+    result, ...(input.verdict === undefined ? {} : { verdict }), score, by: text(input.by, 'by', 120, false), note: text(input.note, 'note', 1000, false),
+    session: session ?? observedSession, attempt, usage, usd, source: input.telemetrySource === 'dsh-session-log' ? 'dsh-session-log' : source,
+    ...(attributionKey ? { attributionKey } : {}), ...(evidence && evidence.length ? { evidence } : {}), tools: toolUse,
   };
   appendLine(outcomesFile(state), row);
   return row;
