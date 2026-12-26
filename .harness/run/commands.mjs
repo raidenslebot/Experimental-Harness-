@@ -31,6 +31,32 @@ const tier1 = () => {
 };
 
 export const commands = {
+  // The lake: durable intake, deterministic ownership routing and zero-token waiting
+  lake: { use: 'lake submit "<raw>" [--key id] [--source human] [--workspace id] [--domain name] | lake tick [--worker name] [--json] | lake complete <lease> --evidence "..." [--usd n] [--tokens n] [--quality n] | lake fail <lease> "<reason>" [--usd n] [--tokens n] | lake decide <W-id> "<decision>" | lake report [--json] | lake brief', flags: ['json'], run: async (a) => {
+    const m = await part('lake'), action = a._[0];
+    const num = (v) => (v === undefined || v === null || v === '' || v === true ? undefined : Number(v));
+    const evidence = () => (a.evidence !== undefined && a.evidence !== true ? String(a.evidence) : said(a, 2));
+    if (action === 'submit') {
+      const text = said(a, 1) || await given(); if (!text.trim()) throw new Problem('Give the raw human words as the argument or through stdin.');
+      const r = m.submit({ text, source: a.source || 'human', dedupeKey: a.key === true ? undefined : a.key, context: { ...(a.workspace && a.workspace !== true ? { workspace: a.workspace } : {}), ...(a.domain && a.domain !== true ? { domain: a.domain } : {}) } });
+      return `Lake ${r.duplicate ? 'already holds' : 'recorded'} ${r.submission.id} at ${r.submission.at} from ${r.submission.source}; raw words, seq ${r.submission.seq}.`;
+    }
+    if (action === 'tick') {
+      const r = m.tick({ worker: a.worker && a.worker !== true ? a.worker : 'owner-runner' });
+      if (a.json) return JSON.stringify(r);
+      return r.started ? `Leased ${r.lease.leaseId}: ${r.lease.itemId} -> ${r.lease.owner} (${r.lease.ownerRole}) [P${r.lease.priority}] route ${r.lease.route} estimate $${r.lease.estimate.usd}; ${r.lease.text}` : `Nothing started: ${r.waiting}.`;
+    }
+    if (action === 'complete' || action === 'fail') {
+      const leaseId = a._[1]; if (!leaseId) throw new Problem(`lake ${action} needs a lease id.`);
+      const outcome = action === 'complete' ? 'accepted' : 'failed';
+      const r = m.recordResult({ leaseId, outcome, evidence: evidence(), error: outcome === 'failed' ? evidence() || 'worker reported failure' : null, actualUsd: num(a.usd), actualTokens: num(a.tokens), quality: num(a.quality) });
+      return `${r.outcome} recorded against ${r.itemId} (attempt ${r.attempt}); item is ${r.status}.`;
+    }
+    if (action === 'decide') { const id = a._[1]; const decision = said(a, 2); if (!id || !decision) throw new Problem('lake decide needs a work item id and the decision.'); const r = m.decide(id, decision, { by: 'human' }); return `Authority decision recorded for ${r.itemId}; item is ${r.status}.`; }
+    if (action === 'report') { const r = m.report(); return a.json ? JSON.stringify(r) : JSON.stringify(r, null, 2); }
+    if (action === 'brief' || !action) return m.brief();
+    throw new Problem(commands.lake.use);
+  } },
   // Many steps in one, and only the result comes back
   do: { heavy: true, about: async () => (await import('./program.mjs')).ABOUT, use: 'do [--as <name>]  runs a program, given as the text, that takes many steps by itself: searches, reads, asks a reader, runs, edits, compares, loops. Only what it returns comes back. h help do', run: async (a) => (await import('./program.mjs')).program(await given(), a) },
   // Finding things without guessing or reading whole files
