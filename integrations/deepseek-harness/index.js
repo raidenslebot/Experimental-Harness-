@@ -167,7 +167,7 @@ export function apply(ctx, config = {}) {
     const runner = options.runner ?? runHarness;
     return {
       name: 'harness_query',
-      description: 'Query or control this project\'s Agnostic Harness: compact, task-scoped context and checks from its own index and records. Actions: "pack" (task) returns the names and facts its index knows about a task before you search broadly; "find" (name) locates declarations; "show" (target: symbol or path:lines) reads one verified item; "check" (text) tests a draft that cites paths, symbols or quotes; "learn" stores one proven reusable rule (rule, id, when, proof, optional scope "user" or "agnostic"); "now" returns the handover for a new or resumed session; "balance" reads the signed-in DeepSeek account wallet balances; "assign" (target session id, tier manager or worker) lets this workspace\'s Tier 1 root durably assign a live delegated session\'s Harness role. Results are bounded before they enter the conversation.',
+      description: 'Query or control this project\'s Agnostic Harness: compact, task-scoped context and checks from its own index and records. Actions: "pack" (task) returns the names and facts its index knows about a task before you search broadly; "find" (name) locates declarations; "show" (target: symbol or path:lines) reads one verified item; "check" (text) tests a draft that cites paths, symbols or quotes; "learn" stores one proven reusable rule (rule, id, when, proof, optional scope "user" or "agnostic"); "now" returns the handover for a new or resumed session; "balance" reads the signed-in DeepSeek account wallet balances; "assign" (target session id, tier manager, worker or none) lets this workspace\'s Tier 1 root explicitly assign or revoke a live delegated session\'s Harness role, recorded append-only. Results are bounded before they enter the conversation.',
       parameters: {
         type: 'object', additionalProperties: false,
         properties: {
@@ -182,7 +182,7 @@ export function apply(ctx, config = {}) {
           proof: { type: 'string', description: 'learn: file:line or command evidence that proves the rule.' },
           scope: { type: 'string', enum: ['user', 'agnostic'], description: 'learn: project-local "user" (default) or a project-independent lesson suitable for "agnostic".' },
           target: { type: 'string', description: 'assign: exact session id of a live delegated agent in this same workspace.' },
-          tier: { type: 'string', enum: ['manager', 'worker'], description: 'assign: the Harness role explicitly granted to that agent.' },
+          tier: { type: 'string', enum: ['manager', 'worker', 'none'], description: 'assign: the Harness role explicitly granted to that agent, or none to revoke it.' },
         },
         required: ['action'],
       },
@@ -198,12 +198,13 @@ export function apply(ctx, config = {}) {
           if (args.action === 'assign') {
             if (entry.agent?.depth !== 0) throw new Error('Only this workspace\'s Tier 1 root may assign Harness roles.');
             if (typeof args.target !== 'string' || !args.target.trim() || args.target.length > 240) throw new Error('assign needs a live delegated session id in target.');
-            if (!['manager', 'worker'].includes(args.tier)) throw new Error('assign tier must be manager or worker.');
+            if (!['manager', 'worker', 'none'].includes(args.tier)) throw new Error('assign tier must be manager, worker or none.');
             const target = [...attached.values()].find((other) => other.id === args.target && samePath(other.root, entry.root) && other.agent?.depth > 0);
             if (!target) throw new Error('assign target must be a live delegated session attached to this same workspace; roots and unknown sessions cannot be assigned.');
-            const record = { version: 1, id: target.id, tier: args.tier, at: Date.now(), by: entry.id };
+            const granted = args.tier === 'none' ? null : args.tier;
+            const record = { version: 1, id: target.id, tier: granted, at: Date.now(), by: entry.id };
             if (!appendRole(entry.root, record)) throw new Error('The role record could not be saved.');
-            text = `Recorded ${args.tier} role for ${target.id} in this workspace.`;
+            text = granted === null ? `Revoked the Harness role for ${target.id} in this workspace.` : `Recorded ${granted} role for ${target.id} in this workspace.`;
             ok = true;
           } else if (args.action === 'balance') {
             const account = ctx.get('deepseekAccount');

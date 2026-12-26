@@ -140,8 +140,9 @@ export function readRoles(root) {
     if (!line.trim()) continue;
     try {
       const row = JSON.parse(line);
-      if (row?.version === 1 && typeof row.id === 'string' && row.id && ['manager', 'worker'].includes(row.tier)) {
-        roles.set(row.id, { tier: row.tier, by: typeof row.by === 'string' ? row.by : null, at: Number.isFinite(row.at) ? row.at : null });
+      if (row?.version === 1 && typeof row.id === 'string' && row.id && ['manager', 'worker', null].includes(row.tier)) {
+        if (row.tier === null) roles.delete(row.id);
+        else roles.set(row.id, { tier: row.tier, by: typeof row.by === 'string' ? row.by : null, at: Number.isFinite(row.at) ? row.at : null });
       }
     } catch { /* ignore a torn or malformed row, never invent authority */ }
   }

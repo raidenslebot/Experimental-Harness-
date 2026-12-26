@@ -962,7 +962,7 @@ test('only the workspace root can explicitly assign durable roles to live delega
   await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /Only this workspace's Tier 1 root/);
   await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /live delegated session/);
   await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'absent', tier: 'worker' }, {}), /live delegated session/);
-  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'director' }, {}), /tier must be manager or worker/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'director' }, {}), /tier must be manager, worker or none/);
   assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'manager' }, {})).text, 'Recorded manager role for child-role in this workspace.');
   payload = get();
   assert.equal(payload.roster.find((a) => a.id === 'child-role').assignedTier, 'manager');
@@ -972,6 +972,13 @@ test('only the workspace root can explicitly assign durable roles to live delega
   assert.equal(saved.by, 'root-role');
   assert.equal(saved.id, 'child-role');
   assert.equal(saved.tier, 'manager');
+  assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'none' }, {})).text, 'Revoked the Harness role for child-role in this workspace.');
+  assert.equal(get().roster.find((a) => a.id === 'child-role').assignedTier, null);
+  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'worker' }, {}), /Only this workspace's Tier 1 root/);
+  assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'worker' }, {})).text, 'Recorded worker role for child-role in this workspace.');
+  assert.equal(get().roster.find((a) => a.id === 'child-role').assignedTier, 'worker');
+  const history = fs.readFileSync(path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.deepEqual(history.map((r) => r.tier), ['manager', null, 'worker'], 'revocation and reassignment are both append-only');
   ctx.dispose();
   const afterReload = new FakeContext();
   apply(afterReload, { runner, attachExisting: true });
@@ -984,6 +991,6 @@ test('only the workspace root can explicitly assign durable roles to live delega
   afterReload.emit('agent/created', { agent: child2, source: 'resume' });
   const res = response();
   afterReload.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=root-role' }, res);
-  assert.equal(JSON.parse(res.body).roster.find((a) => a.id === 'child-role').assignedTier, 'manager', 'explicit role survives reload');
+  assert.equal(JSON.parse(res.body).roster.find((a) => a.id === 'child-role').assignedTier, 'worker', 'last explicit role survives reload');
   afterReload.dispose();
 });
