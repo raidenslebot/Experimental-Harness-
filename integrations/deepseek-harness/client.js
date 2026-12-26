@@ -133,7 +133,13 @@ window.__ModuleLoader__.load({
         const rank = { working: 0, summoned: 1, primed: 2, unknown: 3 };
         list.sort((a, b) => (rank[a.state] - rank[b.state]) || compareId(a.name, b.name));
       }
-      return { status, agents: list };
+      const rawWorkspace = status === 'ready' && raw && raw.workspace && typeof raw.workspace === 'object' ? raw.workspace : {};
+      const workspace = {
+        name: typeof rawWorkspace.name === 'string' ? rawWorkspace.name.slice(0, 160) : null,
+        harness: typeof rawWorkspace.harness === 'string' ? rawWorkspace.harness.slice(0, 160) : null,
+        folder: typeof rawWorkspace.folder === 'string' ? rawWorkspace.folder.slice(0, 160) : null,
+      };
+      return { status, workspace: status === 'ready' ? workspace : null, agents: list };
     }
     function useHarnessPayload(sessionId) {
       const [payload, setPayload] = useState(null);
@@ -472,7 +478,7 @@ window.__ModuleLoader__.load({
       for (const mind of named.agents) namedByTier[mind.tierNumber].push(mind);
       const running = list.filter((agent) => agent.status === 'running').length + named.agents.filter((mind) => mind.state === 'working').length;
       const anyRunning = running > 0;
-      const namedReady = named.status === 'ready';
+      const namedReady = named.status === 'ready' && named.workspace !== null;
       const totalKnown = list.length + (namedReady ? named.agents.length : 0);
       const [open, setOpen] = useState(false);
       // undefined = follow the default tier; 0 = explicitly collapsed; 1..3 = chosen tier.
@@ -632,7 +638,8 @@ window.__ModuleLoader__.load({
                   h('span', { key: 'state', className: 'ah-ah-state' }, stateLabel),
                 ]);
               });
-              const groupLabel = fill(t('namedGroup'), { n: namedList.length });
+              const scope = named.workspace.harness || named.workspace.name;
+              const groupLabel = `${scope ? `${scope} · ` : ''}${fill(t('namedGroup'), { n: namedList.length })}`;
               contentChildren.push(h('div', { key: 'named', className: 'ah-ah-named' }, [
                 h('div', { key: 'label', className: 'ah-ah-named-label' }, groupLabel),
                 h('div', { key: 'list', className: 'ah-ah-group', role: 'list', 'aria-label': groupLabel }, namedRows),

@@ -116,23 +116,30 @@ export function apply(ctx, config = {}) {
         });
         if (!result || !result.ok) throw new Error('roster command failed');
         const text = typeof result.stdout === 'string' && result.stdout.trim() ? result.stdout : String(result.text ?? '');
-        const rows = namedRows(JSON.parse(text));
+        const parsed = JSON.parse(text);
+        const rows = namedRows(parsed);
         if (!rows) throw new Error('unexpected roster shape');
+        const rawWorkspace = !Array.isArray(parsed) && parsed && typeof parsed === 'object' && parsed.workspace && typeof parsed.workspace === 'object' ? parsed.workspace : {};
+        const workspace = {
+          name: safeText(rawWorkspace.name, 160) || null,
+          harness: safeText(rawWorkspace.harness, 160) || null,
+          folder: safeText(rawWorkspace.folder, 160) || null,
+        };
         const agents = rows.map(publicNamed).filter(Boolean).sort((a, b) => (a.tierNumber - b.tierNumber)
           || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-        next = { status: 'ready', updatedAt: Date.now(), agents };
-      } catch { next = { status: 'unavailable', updatedAt: Date.now(), agents: [] }; }
+        next = { status: 'ready', updatedAt: Date.now(), workspace, agents };
+      } catch { next = { status: 'unavailable', updatedAt: Date.now(), workspace: null, agents: [] }; }
       slot.reading = null; slot.at = Date.now(); slot.snapshot = next;
       return next;
     })();
     return slot.reading;
   }
   function namedSnapshot(root) {
-    if (!options.namedRoster) return { status: 'unavailable', updatedAt: null, agents: [] };
-    if (!root) return { status: 'unavailable', updatedAt: null, agents: [] };
+    if (!options.namedRoster) return { status: 'unavailable', updatedAt: null, workspace: null, agents: [] };
+    if (!root) return { status: 'unavailable', updatedAt: null, workspace: null, agents: [] };
     let slot = namedCache.get(root);
     if (!slot) { slot = { reading: null, at: 0, snapshot: null }; namedCache.set(root, slot); }
-    if (!slot.snapshot) { void refreshNamed(root); return { status: 'loading', updatedAt: null, agents: [] }; }
+    if (!slot.snapshot) { void refreshNamed(root); return { status: 'loading', updatedAt: null, workspace: null, agents: [] }; }
     if (!slot.reading && Date.now() - slot.at >= options.rosterCacheMs) void refreshNamed(root);
     return slot.snapshot;
   }

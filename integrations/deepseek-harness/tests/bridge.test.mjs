@@ -285,7 +285,7 @@ test('the agent menu renders the trigger, three tiers, status summaries and hone
     { id: 'worker-0003', parentId: 'manager-0002', depth: 2, origin: 'subagent', status: 'idle', source: 'resume' },
   ];
   const namedRoster = {
-    status: 'ready', updatedAt: 1,
+    status: 'ready', updatedAt: 1, workspace: { name: 'Fixture Project', harness: 'Fixture Harness', folder: 'fixture-workspace' },
     agents: [
       { name: 'Athena', tier: 'manager', tierNumber: 2, field: 'planning', state: 'working', uses: 4, reports: null, personality: { who: 'Wise strategist', drive: 'Turn uncertainty into a plan.' }, source: 'h-roster' },
       { name: 'Hephaestus', tier: 'worker', tierNumber: 3, field: 'forge', state: 'primed', uses: 2, reports: 'Athena', personality: { who: 'Maker', drive: 'Make it real, once.' }, source: 'h-roster' },
@@ -319,6 +319,7 @@ test('the agent menu renders the trigger, three tiers, status summaries and hone
   assert.equal(regions[0].props['data-open'], 'true');
   assert.equal(regions[1].props['aria-hidden'], 'true');
   assert.match(treeText(regions[0]), /root-0001/);
+  assert.match(treeText(tree), /Fixture Harness · Named Harness minds · 1/, 'named minds are visibly scoped to their own workspace');
   assert.match(treeText(regions[0]), /Idle/);
   assert.doesNotMatch(treeText(regions[0]), /Athena|Hephaestus|Banked Ghost/);
   // Selecting Tier 2 expands only it; its row still names the real parent, origin and source.
@@ -818,7 +819,8 @@ test('named AH minds come only from read-only h roster, drop banked rows, cache 
   const runner = async (cwd, argv, options) => {
     calls.push({ cwd, argv: [...argv], options });
     if (argv[0] !== 'roster') return { ok: false, text: 'unexpected command' };
-    return { ok: true, stdout: JSON.stringify(rows), text: JSON.stringify(rows) };
+    const document = { version: 1, workspace: { name: 'Fixture Project', harness: 'Fixture Harness', folder: 'fixture-workspace' }, agents: rows };
+    return { ok: true, stdout: JSON.stringify(document), text: JSON.stringify(document) };
   };
   const ctx = new FakeContext();
   apply(ctx, { runner, rosterCacheMs: 60000, rosterTimeoutMs: 1500 });
@@ -830,7 +832,7 @@ test('named AH minds come only from read-only h roster, drop banked rows, cache 
     return { res, payload: JSON.parse(res.body) };
   };
   let { res, payload } = get();
-  assert.deepEqual(payload.namedRoster, { status: 'loading', updatedAt: null, agents: [] });
+  assert.deepEqual(payload.namedRoster, { status: 'loading', updatedAt: null, workspace: null, agents: [] });
   assert.equal(payload.roster.length, 1, 'DSH roster is independent of the named roster');
   await wait(20);
   assert.equal(calls.length, 1);
@@ -840,6 +842,7 @@ test('named AH minds come only from read-only h roster, drop banked rows, cache 
   ({ res, payload } = get());
   assert.equal(payload.namedRoster.status, 'ready');
   assert.equal(typeof payload.namedRoster.updatedAt, 'number');
+  assert.deepEqual(payload.namedRoster.workspace, { name: 'Fixture Project', harness: 'Fixture Harness', folder: 'fixture-workspace' });
   assert.deepEqual(payload.namedRoster.agents.map((entry) => entry.name), ['Athena', 'Calliope', 'Hephaestus', 'Morpheus']);
   assert.deepEqual(payload.namedRoster.agents.map((entry) => entry.tierNumber), [2, 3, 3, 3]);
   assert.deepEqual(payload.namedRoster.agents.map((entry) => entry.state), ['working', 'summoned', 'primed', 'working']);

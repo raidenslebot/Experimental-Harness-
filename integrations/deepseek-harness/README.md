@@ -50,11 +50,13 @@ The bridge starts `h.mjs` directly as a child process (no shell), with a timeout
   roster:   [ { id, parentId, depth, origin, status, source } ],
   namedRoster: {
     status: 'loading' | 'ready' | 'unavailable', updatedAt: <ms|null>,
+    workspace: { name, harness, folder } | null,
     agents: [ { name, tier, tierNumber, field, state, uses, reports, personality: { who, drive }, source: 'h-roster' } ]
   }
 }
 ```
 
+- `namedRoster.workspace` is copied only from the read-only roster's own workspace identity (`h roster`). Named minds are local to that workspace; this field asserts no Tier 1.5 bond or membership in another folder. A loading or unavailable reading has `workspace: null`.
 - `attached` is unchanged in scope: with a `sessionId`, only that attached entry (or none); without one, every attached entry. `agent` is read at attach from `session.header.parentSession`, `delegationDepth`, `origin` and `agent.status`. Invalid ids/origins become `null`, a non-negative integer depth is kept (otherwise `0`), and status is `idle`, `running` or `unknown`.
 - `roster` with a `sessionId` contains only currently attached DSH Agents whose normalized project root equals the requested attached entry's root; an unattached request returns `[]`. Without a `sessionId`, it contains every attached Agent. It is sorted by id. `parentId` is the header's parent session id when it is a safe opaque string; `depth` comes from `delegationDepth`; `origin` must be a short `[A-Za-z0-9._:-]` token; `status` follows `agent/status`; `source` is the bridge attach source. The Agent list is updated on `agent/status` and removed on `agent/disposed`. Prompts, messages, tasks, credentials, project paths and raw headers are never included.
 - `namedRoster` is read only for the requested attached entry, using the project's own `h.mjs roster` (argv `['roster']`, no shell) and parsing its JSON stdout. Arrays and objects carrying `rows`, `roster`, `agents` or `minds` arrays are accepted. Only `manager`, `worker`, `artist` and `dreamer` tiers survive; `state: 'banked'` and unrecognized tiers are dropped. `tierNumber` is derived from the tier (`manager` -> 2, others -> 3); `state` is `working`, `primed`, `summoned` or `unknown`; `uses` is a non-negative integer; `reports` is a short string; `personality` keeps only bounded `who` and `drive` strings. Every row carries `source: 'h-roster'`.
