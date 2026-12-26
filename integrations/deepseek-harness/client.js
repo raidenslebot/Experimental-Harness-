@@ -106,6 +106,7 @@ window.__ModuleLoader__.load({
           origin: typeof item.origin === 'string' ? item.origin.slice(0, 32) : null,
           status: item.status === 'running' || item.status === 'idle' ? item.status : 'unknown',
           source: typeof item.source === 'string' ? item.source.slice(0, 32) : null,
+          assignedTier: item.assignedTier === 'manager' ? 2 : item.assignedTier === 'worker' ? 3 : null,
         });
       }
       return list;
@@ -285,14 +286,18 @@ window.__ModuleLoader__.load({
     // ---- Agnostic Harness live agent tiers ---------------------------------
     // Provider topology proves who delegates to whom, not who holds Harness
     // authority. The human-facing root is the workspace Tier 1. Other live
-    // sessions remain unassigned here until the Harness records their role.
-    // Tier 2/3 members shown in these tiers come only from named recorded roles.
+    // sessions move to Tier 2/3 only after the root records an explicit role.
+    // Named minds already carry their recorded role in h roster.
     function deriveTiers(roster) {
       const tiers = { 1: [], 2: [], 3: [], unassigned: [] };
       const rank = { running: 0, idle: 1, unknown: 2 };
-      for (const agent of roster) (agent.depth === 0 ? tiers[1] : tiers.unassigned).push(agent);
+      for (const agent of roster) {
+        if (agent.depth === 0) tiers[1].push(agent);
+        else if (agent.assignedTier === 2 || agent.assignedTier === 3) tiers[agent.assignedTier].push(agent);
+        else tiers.unassigned.push(agent);
+      }
       const order = (a, b) => (rank[a.status] - rank[b.status]) || (a.depth - b.depth) || compareId(a.id, b.id);
-      tiers[1].sort(order); tiers.unassigned.sort(order);
+      tiers[1].sort(order); tiers[2].sort(order); tiers[3].sort(order); tiers.unassigned.sort(order);
       return tiers;
     }
     function defaultTier(tiers) {

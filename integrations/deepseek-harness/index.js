@@ -8,13 +8,13 @@
  */
 import path from 'node:path';
 import {
-  BRIDGE_VERSION, addUsage, appendAttempt, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
-  harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, runHarness, samePath, toolCallsFile,
+  BRIDGE_VERSION, addUsage, appendAttempt, appendRole, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
+  harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, readRoles, runHarness, samePath, toolCallsFile,
 } from './lib/harness.js';
 
 export const name = 'agnostic-harness-dsh-bridge';
 export const inject = ['systemPrompt', 'webServer', 'workingDirectory'];
-const HARNESS_ACTIONS = new Set(['now', 'pack', 'find', 'show', 'check', 'learn', 'balance']);
+const HARNESS_ACTIONS = new Set(['now', 'pack', 'find', 'show', 'check', 'learn', 'balance', 'assign']);
 const emptyToolStats = () => ({ calls: 0, failed: 0, outputChars: 0, byAction: {} });
 function addToolEvent(stats, event) {
   stats.calls += 1;
@@ -38,10 +38,11 @@ const safeId = (value) => {
 const safeStatus = (value) => (value === 'idle' || value === 'running' ? value : 'unknown');
 const safeDepth = (value) => (Number.isInteger(value) && value >= 0 ? value : 0);
 const safeShort = (value, max = 32) => (typeof value === 'string' && value.length > 0 && value.length <= max && /^[A-Za-z0-9][A-Za-z0-9._:-]*$/.test(value) ? value : null);
-const publicAgent = (entry) => ({
+const publicAgent = (entry, roles = new Map()) => ({
   id: entry.id, parentId: entry.agent.parentId, depth: entry.agent.depth,
   origin: entry.agent.origin, status: entry.agent.status,
   source: safeShort(entry.source) ?? 'unknown',
+  assignedTier: entry.agent.depth > 0 && roles.has(entry.id) ? roles.get(entry.id).tier : null,
 });
 // Named Agnostic Harness minds come only from the project's own read-only
 // `h roster` command. Banked minds never enter the live tier lists.
@@ -166,7 +167,7 @@ export function apply(ctx, config = {}) {
     const runner = options.runner ?? runHarness;
     return {
       name: 'harness_query',
-      description: 'Query this project\'s Agnostic Harness: compact, task-scoped context and checks from its own index and records. Actions: "pack" (task) returns the names and facts its index knows about a task before you search broadly; "find" (name) locates declarations; "show" (target: symbol or path:lines) reads one verified item; "check" (text) tests a draft that cites paths, symbols or quotes; "learn" stores one proven reusable rule (rule, id, when, proof, optional scope "user" or "agnostic"); "now" returns the handover for a new or resumed session; "balance" reads the signed-in DeepSeek account wallet balances. Results are bounded before they enter the conversation.',
+      description: 'Query or control this project\'s Agnostic Harness: compact, task-scoped context and checks from its own index and records. Actions: "pack" (task) returns the names and facts its index knows about a task before you search broadly; "find" (name) locates declarations; "show" (target: symbol or path:lines) reads one verified item; "check" (text) tests a draft that cites paths, symbols or quotes; "learn" stores one proven reusable rule (rule, id, when, proof, optional scope "user" or "agnostic"); "now" returns the handover for a new or resumed session; "balance" reads the signed-in DeepSeek account wallet balances; "assign" (target session id, tier manager or worker) lets this workspace\'s Tier 1 root durably assign a live delegated session\'s Harness role. Results are bounded before they enter the conversation.',
       parameters: {
         type: 'object', additionalProperties: false,
         properties: {
@@ -180,6 +181,8 @@ export function apply(ctx, config = {}) {
           when: { type: 'string', description: 'learn: the situation in which the rule applies.' },
           proof: { type: 'string', description: 'learn: file:line or command evidence that proves the rule.' },
           scope: { type: 'string', enum: ['user', 'agnostic'], description: 'learn: project-local "user" (default) or a project-independent lesson suitable for "agnostic".' },
+          target: { type: 'string', description: 'assign: exact session id of a live delegated agent in this same workspace.' },
+          tier: { type: 'string', enum: ['manager', 'worker'], description: 'assign: the Harness role explicitly granted to that agent.' },
         },
         required: ['action'],
       },
@@ -192,7 +195,17 @@ export function apply(ctx, config = {}) {
         const started = Date.now();
         let text = '', ok = false;
         try {
-          if (args.action === 'balance') {
+          if (args.action === 'assign') {
+            if (entry.agent?.depth !== 0) throw new Error('Only this workspace\'s Tier 1 root may assign Harness roles.');
+            if (typeof args.target !== 'string' || !args.target.trim() || args.target.length > 240) throw new Error('assign needs a live delegated session id in target.');
+            if (!['manager', 'worker'].includes(args.tier)) throw new Error('assign tier must be manager or worker.');
+            const target = [...attached.values()].find((other) => other.id === args.target && samePath(other.root, entry.root) && other.agent?.depth > 0);
+            if (!target) throw new Error('assign target must be a live delegated session attached to this same workspace; roots and unknown sessions cannot be assigned.');
+            const record = { version: 1, id: target.id, tier: args.tier, at: Date.now(), by: entry.id };
+            if (!appendRole(entry.root, record)) throw new Error('The role record could not be saved.');
+            text = `Recorded ${args.tier} role for ${target.id} in this workspace.`;
+            ok = true;
+          } else if (args.action === 'balance') {
             const account = ctx.get('deepseekAccount');
             if (typeof account?.getBalance !== 'function') {
               text = 'DeepSeek account balance is unavailable in this Host profile. No amount is assumed to be zero.';
@@ -379,7 +392,9 @@ export function apply(ctx, config = {}) {
       const requestedEntry = requested ? all.find((entry) => entry.id === requested) : null;
       const entries = requested ? (requestedEntry ? [publicEntry(requestedEntry)] : []) : all.map(publicEntry);
       const rosterPool = requested ? (requestedEntry ? all.filter((entry) => samePath(entry.root, requestedEntry.root)) : []) : all;
-      const roster = rosterPool.map(publicAgent).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const roleCache = new Map();
+      const rolesFor = (root) => { if (!roleCache.has(root)) roleCache.set(root, readRoles(root)); return roleCache.get(root); };
+      const roster = rosterPool.map((entry) => publicAgent(entry, rolesFor(entry.root))).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       const namedRoster = namedSnapshot(requestedEntry ? requestedEntry.root : null);
       const body = JSON.stringify({ version: 1, generatedAt: Date.now(), attached: entries, roster, namedRoster });
       res.writeHead(200, {

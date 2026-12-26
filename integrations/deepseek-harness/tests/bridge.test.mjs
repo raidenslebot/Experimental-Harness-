@@ -249,10 +249,10 @@ test('provider topology never assigns Harness authority: only roots are Tier 1 a
   const { deriveTiers, defaultTier, shortId, normalizeRoster, dictionaries } = plugin.__internals;
   const roster = normalizeRoster([
     { id: 'root-0001', parentId: null, depth: 0, status: 'idle', origin: null, source: 'startup' },
-    { id: 'manager-0002', parentId: 'root-0001', depth: 1, status: 'running', origin: 'subagent', source: 'resume' },
-    { id: 'worker-0003', parentId: 'manager-0002', depth: 2, status: 'idle', origin: 'subagent', source: 'resume' },
+    { id: 'manager-0002', parentId: 'root-0001', depth: 1, status: 'running', origin: 'subagent', source: 'resume', assignedTier: 'manager' },
+    { id: 'worker-0003', parentId: 'manager-0002', depth: 2, status: 'idle', origin: 'subagent', source: 'resume', assignedTier: 'worker' },
     { id: 'hand-0004', parentId: 'root-0001', depth: 1, status: 'running', origin: 'subagent', source: 'startup' },
-    { id: 'leaf-manager-0005', parentId: 'root-0001', depth: 1, status: 'unknown', origin: null, source: 'startup' },
+    { id: 'leaf-manager-0005', parentId: 'root-0001', depth: 1, status: 'unknown', origin: null, source: 'startup', assignedTier: 'worker' },
     { id: 'second-root-0006', parentId: null, depth: 0, status: 'idle', origin: null, source: 'resume' },
     { id: 'orphan-0007', parentId: 'not-attached', depth: 1, status: 'idle', origin: 'subagent', source: 'startup' },
     { id: 'bad-depth', parentId: null, depth: -4, status: 'hibernating', origin: 'subagent', source: 'startup' },
@@ -263,9 +263,9 @@ test('provider topology never assigns Harness authority: only roots are Tier 1 a
   assert.equal(roster.find((entry) => entry.id === 'bad-depth').status, 'unknown');
   const tiers = deriveTiers(roster);
   assert.deepEqual([...tiers[1].map((entry) => entry.id)], ['root-0001', 'second-root-0006', 'bad-depth']);
-  assert.equal(tiers[2].length, 0);
-  assert.equal(tiers[3].length, 0);
-  assert.deepEqual([...tiers.unassigned.map((entry) => entry.id)], ['hand-0004', 'manager-0002', 'orphan-0007', 'worker-0003', 'leaf-manager-0005']);
+  assert.deepEqual([...tiers[2].map((entry) => entry.id)], ['manager-0002']);
+  assert.deepEqual([...tiers[3].map((entry) => entry.id)], ['worker-0003', 'leaf-manager-0005']);
+  assert.deepEqual([...tiers.unassigned.map((entry) => entry.id)], ['hand-0004', 'orphan-0007']);
   assert.equal(defaultTier({ 1: [], 2: [{}], 3: [{}] }), 2);
   assert.equal(defaultTier({ 1: [], 2: [], 3: [{}] }), 3);
   assert.equal(defaultTier({ 1: [], 2: [], 3: [] }), 0);
@@ -763,13 +763,13 @@ test('state adds a same-root live DSH roster with truthful metadata, status upda
   assert.equal(payload.attached.length, 1);
   assert.equal(payload.attached[0].sessionId, ids.worker);
   assert.deepEqual(payload.attached[0].agent, { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle' });
-  assert.deepEqual(Object.keys(payload.roster[0]).sort(), ['depth', 'id', 'origin', 'parentId', 'source', 'status']);
+  assert.deepEqual(Object.keys(payload.roster[0]).sort(), ['assignedTier', 'depth', 'id', 'origin', 'parentId', 'source', 'status']);
   assert.deepEqual(payload.roster.map((entry) => entry.id), [ids.hostile, ids.hand, ids.manager, ids.root, ids.worker].sort());
   let rosterById = Object.fromEntries(payload.roster.map((entry) => [entry.id, entry]));
-  assert.deepEqual(rosterById[ids.root], { id: ids.root, parentId: null, depth: 0, origin: null, status: 'running', source: 'startup' });
-  assert.deepEqual(rosterById[ids.manager], { id: ids.manager, parentId: ids.root, depth: 1, origin: 'subagent', status: 'running', source: 'resume' });
-  assert.deepEqual(rosterById[ids.worker], { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle', source: 'startup' });
-  assert.deepEqual(rosterById[ids.hostile], { id: ids.hostile, parentId: null, depth: 0, origin: null, status: 'unknown', source: 'startup' });
+  assert.deepEqual(rosterById[ids.root], { id: ids.root, parentId: null, depth: 0, origin: null, status: 'running', source: 'startup', assignedTier: null });
+  assert.deepEqual(rosterById[ids.manager], { id: ids.manager, parentId: ids.root, depth: 1, origin: 'subagent', status: 'running', source: 'resume', assignedTier: null });
+  assert.deepEqual(rosterById[ids.worker], { id: ids.worker, parentId: ids.manager, depth: 2, origin: 'subagent', status: 'idle', source: 'startup', assignedTier: null });
+  assert.deepEqual(rosterById[ids.hostile], { id: ids.hostile, parentId: null, depth: 0, origin: null, status: 'unknown', source: 'startup', assignedTier: null });
   assert.equal(rosterById[ids.foreign], undefined, 'another project root is not in this roster');
   for (const secret of ['PRIVATE', 'sleeping', 'secret']) assert.equal(res.body.includes(secret), false, secret);
 
@@ -936,4 +936,54 @@ test('pure projections handle missing or hostile values without inventing number
   fs.rmSync(path.join(root, '.harness', 'state', 'panel.json'));
   assert.equal(readPanel(root), null);
   assert.equal(BRIDGE_VERSION, '0.1.0');
+});
+
+test('only the workspace root can explicitly assign durable roles to live delegated sessions', async (t) => {
+  const root = fixture(t);
+  const runner = async () => ({ ok: false, text: 'no project command in this fixture' });
+  const ctx = new FakeContext();
+  apply(ctx, { runner });
+  const make = (id, depth, status) => {
+    const a = agent(id, root);
+    a.status = status;
+    if (depth > 0) a.session.header = { parentSession: 'root-role', delegationDepth: depth, origin: 'subagent' };
+    ctx.emit('agent/created', { agent: a, source: depth === 0 ? 'startup' : 'subagent' });
+    return a;
+  };
+  const top = make('root-role', 0, 'running');
+  const child = make('child-role', 1, 'running');
+  const get = () => {
+    const res = response();
+    ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=root-role' }, res);
+    return JSON.parse(res.body);
+  };
+  let payload = get();
+  assert.equal(payload.roster.find((a) => a.id === 'child-role').assignedTier, null);
+  await assert.rejects(() => child.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /Only this workspace's Tier 1 root/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'root-role', tier: 'manager' }, {}), /live delegated session/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'absent', tier: 'worker' }, {}), /live delegated session/);
+  await assert.rejects(() => top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'director' }, {}), /tier must be manager or worker/);
+  assert.equal((await top.tools[0].execute({ action: 'assign', target: 'child-role', tier: 'manager' }, {})).text, 'Recorded manager role for child-role in this workspace.');
+  payload = get();
+  assert.equal(payload.roster.find((a) => a.id === 'child-role').assignedTier, 'manager');
+  assert.equal(payload.roster.find((a) => a.id === 'root-role').assignedTier, null, 'depth is independent of stored role');
+  const saved = JSON.parse(fs.readFileSync(path.join(root, '.harness', 'state', 'dsh-bridge', 'roles.jsonl'), 'utf8').trim());
+  assert.deepEqual(Object.keys(saved).sort(), ['at', 'by', 'id', 'tier', 'version']);
+  assert.equal(saved.by, 'root-role');
+  assert.equal(saved.id, 'child-role');
+  assert.equal(saved.tier, 'manager');
+  ctx.dispose();
+  const afterReload = new FakeContext();
+  apply(afterReload, { runner, attachExisting: true });
+  const top2 = agent('root-role', root);
+  top2.status = 'idle';
+  const child2 = agent('child-role', root);
+  child2.status = 'running';
+  child2.session.header = { parentSession: 'root-role', delegationDepth: 1, origin: 'subagent' };
+  afterReload.emit('agent/created', { agent: top2, source: 'resume' });
+  afterReload.emit('agent/created', { agent: child2, source: 'resume' });
+  const res = response();
+  afterReload.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=root-role' }, res);
+  assert.equal(JSON.parse(res.body).roster.find((a) => a.id === 'child-role').assignedTier, 'manager', 'explicit role survives reload');
+  afterReload.dispose();
 });

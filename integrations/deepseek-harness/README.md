@@ -24,6 +24,7 @@ The package in this checkout was installed into the local `desktop` profile on 2
 | `learn` | `rule`, `id`, `when`, `proof`, optional `scope` | Stores a proven reusable rule; default is project-local `user` |
 | `now` | — | The current handover for a new or resumed session |
 | `balance` | — | Native DSH action: reads the signed-in DeepSeek account's live wallet balances; it does not launch `h` |
+| `assign` | `target`, `tier` (`manager` or `worker`) | Native DSH action: only the attached depth-0 workspace root may durably assign a live delegated session in that same workspace |
 
 The bridge starts `h.mjs` directly as a child process (no shell), with a timeout, abort support, bounded output and `HARNESS_BRIDGE=dsh`. Project-private data stays under that project's `.harness`.
 
@@ -33,7 +34,7 @@ The bridge starts `h.mjs` directly as a child process (no shell), with a timeout
 
 - **Primary: a live Agents control in the Session header.** It registers at `conversation.session.header.utilities` with its own id `agnostic-harness-agents` and order `-20`, beside the built-in utilities. It does not replace the built-in DSH subagent panel or navigation. The control renders only while the requested Session is attached.
 - The trigger is a compact pill with an original three-node, three-orbit mark, the localized label `Agents`, and an active/total count. The orbit turns subtly only while a DSH Agent is running or a named Harness mind is working. Clicking opens a portalled dialog anchored to the trigger; it closes on Escape, outside pointer input, or Session disposal. The dialog uses only DSH theme tokens (plus transparent/`color-mix` derivatives and neutral black shadow alpha), supports `prefers-reduced-motion`, and scrolls within the viewport for many agents.
-- **Recorded authority is not inferred from provider topology.** The human-facing DSH root at depth 0 appears as the workspace's live Tier 1. Named Agnostic Harness minds from `h roster` appear in Tier 2 when their recorded `tier` is `manager`, and Tier 3 when it is `worker`, `artist` or `dreamer`; Tier 1 never gains a named mind. Other attached DSH sessions stay in a separate **Delegated sessions · no assigned tier** section. Having children or being a leaf does not make a session a Harness manager or worker; that authority must be assigned in durable Harness records.
+- **Recorded authority is not inferred from provider topology.** The human-facing DSH root at depth 0 appears as the workspace's live Tier 1. Named Agnostic Harness minds from `h roster` appear in Tier 2 when their recorded `tier` is `manager`, and Tier 3 when it is `worker`, `artist` or `dreamer`; Tier 1 never gains a named mind. The root can explicitly assign a live non-root DSH session in its workspace with `harness_query(action:"assign", target:<session-id>, tier:"manager"|"worker")`. Append-only records live in `.harness/state/dsh-bridge/roles.jsonl`; only those recorded assignments move a DSH session into Tier 2/3. Other attached sessions stay under **Delegated sessions · no assigned tier**. Having children or being a leaf proves nothing about Harness authority.
 - **Named minds are real, or honestly unavailable.** The expanded tier shows each named mind's real name, field, state and a short line from its persona (`drive`, else `who`). DSH rows show a shortened opaque id, status dot/label, origin, attach source and (outside Tier 1) the parent's shortened id. A missing/failed `h roster` shows `Named Harness roster unavailable` (or a loading line); it never becomes an empty claim or invented rows. Tier buttons summarize real counts such as `1 running · 1 working`; an empty tier says `No Tier 2 agents are active` only when the named roster is known.
 - Opening a Tier expands only that Tier; clicking it again collapses it. The default is Tier 1 when it has agents, otherwise the first non-empty Tier. Counts include both live DSH Agents and non-banked named minds.
 - **Preserved: the composer dock.** An attached Session still shows the **Agnostic Harness** pill with project name, total tokens and cache-hit share, plus the existing details: goal, this Session's input/cache/output/call accounting, `harness_query` usage, and panel manager/worker/bank activity. Header and dock share one `GET /api/agnostic-harness/state` polling loop per Session (3 s, only while the document is visible); a transient failure keeps the last healthy reading and an explicit non-OK response clears it. Both release timers and document listeners on unmount.
@@ -47,7 +48,7 @@ The bridge starts `h.mjs` directly as a child process (no shell), with a timeout
 {
   version: 1, generatedAt: <ms>,
   attached: [ <existing public entry> + agent: { id, parentId, depth, origin, status } ],
-  roster:   [ { id, parentId, depth, origin, status, source } ],
+  roster:   [ { id, parentId, depth, origin, status, source, assignedTier: 'manager'|'worker'|null } ],
   namedRoster: {
     status: 'loading' | 'ready' | 'unavailable', updatedAt: <ms|null>,
     workspace: { name, harness, folder } | null,
