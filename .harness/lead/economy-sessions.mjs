@@ -42,7 +42,7 @@ export const localDayStart = (period = dayInDenver(Date.now())) => new Date(`${p
 export function readDshSession(file, { since = 0 } = {}) {
   const { text, frames } = decodeZstdFrames(fs.readFileSync(file));
   let header = null, label = null, lastType = '', lastTime = null, lastAssistantText = '', lastTurnEnd = false, calls = 0, commitCalls = 0;
-  const providers = new Set(), models = new Set(), types = {}, usageKeys = new Set(), tools = {};
+  const providers = new Set(), models = new Set(), types = {}, usageKeys = new Set(), tools = {}, turnUsage = new Map();
   const usage = { calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 };
   for (const line of text.split(/\r?\n/)) {
     if (!line.trim()) continue;
@@ -72,11 +72,16 @@ export function readDshSession(file, { since = 0 } = {}) {
       const computed = n(u.inputTokens) + n(u.cacheReadTokens) + n(u.cacheWriteTokens) + n(u.outputTokens);
       usage.totalTokens += typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) ? n(u.totalTokens) : computed;
       usage.calls += 1;
+      const turnKey = String(record.data?.turn ?? record.turn ?? 'unknown');
+      const t = turnUsage.get(turnKey) ?? { turn: turnKey, calls: 0, inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 };
+      t.calls += 1; for (const keyName of ['inputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'outputTokens']) t[keyName] += n(u[keyName]);
+      t.totalTokens += typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) ? n(u.totalTokens) : computed;
+      turnUsage.set(turnKey, t);
     }
   }
   const id = header?.id || path.basename(path.dirname(file));
   const depth = Number.isInteger(header?.delegationDepth) ? header.delegationDepth : null;
-  return { sessionId: String(id), parentSession: header?.parentSession ?? null, depth, origin: header?.origin ?? null, cwd: header?.cwd ?? null, createdAt: header?.createdAt ?? null, label, provider: providers.size === 1 ? [...providers][0] : null, model: models.size === 1 ? [...models][0] : null, providers: [...providers], models: [...models], usage, frames, types, tools, commitCalls, terminal: lastTurnEnd && lastType === 'turn/end' && lastAssistantText.trim().length > 0, lastType, lastTime, finalText: lastAssistantText, file };
+  return { sessionId: String(id), parentSession: header?.parentSession ?? null, depth, origin: header?.origin ?? null, cwd: header?.cwd ?? null, createdAt: header?.createdAt ?? null, label, provider: providers.size === 1 ? [...providers][0] : null, model: models.size === 1 ? [...models][0] : null, providers: [...providers], models: [...models], usage, usageByTurn: [...turnUsage.values()], frames, types, tools, commitCalls, terminal: lastTurnEnd && lastType === 'turn/end' && lastAssistantText.trim().length > 0, lastType, lastTime, finalText: lastAssistantText, file };
 }
 
 /** Scan today's real DSH logs. Only the returned internal records carry finalText; exports omit it. */
@@ -130,10 +135,7 @@ export function attributeSessions(sessions, existingRows, { period = dayInDenver
     const text = session.finalText ?? '';
     const seen = cues(text);
     const task = `dsh-${period}/${slug(session.label) || `session-${session.sessionId.slice(0, 8)}`}`;
-    if (session.commitCalls > 0 && seen.committed && seen.accepted) {
-      return { ...base, allocation: 'new', task, verdict: 'accepted', result: 'accepted', score: null, mappingConfidence: 'medium', evidence: ['direct-descriptor-label', 'terminal-worker-report', 'tool-call-git-commit', 'report-accepted-committed'] };
-    }
-    return { ...base, allocation: 'new', task, verdict: 'inconclusive', result: 'rejected', score: null, mappingConfidence: 'medium', evidence: ['direct-descriptor-label', 'terminal-worker-report', ...(session.commitCalls > 0 ? ['tool-call-git-commit'] : []), 'no-explicit-manager-verdict-in-ledger'], reason: 'worker report is terminal but no explicit accepted/rejected manager verdict is recorded; booked as inconclusive, not counted accepted' };
+    return { ...base, allocation: 'new', task, verdict: 'inconclusive', result: 'rejected', score: null, mappingConfidence: 'medium', evidence: ['direct-descriptor-label', 'terminal-worker-report', ...(session.commitCalls > 0 ? ['tool-call-git-commit'] : []), 'no-explicit-manager-adjudication'], reason: 'worker report and any git commit are delivery evidence only, never a manager verdict; booked inconclusive until explicit adjudication' };
   });
   return attributed;
 }
