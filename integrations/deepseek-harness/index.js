@@ -110,6 +110,7 @@ export function apply(ctx, config = {}) {
   const authority = applyDshAuthority(ctx, {
     now: typeof options.now === 'function' ? options.now : undefined,
     idFactory: typeof options.authorityIdFactory === 'function' ? options.authorityIdFactory : undefined,
+    bondRoots: Array.isArray(options.peerWorkspaceRoots) ? options.peerWorkspaceRoots : [],
   });
 
   const warn = (...parts) => {
@@ -415,7 +416,8 @@ export function apply(ctx, config = {}) {
       // The roster displays only authority-derived bindings; legacy roles.jsonl is never read.
       const roster = rosterPool.map((entry) => publicAgent(entry, authority.assignment(entry.id))).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       const namedRoster = namedSnapshot(requestedEntry ? requestedEntry.root : null);
-      const body = JSON.stringify({ version: 1, generatedAt: Date.now(), attached: entries, roster, namedRoster });
+      const tier15 = authority.enforceable ? authority.bonds() : { workspaces: [], bonds: [], diagnostics: [], unplaced: [] };
+      const body = JSON.stringify({ version: 1, generatedAt: Date.now(), attached: entries, roster, namedRoster, tier15 });
       res.writeHead(200, {
         'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
         'x-content-type-options': 'nosniff', 'content-length': Buffer.byteLength(body),

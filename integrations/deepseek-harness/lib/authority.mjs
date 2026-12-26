@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { projectTopology } from './topology.mjs';
 
 export const AUTHORITY_VERSION = 1;
 const ROLES = new Set(['tier1', 'tier2', 'tier3']);
@@ -100,6 +101,7 @@ export class AuthorityKernel {
   get directory() { return path.join(this.root, '.harness', 'ledger', 'authority'); }
   get actorsFile() { return path.join(this.directory, 'actors.jsonl'); }
   get bindingsFile() { return path.join(this.directory, 'bindings.jsonl'); }
+  get bondsFile() { return path.join(this.directory, 'bonds.jsonl'); }
   at() { const value = Number(this.now()); return Number.isFinite(value) ? value : Date.now(); }
 
   append(file, record) {
@@ -258,6 +260,152 @@ export class AuthorityKernel {
     if (!tier) return null;
     return Object.freeze({ tier, role: actor.role, actorId: actor.actorId, by: actor.grantedBy ?? binding.boundBy ?? null, at: actor.grantedAt ?? binding.boundAt ?? null });
   }
+
+  bondRecords() {
+    return readJsonl(this.bondsFile).filter((row) => row && row.version === AUTHORITY_VERSION
+      && cleanId(row.bondId) && cleanId(row.workspaceId)
+      && ['bond-propose', 'bond-confirm', 'bond-revoke'].includes(row.kind));
+  }
+
+  verifiedLocalRoot({ bySessionId, byDepth, byParentSession = null } = {}) {
+    const caller = this.resolve({ sessionId: bySessionId, parentSession: byParentSession, depth: byDepth });
+    if (caller.status !== 'verified' || caller.actor?.role !== 'tier1') throw new Error('Only a verified local Tier 1 root may consent to or revoke a Tier 1.5 bond.');
+    return caller;
+  }
+
+  /** Local verified root records its own side's consent; no peer confirmation is inferred. */
+  proposeBond(input = {}) {
+    const bondId = cleanId(input.bondId);
+    const leader = cleanId(input.leaderWorkspaceId);
+    const led = cleanId(input.ledWorkspaceId);
+    if (!bondId || !leader || !led) throw new Error('proposeBond needs bondId, leaderWorkspaceId and ledWorkspaceId.');
+    const caller = this.verifiedLocalRoot(input);
+    const ws = caller.workspace.id;
+    if (ws !== leader && ws !== led) throw new Error('A workspace root may propose only a bond involving its own workspace.');
+    if (this.bondRecords().some((row) => row.bondId === bondId)) throw new Error('This bond id already has a local consent or revocation record.');
+    const at = this.at();
+    this.append(this.bondsFile, { version: AUTHORITY_VERSION, kind: 'bond-propose', bondId, leaderWorkspaceId: leader, ledWorkspaceId: led, workspaceId: ws, by: caller.actor.actorId, at });
+    return { ok: true, bondId, status: 'pending', workspaceId: ws, leaderWorkspaceId: leader, ledWorkspaceId: led };
+  }
+
+  /** The other workspace's own verified root records its confirmation in its own ledger. */
+  confirmBond(input = {}) {
+    const bondId = cleanId(input.bondId);
+    const leader = cleanId(input.leaderWorkspaceId);
+    const led = cleanId(input.ledWorkspaceId);
+    if (!bondId || !leader || !led) throw new Error('confirmBond needs bondId, leaderWorkspaceId and ledWorkspaceId.');
+    const caller = this.verifiedLocalRoot(input);
+    const ws = caller.workspace.id;
+    if (ws !== leader && ws !== led) throw new Error('A workspace root may confirm only a bond involving its own workspace.');
+    const local = this.bondRecords().filter((row) => row.bondId === bondId);
+    if (local.some((row) => row.kind === 'bond-revoke')) throw new Error('A revoked bond id cannot be confirmed; propose a new bond id.');
+    if (local.some((row) => row.kind === 'bond-confirm' || row.kind === 'bond-propose')) throw new Error('This workspace already consented to this bond id.');
+    if (local.some((row) => row.leaderWorkspaceId !== leader || row.ledWorkspaceId !== led)) throw new Error('Confirmation direction does not match the local bond record.');
+    const at = this.at();
+    this.append(this.bondsFile, { version: AUTHORITY_VERSION, kind: 'bond-confirm', bondId, leaderWorkspaceId: leader, ledWorkspaceId: led, workspaceId: ws, by: caller.actor.actorId, at });
+    return { ok: true, bondId, status: 'pending', workspaceId: ws, leaderWorkspaceId: leader, ledWorkspaceId: led };
+  }
+
+  /** Either workspace that consented may revoke locally; peer projection observes it immediately. */
+  revokeTier15Bond(input = {}) {
+    const bondId = cleanId(input.bondId);
+    if (!bondId) throw new Error('revokeTier15Bond needs a bondId.');
+    const caller = this.verifiedLocalRoot(input);
+    const local = this.bondRecords().filter((row) => row.bondId === bondId);
+    const consent = local.find((row) => row.kind === 'bond-propose' || row.kind === 'bond-confirm');
+    if (!consent) throw new Error('Only a workspace that recorded consent for this bond may revoke it.');
+    if (local.some((row) => row.kind === 'bond-revoke')) return { ok: true, bondId, status: 'revoked', already: true };
+    const at = this.at();
+    const reason = typeof input.reason === 'string' && input.reason.trim() ? input.reason.trim().slice(0, 240) : null;
+    this.append(this.bondsFile, {
+      version: AUTHORITY_VERSION, kind: 'bond-revoke', bondId,
+      leaderWorkspaceId: consent.leaderWorkspaceId, ledWorkspaceId: consent.ledWorkspaceId,
+      workspaceId: caller.workspace.id, by: caller.actor.actorId, at, ...(reason ? { reason } : {}),
+    });
+    return { ok: true, bondId, status: 'revoked', workspaceId: caller.workspace.id };
+  }
+}
+
+/**
+ * Combine each workspace's own consent/revocation ledger and project it
+ * through the pure topology module. Structural validity (self, cycle,
+ * conflicting leaders, one-level, pending halves, dangling workspaces) is
+ * wholly delegated to projectTopology. Revocation and per-record integrity are
+ * authority-ledger concerns overlaid as invalid; revoked rows never enter the
+ * topology input, so they cannot create edges.
+ */
+export function projectTier15Bonds(kernels = []) {
+  if (!Array.isArray(kernels)) throw new TypeError('projectTier15Bonds expects an array of AuthorityKernel instances.');
+  const entries = [];
+  const seen = new Map();
+  for (const kernel of kernels) {
+    if (!kernel || typeof kernel.root !== 'string' || typeof kernel.bondRecords !== 'function') throw new TypeError('projectTier15Bonds needs AuthorityKernel instances.');
+    const identity = readWorkspaceIdentity(kernel.root);
+    if (identity.status !== 'verified') throw new Error(`Cannot project Tier 1.5 bonds for an unverified workspace record: ${identity.reason}`);
+    const id = identity.workspace.id;
+    if (seen.has(id)) {
+      if (path.resolve(seen.get(id)) !== path.resolve(kernel.root)) throw new Error(`Duplicate workspace identity ${id} at two distinct roots.`);
+      continue;
+    }
+    seen.set(id, kernel.root);
+    entries.push({ id, root: kernel.root, workspace: identity.workspace, kernel });
+  }
+  entries.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const groups = new Map();
+  for (const entry of entries) {
+    for (const row of entry.kernel.bondRecords()) {
+      if (row.workspaceId !== entry.id) continue; // a ledger can speak only for its own verified workspace
+      const list = groups.get(row.bondId) ?? [];
+      list.push({ ...row, sourceWorkspaceId: entry.id });
+      groups.set(row.bondId, list);
+    }
+  }
+  const rows = [];
+  const overlays = [];
+  const customDiagnostics = [];
+  const invalidOverlay = (bondId, direction, confirmations, since, reason) => {
+    overlays.push({ id: bondId, leaderWorkspaceId: direction.leaderWorkspaceId, ledWorkspaceId: direction.ledWorkspaceId, status: 'invalid', leaderConfirms: confirmations.leaderConfirms, ledConfirms: confirmations.ledConfirms, since, reason });
+    customDiagnostics.push({ code: 'bond-invalid', bondId, reason });
+  };
+  for (const [bondId, group] of [...groups.entries()].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) {
+    const consents = group.filter((row) => (row.kind === 'bond-propose' || row.kind === 'bond-confirm') && cleanId(row.leaderWorkspaceId) && cleanId(row.ledWorkspaceId));
+    if (consents.length === 0) continue;
+    const directions = new Map();
+    for (const row of consents) directions.set(`${row.leaderWorkspaceId}\u0000${row.ledWorkspaceId}`, { leaderWorkspaceId: row.leaderWorkspaceId, ledWorkspaceId: row.ledWorkspaceId });
+    const canonical = directions.get(`${(consents.find((row) => row.kind === 'bond-propose') ?? consents[0]).leaderWorkspaceId}\u0000${(consents.find((row) => row.kind === 'bond-propose') ?? consents[0]).ledWorkspaceId}`);
+    const times = consents.map((row) => (Number.isFinite(row.at) ? row.at : 0));
+    const since = Math.min(...times);
+    const confirmations = {
+      leaderConfirms: consents.some((row) => row.workspaceId === canonical.leaderWorkspaceId && row.leaderWorkspaceId === canonical.leaderWorkspaceId && row.ledWorkspaceId === canonical.ledWorkspaceId),
+      ledConfirms: consents.some((row) => row.workspaceId === canonical.ledWorkspaceId && row.leaderWorkspaceId === canonical.leaderWorkspaceId && row.ledWorkspaceId === canonical.ledWorkspaceId),
+    };
+    const validRevokes = group.filter((row) => row.kind === 'bond-revoke' && (row.workspaceId === row.leaderWorkspaceId || row.workspaceId === row.ledWorkspaceId));
+    if (validRevokes.length > 0) { invalidOverlay(bondId, canonical, confirmations, since, 'revoked'); continue; }
+    if (directions.size !== 1) { invalidOverlay(bondId, canonical, confirmations, since, 'conflicting-bond-direction'); continue; }
+    if (consents.some((row) => row.workspaceId !== canonical.leaderWorkspaceId && row.workspaceId !== canonical.ledWorkspaceId)) {
+      invalidOverlay(bondId, canonical, confirmations, since, 'foreign-bond-party'); continue;
+    }
+    rows.push({ id: bondId, leaderWorkspaceId: canonical.leaderWorkspaceId, ledWorkspaceId: canonical.ledWorkspaceId, leaderConfirms: confirmations.leaderConfirms, ledConfirms: confirmations.ledConfirms, since });
+  }
+  const projected = projectTopology({
+    workspaces: entries.map((entry) => ({ id: entry.id, name: entry.workspace.name, harness: entry.workspace.harness, folder: entry.root })),
+    agents: [], bonds: rows,
+  });
+  const bonds = [...projected.bonds, ...overlays].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  const diagnostics = [...projected.diagnostics, ...customDiagnostics].sort((a, b) => JSON.stringify(a) < JSON.stringify(b) ? -1 : JSON.stringify(a) > JSON.stringify(b) ? 1 : 0);
+  return { workspaces: projected.workspaces, bonds, diagnostics, unplaced: projected.unplaced };
+}
+
+/** Effective cross-workspace scope from topology's active leads; pending/invalid grant none. */
+export function effectiveScopeFor(verdict, projection) {
+  const scope = verdict?.status === 'verified' && Array.isArray(verdict.actor?.scope) ? [...verdict.actor.scope] : [];
+  if (!verdict || verdict.status !== 'verified' || verdict.actor?.role !== 'tier1') return Object.freeze(scope);
+  const workspace = projection?.workspaces?.find((entry) => entry.id === verdict.workspace?.id);
+  for (const ledWorkspaceId of workspace?.leads ?? []) {
+    const token = `workspace:${ledWorkspaceId}`;
+    if (!scope.includes(token)) scope.push(token);
+  }
+  return Object.freeze(scope);
 }
 
 /** Non-optional model-visible contract; it is advisory text paired with the guard. */
@@ -306,11 +454,12 @@ function headerEvidence(agent) {
  * Without the tools service's guard this returns enforceable:false and grants
  * nothing; it never substitutes prompt text for enforcement.
  */
-export function applyDshAuthority(ctx, { now, idFactory } = {}) {
+export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) {
   const tools = typeof ctx?.get === 'function' ? ctx.get('tools') : undefined;
   if (!tools || typeof tools.guard !== 'function' || typeof ctx?.on !== 'function') {
     return Object.freeze({
       enforceable: false, getVerdict: () => null, getAgent: () => null, assignment: () => null,
+      bonds: () => ({ workspaces: [], bonds: [], diagnostics: [], unplaced: [] }), effectiveScope: () => Object.freeze([]), allowsWorkspace: () => false,
       assign: () => { throw new Error('The DSH authority tool guard is unavailable; no role was recorded.'); },
     });
   }
@@ -324,6 +473,11 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
     if (!kernel) { kernel = new AuthorityKernel({ root, provider, now: typeof now === 'function' ? now : undefined, idFactory: typeof idFactory === 'function' ? idFactory : undefined }); kernels.set(root, kernel); }
     return kernel;
   };
+  for (const root of Array.isArray(bondRoots) ? bondRoots : []) {
+    if (typeof root !== 'string' || !root.trim()) continue;
+    const resolved = path.resolve(root);
+    if (readWorkspaceIdentity(resolved).status === 'verified') kernelFor(resolved);
+  }
   const deny = (code, reason, sid) => ({
     reason: `AUTHORITY ${code}: ${reason} No tool call is permitted for session ${sid || '(unknown)'}.`,
     info: { name: 'agnostic_harness_authority', code, reason },
@@ -377,7 +531,18 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
   if (typeof ctx.systemPrompt?.section === 'function') {
     const mount = () => ctx.systemPrompt.section({
       name: 'agnostic-harness:authority', order: 640, interpolate: false,
-      text: ({ agent } = {}) => authorityContract(verdicts.get(agent?.id)),
+      text: ({ agent } = {}) => {
+        const verdict = verdicts.get(agent?.id);
+        let text = authorityContract(verdict);
+        if (verdict?.status === 'verified') {
+          const projection = projectTier15Bonds([...kernels.values()]);
+          const effective = effectiveScopeFor(verdict, projection);
+          const added = effective.filter((token) => !verdict.actor.scope.includes(token));
+          if (added.length > 0) text += ` Active two-sided Tier 1.5 bonds extend this actor's effective verified scope to: ${added.join(', ')}.`;
+          if (projection.bonds.some((bond) => bond.status === 'pending' && [bond.leaderWorkspaceId, bond.ledWorkspaceId].includes(verdict.workspace.id))) text += ' Pending Tier 1.5 bond proposals grant no cross-workspace authority or scope.';
+        }
+        return text;
+      },
     });
     if (typeof ctx.effect === 'function') ctx.effect(mount, 'agnostic-harness: non-optional authority contract');
     else mount();
@@ -393,6 +558,17 @@ export function applyDshAuthority(ctx, { now, idFactory } = {}) {
       const info = contexts.get(sid);
       if (!verdict || verdict.status !== 'verified' || !info) return null;
       return info.kernel.assignmentFor(sid);
+    },
+    bonds() { return projectTier15Bonds([...kernels.values()]); },
+    effectiveScope(sessionId) {
+      const verdict = verdicts.get(cleanSession(sessionId));
+      if (!verdict || verdict.status !== 'verified') return Object.freeze([]);
+      return effectiveScopeFor(verdict, projectTier15Bonds([...kernels.values()]));
+    },
+    allowsWorkspace(sessionId, targetWorkspaceId) {
+      const target = cleanId(targetWorkspaceId);
+      if (!target) return false;
+      return runtime.effectiveScope(sessionId).includes(`workspace:${target}`);
     },
     assign({ bySessionId, targetSessionId, tier } = {}) {
       const bySid = cleanSession(bySessionId);

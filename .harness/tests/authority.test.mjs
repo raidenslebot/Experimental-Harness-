@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { AuthorityKernel, applyDshAuthority, authorityContract, readWorkspaceIdentity } from '../lead/authority.mjs';
+import { AuthorityKernel, applyDshAuthority, authorityContract, effectiveScopeFor, projectTier15Bonds, readWorkspaceIdentity } from '../lead/authority.mjs';
 
 function workspace(id = 'experimental', name = 'Experimental Harness') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'authority-'));
@@ -188,4 +188,117 @@ test('without the real tools.guard the adapter claims no enforcement and grants 
   assert.equal(auth.enforceable, false);
   assert.equal(auth.getVerdict('root-1'), null);
   assert.throws(() => auth.assign({ bySessionId: 'root-1', targetSessionId: 'child-1', tier: 'manager' }), /guard is unavailable/);
+});
+
+test('Tier 1.5 bonds need two durable workspace confirmations; pending grants no scope and revoke is immediate', () => {
+  const rootA = workspace('experimental', 'Experimental Harness');
+  const rootB = workspace('website', 'Website Harness');
+  const ka = makeKernel(rootA);
+  const kb = makeKernel(rootB);
+  const proposed = ka.proposeBond({ bondId: 'bond-ab', bySessionId: 'root-a', byDepth: 0, leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' });
+  assert.equal(proposed.status, 'pending');
+  let projection = projectTier15Bonds([ka, kb]);
+  let bond = projection.bonds.find((row) => row.id === 'bond-ab');
+  assert.equal(bond.status, 'pending');
+  assert.deepEqual(bond.missing, ['led']);
+  assert.equal(bond.leaderConfirms, true);
+  assert.equal(bond.ledConfirms, false);
+  assert.deepEqual(projection.workspaces.find((w) => w.id === 'experimental').leads, []);
+  assert.equal(projection.workspaces.find((w) => w.id === 'website').ledBy, null);
+  let va = ka.resolve({ sessionId: 'root-a', depth: 0, parentSession: null });
+  let vb = kb.resolve({ sessionId: 'root-b', depth: 0, parentSession: null });
+  assert.deepEqual(effectiveScopeFor(va, projection), ['workspace:experimental'], 'pending gives no cross-workspace scope');
+  assert.deepEqual(effectiveScopeFor(vb, projection), ['workspace:website']);
+  // Only the led workspace's own verified root can add its half.
+  assert.throws(() => kb.confirmBond({ bondId: 'bond-ab', bySessionId: 'unbound-child', byDepth: 1, byParentSession: 'root-b', leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' }), /verified local Tier 1 root/);
+  assert.equal(kb.confirmBond({ bondId: 'bond-ab', bySessionId: 'root-b', byDepth: 0, leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' }).status, 'pending');
+  projection = projectTier15Bonds([makeKernel(rootB), makeKernel(rootA)]);
+  bond = projection.bonds.find((row) => row.id === 'bond-ab');
+  assert.equal(bond.status, 'active');
+  assert.equal(bond.leaderConfirms, true);
+  assert.equal(bond.ledConfirms, true);
+  assert.equal(typeof bond.since, 'number');
+  assert.deepEqual(projection.workspaces.find((w) => w.id === 'experimental').leads, ['website']);
+  assert.equal(projection.workspaces.find((w) => w.id === 'website').ledBy, 'experimental');
+  assert.deepEqual(effectiveScopeFor(va, projection), ['workspace:experimental', 'workspace:website']);
+  assert.deepEqual(effectiveScopeFor(vb, projection), ['workspace:website'], 'the led root does not gain the leader workspace');
+  assert.throws(() => kb.confirmBond({ bondId: 'bond-ab', bySessionId: 'root-b', byDepth: 0, leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' }), /already consented/);
+});
+
+test('Tier 1.5 revoke by either side unwinds active edge immediately and persists across fresh kernels', () => {
+  const rootA = workspace('experimental');
+  const rootB = workspace('website');
+  const ka = makeKernel(rootA);
+  const kb = makeKernel(rootB);
+  ka.proposeBond({ bondId: 'bond-ab', bySessionId: 'root-a', byDepth: 0, leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' });
+  kb.confirmBond({ bondId: 'bond-ab', bySessionId: 'root-b', byDepth: 0, leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' });
+  let projection = projectTier15Bonds([ka, kb]);
+  assert.equal(projection.bonds[0].status, 'active');
+  const va = ka.resolve({ sessionId: 'root-a', depth: 0, parentSession: null });
+  assert.deepEqual(effectiveScopeFor(va, projection), ['workspace:experimental', 'workspace:website']);
+  const revoked = kb.revokeTier15Bond({ bondId: 'bond-ab', bySessionId: 'root-b', byDepth: 0, reason: 'withdraw consent' });
+  assert.equal(revoked.status, 'revoked');
+  projection = projectTier15Bonds([ka, kb]);
+  assert.equal(projection.bonds[0].status, 'invalid');
+  assert.equal(projection.bonds[0].reason, 'revoked');
+  assert.deepEqual(projection.workspaces.find((w) => w.id === 'experimental').leads, []);
+  assert.equal(projection.workspaces.find((w) => w.id === 'website').ledBy, null);
+  assert.deepEqual(effectiveScopeFor(va, projection), ['workspace:experimental'], 'revoked bond loses cross-workspace scope immediately');
+  const fresh = projectTier15Bonds([makeKernel(rootA), makeKernel(rootB)]);
+  assert.equal(fresh.bonds[0].status, 'invalid');
+  assert.equal(fresh.bonds[0].reason, 'revoked');
+  assert.deepEqual(fresh.workspaces.find((w) => w.id === 'experimental').leads, []);
+  assert.throws(() => kb.confirmBond({ bondId: 'bond-ab', bySessionId: 'root-b', byDepth: 0, leaderWorkspaceId: 'experimental', ledWorkspaceId: 'website' }), /already consented|revoked/);
+});
+
+test('pure topology is the sole structural validator for self, cycles, conflicts and one-level bonds', () => {
+  const mk = (ids) => {
+    const map = {};
+    for (const id of ids) map[id] = makeKernel(workspace(id));
+    return map;
+  };
+  const pair = (a, b, bondId, leader, led) => {
+    a.proposeBond({ bondId, bySessionId: `root-${leader}`, byDepth: 0, leaderWorkspaceId: leader, ledWorkspaceId: led });
+    b.confirmBond({ bondId, bySessionId: `root-${led}`, byDepth: 0, leaderWorkspaceId: leader, ledWorkspaceId: led });
+  };
+  // Self bond: one workspace cannot be its own separate confirming party; topology marks invalid.
+  const self = mk(['alpha']);
+  self.alpha.proposeBond({ bondId: 'self', bySessionId: 'root-alpha', byDepth: 0, leaderWorkspaceId: 'alpha', ledWorkspaceId: 'alpha' });
+  let p = projectTier15Bonds([self.alpha]);
+  assert.equal(p.bonds.find((x) => x.id === 'self').status, 'invalid');
+  assert.equal(p.bonds.find((x) => x.id === 'self').reason, 'self-bond');
+  // Two-sided cycle alpha -> beta -> alpha: topology invalidates both.
+  const cycle = mk(['alpha', 'beta']);
+  pair(cycle.alpha, cycle.beta, 'ab', 'alpha', 'beta');
+  pair(cycle.beta, cycle.alpha, 'ba', 'beta', 'alpha');
+  p = projectTier15Bonds(Object.values(cycle));
+  assert.deepEqual(p.bonds.map((x) => [x.id, x.status, x.reason]), [['ab', 'invalid', 'leader-is-led'], ['ba', 'invalid', 'leader-is-led']]);
+  assert.deepEqual(p.workspaces.flatMap((w) => w.leads), []);
+  // Conflicting leaders for gamma: both candidates invalid, no arbitrary winner.
+  const conflict = mk(['alpha', 'beta', 'gamma']);
+  pair(conflict.alpha, conflict.gamma, 'ag', 'alpha', 'gamma');
+  pair(conflict.beta, conflict.gamma, 'bg', 'beta', 'gamma');
+  p = projectTier15Bonds(Object.values(conflict));
+  assert.equal(p.bonds.every((x) => x.status === 'invalid' && x.reason === 'conflicting-leaders'), true);
+  assert.equal(p.workspaces.find((w) => w.id === 'gamma').ledBy, null);
+  // One-level: alpha -> beta active; beta -> gamma refused because beta is itself led.
+  const chain = mk(['alpha', 'beta', 'gamma']);
+  pair(chain.alpha, chain.beta, 'ab', 'alpha', 'beta');
+  pair(chain.beta, chain.gamma, 'bg', 'beta', 'gamma');
+  p = projectTier15Bonds(Object.values(chain));
+  assert.equal(p.bonds.find((x) => x.id === 'ab').status, 'active');
+  assert.equal(p.bonds.find((x) => x.id === 'bg').status, 'invalid');
+  assert.equal(p.bonds.find((x) => x.id === 'bg').reason, 'leader-is-led');
+  assert.deepEqual(p.workspaces.find((w) => w.id === 'alpha').leads, ['beta']);
+  assert.deepEqual(p.workspaces.find((w) => w.id === 'beta').leads, []);
+  // Inconsistent direction records are integrity-invalid, not an active edge.
+  const mismatch = mk(['alpha', 'beta']);
+  mismatch.alpha.proposeBond({ bondId: 'ab', bySessionId: 'root-alpha', byDepth: 0, leaderWorkspaceId: 'alpha', ledWorkspaceId: 'beta' });
+  mismatch.beta.confirmBond({ bondId: 'ab', bySessionId: 'root-beta', byDepth: 0, leaderWorkspaceId: 'beta', ledWorkspaceId: 'alpha' });
+  p = projectTier15Bonds(Object.values(mismatch));
+  assert.equal(p.bonds[0].status, 'invalid');
+  assert.equal(p.bonds[0].reason, 'conflicting-bond-direction');
+  assert.deepEqual(p.workspaces.flatMap((w) => w.leads), []);
+  // Distinct durable workspace identities: same id at two roots refuses projection.
+  assert.throws(() => projectTier15Bonds([makeKernel(workspace('alpha')), makeKernel(workspace('alpha'))]), /Duplicate workspace identity/);
 });

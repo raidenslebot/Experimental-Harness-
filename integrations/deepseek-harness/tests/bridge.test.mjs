@@ -11,6 +11,7 @@ import {
   invokeHarnessAction, readPanel, readProject, runHarness,
 } from '../lib/harness.js';
 import { apply } from '../index.js';
+import { AuthorityKernel } from '../../../.harness/lead/authority.mjs';
 
 const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repository = path.resolve(packageDir, '..', '..');
@@ -86,7 +87,7 @@ test('the manifest is a complete installable DSH bundle with local resources', (
   assert.equal(manifest.engines.dsh, '^0.3.0-rc.5');
   assert.deepEqual(manifest.dsh.bundle, { patch: './cordis.patch.yml' });
   assert.equal(manifest.dsh.client.platform, 'web');
-  for (const relative of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'docs/DETAIL.md', 'locale/en.json', 'locale/zh.json', 'lib/harness.js', 'lib/authority.mjs']) {
+  for (const relative of ['index.js', 'client.js', 'cordis.patch.yml', 'icon.svg', 'docs/DETAIL.md', 'locale/en.json', 'locale/zh.json', 'lib/harness.js', 'lib/authority.mjs', 'lib/topology.mjs']) {
     assert.equal(fs.existsSync(path.join(packageDir, relative)), true, relative);
   }
   for (const locale of ['en', 'zh']) {
@@ -1120,5 +1121,50 @@ test('installable package carries its packaged authority kernel without a checko
   assert.equal(a.tools.length, 1);
   assert.equal(ctx.toolGuards[0]({ agent: a, name: 'harness_query' }), undefined);
   assert.match(ctx.sections.find((section) => section.name === 'agnostic-harness:authority').text({ agent: a }), /Status: VERIFIED/);
+  ctx.dispose();
+});
+
+test('roster snapshot tier15 projection follows pending, active and revoked authority bonds', async (t) => {
+  const rootA = fixture(t);
+  const rootB = fixture(t);
+  const idA = JSON.parse(fs.readFileSync(path.join(rootA, '.harness', 'project.json'), 'utf8')).id;
+  const idB = JSON.parse(fs.readFileSync(path.join(rootB, '.harness', 'project.json'), 'utf8')).id;
+  const ctx = new FakeContext();
+  apply(ctx, { namedRoster: false, peerWorkspaceRoots: [rootB] });
+  const rootAgent = agent('bond-root-a', rootA, { status: 'running' });
+  ctx.emit('agent/created', { agent: rootAgent, source: 'startup' });
+  const get = () => {
+    const res = response();
+    ctx.routes[0].handler({ method: 'GET', url: '/api/agnostic-harness/state?sessionId=bond-root-a' }, res);
+    assert.equal(res.status, 200);
+    return JSON.parse(res.body);
+  };
+  const section = ctx.sections.find((entry) => entry.name === 'agnostic-harness:authority');
+  const ka = new AuthorityKernel({ root: rootA });
+  const kb = new AuthorityKernel({ root: rootB });
+  ka.proposeBond({ bondId: 'bond-ab', bySessionId: 'bond-root-a', byDepth: 0, leaderWorkspaceId: idA, ledWorkspaceId: idB });
+  let payload = get();
+  let bond = payload.tier15.bonds.find((row) => row.id === 'bond-ab');
+  assert.equal(bond.status, 'pending');
+  assert.deepEqual(bond.missing, ['led']);
+  assert.deepEqual(payload.tier15.workspaces.find((w) => w.id === idA).leads, []);
+  assert.deepEqual(payload.tier15.workspaces.find((w) => w.id === idB).leads, []);
+  assert.equal(section.text({ agent: rootAgent }).includes('Active two-sided Tier 1.5 bonds'), false);
+  assert.match(section.text({ agent: rootAgent }), /Pending Tier 1\.5 bond proposals grant no cross-workspace authority or scope/);
+  kb.confirmBond({ bondId: 'bond-ab', bySessionId: 'bond-root-b', byDepth: 0, leaderWorkspaceId: idA, ledWorkspaceId: idB });
+  payload = get();
+  bond = payload.tier15.bonds.find((row) => row.id === 'bond-ab');
+  assert.equal(bond.status, 'active');
+  assert.deepEqual(payload.tier15.workspaces.find((w) => w.id === idA).leads, [idB]);
+  assert.equal(payload.tier15.workspaces.find((w) => w.id === idB).ledBy, idA);
+  assert.match(section.text({ agent: rootAgent }), new RegExp(`Active two-sided Tier 1\\.5 bonds extend this actor's effective verified scope to: workspace:${idB}`));
+  ka.revokeTier15Bond({ bondId: 'bond-ab', bySessionId: 'bond-root-a', byDepth: 0 });
+  payload = get();
+  bond = payload.tier15.bonds.find((row) => row.id === 'bond-ab');
+  assert.equal(bond.status, 'invalid');
+  assert.equal(bond.reason, 'revoked');
+  assert.deepEqual(payload.tier15.workspaces.find((w) => w.id === idA).leads, []);
+  assert.equal(payload.tier15.workspaces.find((w) => w.id === idB).ledBy, null);
+  assert.equal(section.text({ agent: rootAgent }).includes('Active two-sided Tier 1.5 bonds'), false);
   ctx.dispose();
 });
