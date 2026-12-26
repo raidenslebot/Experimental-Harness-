@@ -7,6 +7,7 @@
  * for the companion Client half. Nothing project-specific lives here.
  */
 import path from 'node:path';
+import fs from 'node:fs';
 import {
   BRIDGE_VERSION, addUsage, appendAttempt, appendToolCall, appendUsage, attemptsFile, emptyUsage, findHarnessRoot,
   harnessBrief, invokeHarnessAction, limitText, readPanel, readProject, runHarness, samePath, toolCallsFile,
@@ -15,7 +16,10 @@ import {
 import { applyDshAuthority } from './lib/authority.mjs';
 
 export const name = 'agnostic-harness-dsh-bridge';
-export const inject = ['systemPrompt', 'webServer', 'workingDirectory'];
+// The status route is optional (headless Hosts have no webServer). Requiring
+// it left the entire bridge pending: no prompt guidance, no query tool, no
+// accounting. Authority-only Hosts still get the full agent-side bridge.
+export const inject = ['systemPrompt', 'workingDirectory'];
 const HARNESS_ACTIONS = new Set(['now', 'pack', 'find', 'show', 'check', 'learn', 'balance', 'assign']);
 const emptyToolStats = () => ({ calls: 0, failed: 0, outputChars: 0, byAction: {} });
 function addToolEvent(stats, event) {
@@ -111,12 +115,14 @@ export function apply(ctx, config = {}) {
     now: typeof options.now === 'function' ? options.now : undefined,
     idFactory: typeof options.authorityIdFactory === 'function' ? options.authorityIdFactory : undefined,
     bondRoots: Array.isArray(options.peerWorkspaceRoots) ? options.peerWorkspaceRoots : [],
+    allowedRoots: allowed,
   });
 
   const warn = (...parts) => {
     try { ctx.logger?.warn?.('[agnostic-harness]', ...parts); } catch { /* logging must never break an Agent */ }
   };
-  const allowedRoot = (root) => allowed.length === 0 || allowed.some((p) => samePath(p, root));
+  const canonicalPath = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const allowedRoot = (root) => allowed.length === 0 || allowed.some((p) => samePath(p, root) || samePath(canonicalPath(p), canonicalPath(root)));
 
   function refreshNamed(root) {
     let slot = namedCache.get(root);
@@ -280,7 +286,11 @@ export function apply(ctx, config = {}) {
     try { cwd = ctx.workingDirectory?.get(agent.session); } catch (error) { warn('could not read the working directory', error); return undefined; }
     const root = findHarnessRoot(cwd);
     if (!root || !allowedRoot(root)) return undefined;
-    if (!authority.enforceable || authority.getVerdict(agent.id)?.status !== 'verified') return undefined;
+    if (!authority.enforceable) return undefined;
+    // Host event listeners are not an ordering contract. Resolve this Agent
+    // through the same authoritative kernel before deciding to attach.
+    const verdict = typeof authority.resolve === 'function' ? authority.resolve(agent) : authority.getVerdict(agent.id);
+    if (verdict?.status !== 'verified') return undefined;
     const project = readProject(root);
     if (!project) return undefined;
     let header = {};
@@ -403,7 +413,10 @@ export function apply(ctx, config = {}) {
     });
   }
 
-  ctx.effect(() => ctx.webServer.register({
+  let webServer;
+  try { webServer = typeof ctx.get === 'function' ? ctx.get('webServer') : undefined; } catch { /* not injected */ }
+  if (!webServer?.register) { try { if (ctx.webServer?.register) webServer = ctx.webServer; } catch { /* headless: no webServer injection */ } }
+  if (webServer?.register) ctx.effect(() => webServer.register({
     kind: 'exact', path: '/api/agnostic-harness/state', auth: 'required',
     handler(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }).end(); return; }

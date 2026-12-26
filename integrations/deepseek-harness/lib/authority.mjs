@@ -454,7 +454,7 @@ function headerEvidence(agent) {
  * Without the tools service's guard this returns enforceable:false and grants
  * nothing; it never substitutes prompt text for enforcement.
  */
-export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) {
+export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [], allowedRoots = [] } = {}) {
   const tools = typeof ctx?.get === 'function' ? ctx.get('tools') : undefined;
   if (!tools || typeof tools.guard !== 'function' || typeof ctx?.on !== 'function') {
     return Object.freeze({
@@ -464,6 +464,9 @@ export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) 
     });
   }
   const provider = 'dsh';
+  const canonicalRoot = (value) => { try { return fs.realpathSync.native(value); } catch { return path.resolve(value); } };
+  const restrictedRoots = (Array.isArray(allowedRoots) ? allowedRoots : []).filter((value) => typeof value === 'string' && value.trim()).map(canonicalRoot);
+  const outsideScope = (root) => restrictedRoots.length > 0 && !restrictedRoots.some((allowed) => allowed.toLowerCase() === canonicalRoot(root).toLowerCase());
   const kernels = new Map();
   const verdicts = new Map();
   const agents = new Map();
@@ -490,9 +493,18 @@ export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) 
     try { cwd = ctx.workingDirectory?.get?.(agent.session) ?? null; } catch { cwd = null; }
     const root = findWorkspaceRoot(cwd);
     let verdict;
-    if (!root) {
+    if (!root && cwd && outsideScope(cwd)) {
+      contexts.delete(sid);
+      verdict = { status: 'exempt', code: 'outside-authority-roots', reason: 'Session working directory is outside this bridge installation allowlist.', provider, sessionId: sid, depth: null, parentSession: null, workspace: null, actor: null };
+    } else if (!root) {
       contexts.delete(sid);
       verdict = { status: 'unverified', code: 'workspace-not-found', reason: 'No installed workspace project record owns this session origin.', provider, sessionId: sid, depth: null, parentSession: null, workspace: null, actor: null };
+    } else if (outsideScope(root)) {
+      // A shared Host can carry unrelated workspaces. When the bridge is scoped
+      // to explicit allowedRoots, sessions outside them are untouched: no
+      // authority denial, no role contract, and no attachment.
+      contexts.delete(sid);
+      verdict = { status: 'exempt', code: 'outside-authority-roots', reason: 'Session workspace is outside this bridge installation allowlist.', provider, sessionId: sid, depth: null, parentSession: null, workspace: null, actor: null };
     } else {
       const header = headerEvidence(agent);
       const kernel = kernelFor(root);
@@ -518,6 +530,7 @@ export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) 
     if (sid && exec.agent) resolveAgent(exec.agent);
     const verdict = sid ? verdicts.get(sid) : undefined;
     if (!verdict) return deny('AUTHORITY_UNVERIFIED', 'No authoritative actor resolution exists for this session.', sid);
+    if (verdict.status === 'exempt') return undefined;
     if (verdict.status !== 'verified') {
       return deny(verdict.status === 'mismatch' ? 'AUTHORITY_MISMATCH' : 'AUTHORITY_UNVERIFIED', `${verdict.code}: ${verdict.reason}`, sid);
     }
@@ -533,6 +546,7 @@ export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) 
       name: 'agnostic-harness:authority', order: 640, interpolate: false,
       text: ({ agent } = {}) => {
         const verdict = verdicts.get(agent?.id);
+        if (verdict?.status === 'exempt') return '';
         let text = authorityContract(verdict);
         if (verdict?.status === 'verified') {
           const projection = projectTier15Bonds([...kernels.values()]);
@@ -550,6 +564,9 @@ export function applyDshAuthority(ctx, { now, idFactory, bondRoots = [] } = {}) 
 
   const runtime = {
     enforceable: true,
+    // Let a Host integration resolve an Agent on demand at its own lifecycle
+    // boundary instead of depending on listener registration order.
+    resolve: (agent) => resolveAgent(agent),
     getVerdict: (sessionId) => verdicts.get(cleanSession(sessionId)) ?? null,
     getAgent: (sessionId) => agents.get(cleanSession(sessionId)) ?? null,
     assignment(sessionId) {
