@@ -1,0 +1,12 @@
+- insert:
+    - id: agnostic-harness-dsh-bridge
+      name: '@agnostic-harness/dsh-bridge'
+      config:
+        # Rollout guard: installing the plugin does not retrofit Agents that were
+        # already running. New and resumed Agents attach automatically.
+        attachExisting: false
+        # The running desktop profile is shared with other projects. While the
+        # bridge is on probation, attach only sessions working in this checkout.
+        # Remove allowedRoots (default []) to attach every project with .harness.
+        allowedRoots:
+          - C:/Games/Experimental Harness

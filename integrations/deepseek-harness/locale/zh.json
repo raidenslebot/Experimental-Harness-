@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agnostic Harness 桥接",
+    "description": "将 DeepSeek Harness 会话连接到项目的 Agnostic Harness：精简指导、受限查询工具、模型用量记录与实时状态栏。",
+    "detail": "docs/DETAIL.md"
+  }
+}

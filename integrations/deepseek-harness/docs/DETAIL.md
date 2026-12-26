@@ -1,0 +1,39 @@
+# Agnostic Harness bridge for DeepSeek Harness
+
+The bridge makes a DeepSeek Harness session a first-class citizen of the Agnostic Harness installed in its workspace. It is a thin, project-agnostic transport layer: every project-specific rule, index, lesson and piece of state remains owned by that project's `.harness`.
+
+## What it does
+
+- **Finds the workspace's Harness automatically.** On Agent creation it walks up from the DSH working directory to the nearest installed `.harness`. Projects without one, and paths outside an optional `allowedRoots` list, are left completely untouched.
+- **Adds bounded Harness guidance once.** Attached Agents receive a short, stable system-prompt section naming `harness_query` and when each action saves context. Non-attached Agents receive an empty section, so their prompt is unchanged.
+- **Gives the Agent a native, bounded query tool.** `harness_query` runs the project's own `h` CLI without a shell:
+  - `pack` — task-scoped names and facts already known to the Harness index, before broad file discovery.
+  - `find`, `show` — one verified lookup instead of dumping whole files.
+  - `check` — test a draft's paths, symbols and quotes against project files before reporting.
+  - `learn` — store one proven, reusable rule. The default scope is project-local `user`; `agnostic` is explicit.
+  - `now` — the handover for a new or resumed session.
+
+  Output is capped (12,000 characters by default) so a tool call cannot flood the context window.
+- **Accounts for every attached model call.** It wraps DSH's `llm/stream` waterfall, passes every chunk through unchanged, and records provider, model, purpose, finish reason, duration and token usage to `.harness/state/dsh-bridge/usage.jsonl`. No prompt or response text is recorded. A failure in accounting never alters model output.
+- **Shows live state in the composer dock.** For an attached session, a compact pill displays the Harness, project name, token total and cache-hit share. Pressing it opens the project goal, this session's model-call accounting and live Tier 1/2/3 activity from the Harness panel. It uses only DSH host theme tokens and registers English and Simplified Chinese text through the Client locale service.
+
+## Configuration
+
+The bundle inserts one row, `agnostic-harness-dsh-bridge`. Its config fields are:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `attachExisting` | `false` | Also attach Agents already alive when the plugin loads. The shipped patch keeps this off for safe rollout; new and resumed Agents attach automatically. |
+| `allowedRoots` | `[]` | Optional absolute project roots. Empty means every workspace with a valid `.harness`. |
+| `prompt` | `true` | Add the compact prompt guidance to attached Agents. |
+| `queryTool` | `true` | Register `harness_query` for attached Agents. |
+| `accounting` | `true` | Observe attached model calls and append usage records. |
+| `commandTimeoutMs` | `20000` | Limit on one `h` command. |
+| `maxOutputChars` | `12000` | Limit on the text one `harness_query` result may add to context. |
+| `nodeExecutable` | DSH's own executable | Runs `.harness/h.mjs` as Node (with `ELECTRON_RUN_AS_NODE=1` in Desktop). |
+
+## Verified scope and limits
+
+This first release is deliberately honest about its boundary. It supplies the deep transport surface — project discovery, Agent-scoped tools and prompt context, every model call observed, and live UI — on top of the existing Harness commands. It does **not** yet choose or override the model route, nor automatically reject an unchecked final answer. Those policies belong in the next layer and must be measured before they are enabled. The Harness's own existing rules continue to operate for Claude Code; DSH sessions get the bridge's native controls listed above.
+
+The package uses only Node built-ins and DSH extension points; it has no build step or third-party dependencies.

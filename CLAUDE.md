@@ -1,1 +1,1 @@
-Read `HANDOFF.md` first, then the top of `OPEN.md`. They hold the state of the work, how to test it and what comes next. Assume nothing from earlier conversations: what isn't in these files or in the code isn't known.
+Read `NEXT.md` first: it is the current takeover state and work queue. `HANDOFF.md` and `OPEN.md` preserve the earlier Claude handoff; where they disagree with `NEXT.md` or the code, the current state and measured evidence win. Assume nothing from earlier conversations: what isn't in these files or in the code isn't known.

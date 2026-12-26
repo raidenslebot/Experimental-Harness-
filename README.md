@@ -1,6 +1,8 @@
 # Agnostic Harness
 
-A harness for Claude Code that goes into any project and takes the lead there. One process per conversation answers in milliseconds: it knows the code, listens to every message of the human, remembers what was tried and learned, checks every claim against the files, leads named minds in slots with a bank behind them, paces the usage limit, and changes itself only when the change is measurably better.
+A shared kernel for tiered agent collaboration that goes into any project. It knows the code, listens to the human, remembers what was tried and learned, checks claims against files, organizes managers and workers across providers, and changes itself only when the change is measurably better. The aim is final quality equal to or above the strongest Tier-1 model at materially lower total cost.
+
+Claude Code uses its hooks and mods. DeepSeek Harness uses the native bridge in [`integrations/deepseek-harness/`](integrations/deepseek-harness/README.md). Current takeover state and measured work queue: [`NEXT.md`](NEXT.md).
 
 This branch is being built. `main` holds the last version that passed its tests.
 

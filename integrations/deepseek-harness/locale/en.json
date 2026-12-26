@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agnostic Harness bridge",
+    "description": "Connects DeepSeek Harness sessions to the project's Agnostic Harness: compact guidance, a bounded query tool, model accounting and a live status dock.",
+    "detail": "docs/DETAIL.md"
+  }
+}

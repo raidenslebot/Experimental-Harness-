@@ -1,0 +1,24 @@
+{
+  "name": "@agnostic-harness/dsh-bridge",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Connects every DeepSeek Harness session in a project carrying .harness to that project's Agnostic Harness: compact prompt guidance, a bounded harness_query tool, per-session model accounting and a live status dock.",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "dsh": "^0.3.0-rc.5" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": ["index.js", "client.js", "lib", "cordis.patch.yml", "locale/*.json", "docs", "icon.svg", "README.md"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": ["@deepseek-ai/dsh-client-ui-conversation", "@deepseek-ai/dsh-client-locale"]
+    }
+  }
+}
