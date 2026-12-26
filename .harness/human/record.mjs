@@ -3,6 +3,7 @@ import path from 'node:path';
 import { appendLine, kept, LEDGER, newId, now, plural, Problem, readJson, readLines, STATE, withLock, writeJson } from '../core/util.mjs';
 import { measure } from './signals.mjs';
 import { isTaskText, lake } from '../lead/lake.mjs';
+import { ensureRunner } from '../lead/lake-runner.mjs';
 
 export const DIR = path.join(LEDGER, 'human');
 const MESSAGES = path.join(DIR, 'messages.jsonl'), REVIEWS = path.join(DIR, 'reviews.jsonl'), HEARD = path.join(DIR, 'heard.jsonl'), WAITING = path.join(STATE, 'human-pending.json'), AROUND = path.join(STATE, 'human-around.json');
@@ -75,7 +76,10 @@ export function record(text, how = {}) {
     // repaired when the same message is seen again as a twin.
     const intake = (message) => {
       if (how.intake === false || isAutomatic(message.text) || !isTaskText(message.text)) return;
-      lake().submit({ text: message.text, source: 'human', at: message.at, dedupeKey: `human:${message.id}`, context: { humanMessageId: message.id, session: message.session || '', source: message.source } });
+      const l = lake();
+      l.submit({ text: message.text, source: 'human', at: message.at, dedupeKey: `human:${message.id}`, context: { humanMessageId: message.id, session: message.session || '', source: message.source } });
+      // Normal path: an enqueue starts the resident only when runtime policy has worker commands.
+      try { ensureRunner({ lake: l }); } catch { /* intake is already durable; a later enqueue or operator can start the runner */ }
     };
     if (twin) { intake(twin); return { message: twin, known: true, measured: measured(twin) }; }
     const r = row(text, { ...how, at }, new Set(messages().map((x) => x.id))); appendLine(MESSAGES, r.message); intake(r.message); show(); return r;

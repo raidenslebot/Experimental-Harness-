@@ -20,6 +20,7 @@ if (env.LAKE_PROOF_CRASH_MARKER && !fs.existsSync(env.LAKE_PROOF_CRASH_MARKER)) 
   process.stderr.write('simulated local worker crash on first attempt\n');
   process.exit(3);
 }
+if (env.LAKE_PROOF_SLEEP_MS) await new Promise((resolve) => setTimeout(resolve, Math.max(1, Number(env.LAKE_PROOF_SLEEP_MS))));
 if (env.LAKE_PROOF_ALWAYS_FAIL === '1') {
   process.stdout.write(JSON.stringify({ outcome: 'failed', error: 'observed local failure', usage: {} }) + '\n');
   process.exit(0);

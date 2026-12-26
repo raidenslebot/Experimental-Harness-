@@ -28,7 +28,7 @@ function setup(extra = {}) {
   fs.writeFileSync(path.join(lakeLedger, 'policy.json'), JSON.stringify(policy, null, 2));
   let clock = 1_800_000_000_000;
   const makeLake = () => new Lake({ stateDir: lakeState, ledgerDir: lakeLedger, now: () => clock });
-  return { dir, stateRoot, lakeState, ledgerRoot, lakeLedger, log, artifact, policy, lake: makeLake(), makeLake, advance(ms) { clock += ms; }, env: { ...process.env, HARNESS_HOME: path.join(repository, '.harness'), HARNESS_STATE: stateRoot, HARNESS_LEDGER: ledgerRoot, HARNESS_LIVE: 'work', HARNESS_QUIET: '1' } };
+  return { dir, stateRoot, lakeState, ledgerRoot, lakeLedger, log, artifact, policy, lake: makeLake(), makeLake, advance(ms) { clock += ms; }, env: { ...process.env, HARNESS_HOME: path.join(repository, '.harness'), HARNESS_STATE: stateRoot, HARNESS_LEDGER: ledgerRoot, HARNESS_LIVE: 'work', HARNESS_QUIET: '1', HARNESS_LAKE_AUTOSTART: '0' } };
 }
 function writeUsageLedgers(stateRoot) {
   fs.mkdirSync(path.join(stateRoot, 'dsh-bridge'), { recursive: true });
@@ -37,6 +37,17 @@ function writeUsageLedgers(stateRoot) {
   fs.appendFileSync(path.join(stateRoot, 'economy', 'attempts.jsonl'), JSON.stringify({ version: 1, id: 'A-proof', at: 1800000000000, sessionId: 'proof-session', provider: 'deepseek-account', model: 'proof-model', calls: 1, totalTokens: 1500, seats: [{ provider: 'deepseek-account', model: 'proof-model', calls: 1, inputTokens: 500, cacheReadTokens: 900, cacheWriteTokens: 0, outputTokens: 100, totalTokens: 1500 }] }) + '\n');
 }
 const lines = (file) => (fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : []);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const isAlive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function waitFor(check, timeout = 5000) {
+  const until = Date.now() + timeout;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > until) throw new Error('timed out waiting for condition');
+    await sleep(20);
+  }
+}
 
 test('human record hook -> durable item -> leased real child process -> economy usage -> completion -> compact brief; idle spends nothing', async () => {
   const t = setup({ workerEnv: { LAKE_PROOF_USAGE: JSON.stringify({ dshAttemptId: 'A-proof' }) } });
@@ -162,6 +173,82 @@ test('h lake run is a real CLI dispatcher entrypoint over the same durable lake 
   assert.equal(run.status, 0, run.stderr || run.stdout);
   const idle = JSON.parse(run.stdout.trim());
   assert.equal(idle.spawned, 0); assert.equal(idle.handled.length, 0); assert.equal(lines(t.log).length, 1, 'second CLI drain is idle and spawns no process');
+});
+
+test('resident auto-starts from the human record hook, drains arrivals, idles with zero spawn/events/spend, stops cleanly and restarts on next arrival', async () => {
+  const t = setup({ policy: { runner: { pollMs: 20, idleMs: 250 } } });
+  const env = { ...t.env, HARNESS_LAKE_AUTOSTART: '1' };
+  const recordChild = (message) => {
+    const code = `import('./.harness/human/record.mjs').then((m) => { const r = m.record(${JSON.stringify(message)}, { source: 'live' }); console.log('PID=' + process.pid + ';MSG=' + r.message.id); })`;
+    const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { cwd: repository, env, encoding: 'utf8', timeout: 30000 });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    const match = /PID=(\d+);MSG=(M-\S+)/.exec(r.stdout.trim()); assert.ok(match, r.stdout);
+    return { pid: Number(match[1]), messageId: match[2] };
+  };
+  const runnerLog = path.join(t.lakeState, 'runner.log');
+  const lockFile = path.join(t.lakeState, 'lake-runner.lock');
+  const first = recordChild('P0 Resident auto dispatched artifact [domain:core]');
+  const worker1 = await waitFor(() => lines(t.log)[0]);
+  await waitFor(() => t.lake.report().items.completed === 1);
+  assert.notEqual(worker1.pid, first.pid, 'worker is not the record-hook process');
+  assert.notEqual(worker1.runnerPid, first.pid, 'resident consumer is a separate background process');
+  assert.equal(worker1.owner, 'core-worker');
+  assert.match(fs.readFileSync(t.artifact, 'utf8'), /by core-worker in pid/);
+  const stopped = await waitFor(() => lines(runnerLog).find((e) => e.event === 'stop' && e.pid === worker1.runnerPid));
+  assert.equal(stopped.reason, 'idle-timeout'); assert.equal(stopped.handled, 1);
+  assert.equal(lines(runnerLog).filter((e) => e.event === 'start' && e.pid === worker1.runnerPid).length, 1, 'single runner instance for the burst');
+  assert.equal(fs.existsSync(lockFile), false, 'lock released on clean stop');
+  const idleReport = t.lake.report();
+  await sleep(350);
+  assert.equal(lines(t.log).length, 1, 'resident idle period spawned no worker');
+  assert.equal(t.lake.report().events, idleReport.events, 'idle resident wrote no leases/results');
+  assert.deepEqual(t.lake.report().spend, idleReport.spend, 'idle resident spends zero tokens/USD');
+  assert.equal(lines(runnerLog).filter((e) => e.event === 'start').length, 1);
+  const second = recordChild('P1 Second human arrival after idle stop [domain:core]');
+  const worker2 = await waitFor(() => lines(t.log)[1]);
+  await waitFor(() => t.lake.report().items.completed === 2);
+  assert.notEqual(worker2.pid, worker1.pid); assert.notEqual(worker2.runnerPid, first.pid); assert.notEqual(worker2.runnerPid, second.pid);
+  await waitFor(() => lines(runnerLog).filter((e) => e.event === 'stop').length === 2);
+  assert.equal(lines(runnerLog).filter((e) => e.event === 'start').length, 2);
+  assert.equal(lines(t.log).length, 2);
+  assert.equal(fs.existsSync(lockFile), false);
+});
+
+test('runner timeout kills the real child, records failure against item and does not spin retries past bound', async () => {
+  const t = setup({ timeoutMs: 120, workerEnv: { LAKE_PROOF_SLEEP_MS: '5000' }, policy: { maxAttempts: 1 } });
+  t.lake.submit({ text: 'P1 Timed-out mechanical task [domain:core]', source: 'human' });
+  const started = Date.now();
+  const runner = new LakeRunner({ lake: t.lake, priceList: PRICE });
+  const result = await runner.runOnce();
+  assert.ok(Date.now() - started < 3000, 'timeout is enforced promptly');
+  assert.equal(result.spawned, 1); assert.equal(result.handled.length, 1); assert.equal(result.handled[0].status, 'failed'); assert.equal(result.waiting, 'idle');
+  const workers = lines(t.log); assert.equal(workers.length, 1); assert.equal(isAlive(workers[0].pid), false, 'timed-out child process is dead');
+  const report = t.lake.report();
+  const item = [...t.lake.snapshot().items.values()][0];
+  assert.equal(item.status, 'failed'); assert.equal(item.failures, 1); assert.match(item.lastError, /timed out/);
+  assert.equal(report.items.failed, 1); assert.equal(report.items.running, 0); assert.equal(report.items.queued, 0); assert.equal(report.spend.usdUnknownResults, 1); assert.equal(report.spend.actualUsdKnown, 0); assert.equal(report.spend.estimatedUsd, 0.05);
+});
+
+test('cancellation of running work kills the real child, releases the lease, records cancelled and never retries', async () => {
+  const t = setup({ workerEnv: { LAKE_PROOF_SLEEP_MS: '5000' }, policy: { maxAttempts: 2 } });
+  t.lake.submit({ text: 'P1 Cancel this running mechanical task [domain:core]', source: 'human' });
+  const runner = new LakeRunner({ lake: t.lake, priceList: PRICE });
+  const run = runner.runOnce();
+  const worker = await waitFor(() => lines(t.log)[0]);
+  const cancelled = runner.cancel(worker.itemId, { reason: 'test cancellation while running' });
+  assert.equal(cancelled.status, 'cancelled');
+  const result = await run;
+  assert.equal(result.handled.length, 1); assert.equal(result.handled[0].status, 'cancelled');
+  assert.equal(result.spawned, 1); assert.equal(result.waiting, 'idle');
+  await waitFor(() => !isAlive(worker.pid));
+  assert.equal(lines(t.log).length, 1, 'cancelled work is not retried or respawned');
+  const report = t.lake.report();
+  assert.equal(report.items.cancelled, 1); assert.equal(report.items.failed, 0); assert.equal(report.items.completed, 0); assert.equal(report.items.running, 0); assert.equal(report.items.queued, 0);
+  assert.equal(report.retries, 0); assert.equal(report.spend.estimatedUsd, 0.05); assert.equal(report.spend.actualUsdKnown, 0); assert.equal(report.spend.usdUnknownResults, 1); assert.equal(report.spend.chargedUsd, 0.05);
+  const events = fs.readFileSync(path.join(t.lakeState, 'events.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(events.filter((e) => e.type === 'cancel').length, 1);
+  assert.equal(events.filter((e) => e.type === 'result').length, 0, 'cancel releases lease without fabricating a worker result');
+  assert.match(t.lake.brief(), /cancelled 1/);
 });
 
 test('production generic core sources contain no project names; runtime catalog supplies real owners as data', (ctx) => {

@@ -32,13 +32,14 @@ const tier1 = () => {
 
 export const commands = {
   // The lake: durable intake, deterministic ownership routing and zero-token waiting
-  lake: { use: 'lake submit "<raw>" [--key id] [--source human] [--workspace id] [--domain name] | lake run [--json] | lake tick [--worker name] [--json] | lake complete <lease> --evidence "..." [--usd n] [--tokens n] [--quality n] | lake fail <lease> "<reason>" [--usd n] [--tokens n] | lake decide <W-id> "<decision>" | lake report [--json] | lake brief', flags: ['json'], run: async (a) => {
+  lake: { use: 'lake submit "<raw>" [--key id] [--source human] [--workspace id] [--domain name] | lake serve [--json] | lake stop | lake cancel <W-id|lease> "<reason>" | lake run [--json] | lake tick [--worker name] [--json] | lake complete <lease> --evidence "..." [--usd n] [--tokens n] [--quality n] | lake fail <lease> "<reason>" [--usd n] [--tokens n] | lake decide <W-id> "<decision>" | lake report [--json] | lake brief', flags: ['json'], run: async (a) => {
     const m = await part('lake'), action = a._[0];
     const num = (v) => (v === undefined || v === null || v === '' || v === true ? undefined : Number(v));
     const evidence = () => (a.evidence !== undefined && a.evidence !== true ? String(a.evidence) : said(a, 2));
     if (action === 'submit') {
       const text = said(a, 1) || await given(); if (!text.trim()) throw new Problem('Give the raw human words as the argument or through stdin.');
       const r = m.submit({ text, source: a.source || 'human', dedupeKey: a.key === true ? undefined : a.key, context: { ...(a.workspace && a.workspace !== true ? { workspace: a.workspace } : {}), ...(a.domain && a.domain !== true ? { domain: a.domain } : {}) } });
+      try { (await part('lakeRunner')).ensureRunner({ lake: m.lake() }); } catch { /* durable intake already succeeded */ }
       return `Lake ${r.duplicate ? 'already holds' : 'recorded'} ${r.submission.id} at ${r.submission.at} from ${r.submission.source}; raw words, seq ${r.submission.seq}.`;
     }
     if (action === 'tick') {
@@ -53,6 +54,9 @@ export const commands = {
       return `${r.outcome} recorded against ${r.itemId} (attempt ${r.attempt}); item is ${r.status}.`;
     }
     if (action === 'decide') { const id = a._[1]; const decision = said(a, 2); if (!id || !decision) throw new Problem('lake decide needs a work item id and the decision.'); const r = m.decide(id, decision, { by: 'human' }); return `Authority decision recorded for ${r.itemId}; item is ${r.status}.`; }
+    if (action === 'serve') { const r = await (await part('lakeRunner')).serve({ lake: m.lake() }); return JSON.stringify(r); }
+    if (action === 'stop') { const r = (await part('lakeRunner')).stopResident({ lake: m.lake() }); return `Lake resident stop requested (${r.file}).`; }
+    if (action === 'cancel') { const id = a._[1]; if (!id) throw new Problem('lake cancel needs a work item id or active lease id.'); const r = m.lake().cancel(id, { by: 'human', reason: said(a, 2) || 'cancelled by human' }); return `Cancelled ${r.itemId}${r.already ? ' (already terminal)' : ''}.`; }
     if (action === 'run') {
       const r = await (await part('lakeRunner')).runOnce();
       if (a.json) return JSON.stringify(r);

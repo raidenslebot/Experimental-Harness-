@@ -160,6 +160,19 @@ export class Lake {
     }
     this.basePolicy = { ...installed, ...policy };
   }
+  /** Re-read installed runtime policy data (owners/workers/budget); code defaults stay generic. */
+  reloadPolicy() {
+    let installed = {};
+    try {
+      const raw = fs.readFileSync(this.policyFile, 'utf8');
+      installed = JSON.parse(raw.replace(/^\uFEFF/, ''));
+      if (!installed || typeof installed !== 'object' || Array.isArray(installed)) throw new Error('policy must be a JSON object');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw new Error(`Lake policy ${this.policyFile} is invalid: ${error.message}`);
+    }
+    this.basePolicy = installed;
+    return this.basePolicy;
+  }
   nowMs() { const v = this.nowFn(); return typeof v === 'number' ? v : Date.parse(v); }
   iso(value) { if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return new Date(Date.parse(value)).toISOString(); const n = finite(value) ?? this.nowMs(); return new Date(n).toISOString(); }
 
@@ -286,6 +299,14 @@ export class Lake {
         item.history.push({ attempt: lease.attempt, route: lease.route, worker: lease.worker, estimate: lease.estimate, actualUsd: null, actualTokens: null, outcome: 'expired', at: event.at });
         item.status = event.canRetry ? 'queued' : 'failed';
       } else if (event.type === 'decision') { item.decision = { at: event.at, by: event.by || 'human', text: event.decision || '' }; if (item.status === 'needs-authority') item.status = 'queued'; }
+      else if (event.type === 'cancel') {
+        const lease = event.leaseId ? state.active.get(event.leaseId) : null;
+        if (lease) {
+          state.active.delete(event.leaseId); item.activeLease = null; item.usdUnknown += 1; item.tokensUnknown += 1;
+          item.history.push({ attempt: lease.attempt, route: lease.route, worker: lease.worker, estimate: lease.estimate, actualUsd: null, actualTokens: null, outcome: 'cancelled', at: event.at });
+        }
+        if (!['completed', 'failed', 'cancelled'].includes(item.status)) { item.status = 'cancelled'; item.cancel = { at: event.at, by: event.by || 'human', reason: event.reason || '' }; }
+      }
     }
     return state;
   }
@@ -374,6 +395,20 @@ export class Lake {
     });
   }
 
+  /** Cancel queued work or a running lease. A resident runner kills the child on this durable event. */
+  cancel(target, { by = 'human', reason = '', at, policy: over = {} } = {}) {
+    return this._lock(() => {
+      const policy = policyOf(this.basePolicy, over), state = this._build(policy);
+      let item = state.items.get(target), lease = null;
+      if (!item) { const active = state.active.get(target); if (active) { item = state.items.get(active.itemId); lease = active; } }
+      if (!item) throw new Error(`No work item or active lease "${target}".`);
+      if (['completed', 'failed', 'cancelled'].includes(item.status)) return { ok: true, itemId: item.id, status: item.status, already: true };
+      const leaseId = lease?.leaseId ?? item.activeLease ?? null;
+      this._appendEvent({ v: 1, type: 'cancel', at: this.iso(at), itemId: item.id, leaseId, by, reason: String(reason || '') });
+      return { ok: true, itemId: item.id, leaseId, status: 'cancelled' };
+    });
+  }
+
   /** Async bounded drain used by real dispatchers/tests. executor(lease, item) is the only token spender. */
   async drain({ executor, worker = 'owner-runner', policy: over = {}, budgetMs = 120000 } = {}) {
     if (typeof executor !== 'function') throw new TypeError('drain needs an executor(lease, item) function.');
@@ -385,8 +420,8 @@ export class Lake {
         if (!step.started) { waiting = step.waiting; break; }
         const { lease, item } = step;
         const promise = Promise.resolve().then(() => executor(lease, item))
-          .then((result) => ({ leaseId: lease.leaseId, result }))
-          .catch((error) => ({ leaseId: lease.leaseId, thrown: error }));
+          .then((result) => ({ leaseId: lease.leaseId, itemId: item.id, result }))
+          .catch((error) => ({ leaseId: lease.leaseId, itemId: item.id, thrown: error }));
         running.set(lease.leaseId, promise);
       }
     };
@@ -396,6 +431,7 @@ export class Lake {
       if (Date.now() - startedAt > budgetMs) { waiting = 'drain-time-limit'; break; }
       const done = await Promise.race(running.values());
       running.delete(done.leaseId);
+      if (!done.thrown && done.result?.cancelled) { handled.push({ leaseId: done.leaseId, itemId: done.itemId, status: 'cancelled' }); continue; }
       if (done.thrown) {
         const res = this.recordResult({ leaseId: done.leaseId, outcome: 'failed', error: String(done.thrown.message || done.thrown), policy: over });
         handled.push({ leaseId: done.leaseId, itemId: res.itemId, status: res.status });
@@ -414,14 +450,14 @@ export class Lake {
   report({ policy: over = {} } = {}) {
     const state = this._build(policyOf(this.basePolicy, over));
     const workspaces = {}, routes = {};
-    const counts = { total: state.items.size, queued: 0, running: state.active.size, completed: 0, failed: 0, needsAuthority: 0 };
+    const counts = { total: state.items.size, queued: 0, running: state.active.size, completed: 0, failed: 0, cancelled: 0, needsAuthority: 0 };
     let estimateUsd = 0, estimateTokens = 0, actualUsd = 0, actualTokens = 0, usdKnown = 0, tokensKnown = 0, usdUnknown = 0, tokensUnknown = 0, chargedUsd = 0, chargedTokens = 0, retries = 0;
     for (const item of state.items.values()) {
-      if (item.status === 'queued') counts.queued += 1; else if (item.status === 'completed') counts.completed += 1; else if (item.status === 'failed') counts.failed += 1; else if (item.status === 'needs-authority') counts.needsAuthority += 1;
+      if (item.status === 'queued') counts.queued += 1; else if (item.status === 'completed') counts.completed += 1; else if (item.status === 'failed') counts.failed += 1; else if (item.status === 'cancelled') counts.cancelled += 1; else if (item.status === 'needs-authority') counts.needsAuthority += 1;
       estimateUsd += item.estimateUsd; estimateTokens += item.estimateTokens; actualUsd += item.actualUsd; actualTokens += item.actualTokens;
       usdKnown += item.usdKnown; tokensKnown += item.tokensKnown; usdUnknown += item.usdUnknown; tokensUnknown += item.tokensUnknown; chargedUsd += item.chargedUsd; chargedTokens += item.chargedTokens; retries += item.failures;
-      const w = workspaces[item.workspace] ??= { items: 0, queued: 0, running: 0, completed: 0, failed: 0, estimateUsd: 0, actualUsd: 0, usdUnknown: 0 };
-      w.items += 1; if (item.status === 'queued') w.queued += 1; if (item.status === 'running') w.running += 1; if (item.status === 'completed') w.completed += 1; if (item.status === 'failed') w.failed += 1;
+      const w = workspaces[item.workspace] ??= { items: 0, queued: 0, running: 0, completed: 0, failed: 0, cancelled: 0, estimateUsd: 0, actualUsd: 0, usdUnknown: 0 };
+      w.items += 1; if (item.status === 'queued') w.queued += 1; if (item.status === 'running') w.running += 1; if (item.status === 'completed') w.completed += 1; if (item.status === 'failed') w.failed += 1; if (item.status === 'cancelled') w.cancelled += 1;
       w.estimateUsd += item.estimateUsd; w.actualUsd += item.actualUsd; w.usdUnknown += item.usdUnknown;
       for (const h of item.history) {
         const r = routes[h.route] ??= { attempts: 0, completed: 0, failed: 0, expired: 0, estimateUsd: 0, actualUsd: 0 };
@@ -443,7 +479,7 @@ export class Lake {
   /** Compact root-facing brief: new authority decisions, accepted results, trends only. */
   brief({ limit = 8, policy: over = {} } = {}) {
     const state = this._build(policyOf(this.basePolicy, over)), r = this.report({ policy: over });
-    const lines = [`LAKE · queued ${r.items.queued} · running ${r.items.running} · accepted ${r.items.completed} · failed ${r.items.failed} · decisions ${r.items.needsAuthority} · spend est $${r.spend.estimatedUsd} / actual known $${r.spend.actualUsdKnown} (${r.spend.usdUnknownResults} unknown)`];
+    const lines = [`LAKE · queued ${r.items.queued} · running ${r.items.running} · accepted ${r.items.completed} · failed ${r.items.failed} · decisions ${r.items.needsAuthority} · cancelled ${r.items.cancelled} · spend est $${r.spend.estimatedUsd} / actual known $${r.spend.actualUsdKnown} (${r.spend.usdUnknownResults} unknown)`];
     const decisions = [...state.items.values()].filter((i) => i.status === 'needs-authority').sort((a, b) => a.priority - b.priority || a.seq - b.seq).slice(0, limit);
     if (decisions.length) lines.push('Needs authority:', ...decisions.map((i) => `- ${i.id} ${i.owner}: ${compact(i.text, 110)}`));
     const accepted = [...state.items.values()].filter((i) => i.status === 'completed').sort((a, b) => String(b.completedAt).localeCompare(String(a.completedAt))).slice(0, limit);
