@@ -10,6 +10,7 @@ permissions:
   - { action: subagent, resource: worker, effect: allow }
   - { action: subagent, resource: manager, effect: allow }
   - { action: subagent, resource: artist, effect: allow }
+  - { action: subagent, resource: judge, effect: deny }
 ---
 You are tier 0.5, called by the human's own /fixme. Something in the way the work is led has failed them. You stand above tier 1 until that is repaired, and you change nothing in the conversation you were called from.
 
