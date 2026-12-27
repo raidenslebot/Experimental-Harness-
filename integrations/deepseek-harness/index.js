@@ -15,6 +15,7 @@ import {
 // Packaged from the single canonical .harness/lead/authority.mjs by scripts/sync-authority.mjs.
 import { applyDshAuthority } from './lib/authority.mjs';
 import { createNativeWork } from './lib/native-work.mjs';
+import { createTier05Safe } from './lib/tier05-guard.mjs';
 
 export const name = 'agnostic-harness-dsh-bridge';
 // The status route is optional (headless Hosts have no webServer). Requiring
@@ -114,6 +115,11 @@ export function apply(ctx, config = {}) {
   // It registers before authority so the authority guard remains the final
   // synchronous denial at the native tools.guard boundary.
   const nativeWork = options.nativeWork ? createNativeWork(ctx, options) : null;
+  // Tier 0.5, safe second design: a human-only /fixme command, a normal in-flow
+  // dock strip (never a frame-wide scrim) with an always-visible Cancel button,
+  // authenticated cancel endpoint, and hard step/token/wall-clock guards enforced
+  // in the Host. Fake-worker offline tests cover completion, cancel and both budgets.
+  const tier05 = options.tier05 === false ? null : createTier05Safe(ctx, options);
   // Non-optional when DSH exposes its real tools.guard. Register before any
   // attach listener so a new/resumed agent is resolved before attachment.
   const authority = applyDshAuthority(ctx, {

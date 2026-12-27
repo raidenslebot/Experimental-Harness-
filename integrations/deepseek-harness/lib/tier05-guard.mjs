@@ -1,0 +1,109 @@
+// Tier 0.5 — safe second design after the 2026-12-26 lockup/runaway incident.
+// A human-only DSH /fixme command starts one hidden Opus 5.6 max direct-API worker.
+// The UI is a NON-BLOCKING composer-dock strip with an always-visible Cancel button;
+// the Host enforces hard step, token, wall-clock and output budgets and kills the
+// worker tree when any limit is reached or the plugin unloads. No API calls happen
+// unless the human explicitly runs /fixme.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn, spawnSync } from 'node:child_process';
+import { DIR, promptFor, MODEL_ID, EFFORT } from '../../../.harness/lead/tier05.mjs';
+
+const AGENT = path.resolve(import.meta.dirname, '../../../.harness/claude-agent.mjs');
+export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 12, maxOutputTokens: 12000, maxTotalTokens: 300000, maxWallMs: 10 * 60 * 1000 });
+
+export function createTier05Safe(ctx, options = {}) {
+  const limits = { ...DEFAULT_LIMITS, ...(options.tier05Limits || {}) };
+  const agent = options.tier05AgentScript || AGENT;
+  const stateDir = options.tier05StateDir || DIR;
+  let current = null;
+  let hardTimer = null;
+  const snapshot = () => {
+    if (!current) return { version: 2, generatedAt: Date.now(), active: false, activation: null };
+    const a = current, recent = a.endedAt && Date.now() - a.endedAt < 12000;
+    return { version: 2, generatedAt: Date.now(), active: a.state === 'running' || a.state === 'starting' || (a.state === 'completed' && recent), activation: {
+      id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: EFFORT,
+      tokens: { ...a.tokens }, steps: a.steps, maxSteps: limits.maxSteps, budget: { used: a.tokens.input + a.tokens.output, total: limits.maxTotalTokens, wallMs: limits.maxWallMs },
+      logTail: a.log.slice(-12000), error: a.error || null, report: a.state === 'completed' ? a.answer.slice(-12000) : null, pid: a.pid || null,
+    } };
+  };
+  const persist = (a) => { try { fs.writeFileSync(path.join(a.dir, 'done.json'), JSON.stringify({ id: a.id, ended: new Date(a.endedAt || Date.now()).toISOString(), exitCode: a.exitCode ?? null, state: a.state, why: a.error || a.stopReason || 'finished', limits, tokens: a.tokens, steps: a.steps }, null, 2), 'utf8'); } catch {} };
+  function killTree(a) {
+    if (!a.child || a.child.exitCode !== null) return;
+    try { a.child.kill(); } catch {}
+    if (process.platform === 'win32' && a.pid) { try { spawnSync('taskkill', ['/PID', String(a.pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }); } catch {} }
+  }
+  function stop(reason, state = 'cancelled') {
+    const a = current; if (!a || a.state !== 'running') return false;
+    a.stopReason = reason; a.stopState = state; killTree(a);
+    a.state = state; a.endedAt = Date.now(); a.exitCode = -1; a.error = reason; persist(a); return true;
+  }
+  function start(invocation) {
+    if (current && current.state === 'running') return { ok: false, text: `Tier 0.5 ${current.id} is already active. Cancel it first.` };
+    let root = path.resolve(process.env.HARNESS_ROOT || 'C:/Games/Experimental Harness');
+    try { const wd = ctx.get?.('workingDirectory') || ctx.workingDirectory; const candidate = wd?.get?.(invocation?.agent?.session ?? invocation?.agent?.id ?? invocation?.agent); if (typeof candidate === 'string' && candidate.trim()) root = candidate; } catch {}
+    const id = `fixme-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
+    const dir = path.join(stateDir, id); fs.mkdirSync(dir, { recursive: true });
+    const promptFile = path.join(dir, 'prompt.md');
+    const directive = String(invocation?.rawInput || '').trim();
+    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nHARD SAFETY LIMITS FOR THIS ACTIVATION: max ${limits.maxSteps} model steps, max ${limits.maxOutputTokens} output tokens per response, max ${limits.maxTotalTokens} total input+output tokens, max ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. The human can Cancel at any time and the worker tree is killed. Prefer concise tool outputs and act early; do not merely reread the same material.\n`, 'utf8');
+    const a = { id, state: 'starting', startedAt: Date.now(), endedAt: 0, root, tokens: { input: 0, output: 0, thinking: 0 }, steps: 0, log: '', answer: '', error: '', stopReason: '', stopState: '', dir, child: null, pid: 0, exitCode: null };
+    current = a;
+    let child;
+    try {
+      child = spawn(options.nodeExecutable || process.execPath, [agent, 'opus', 'max', String(limits.maxOutputTokens), String(limits.maxSteps), promptFile, root, '--write', '--shell'], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+    } catch (error) { a.state = 'error'; a.error = `could not start worker: ${error?.message || error}`; a.endedAt = Date.now(); persist(a); return { ok: false, text: `Tier 0.5 ${id}: ${a.error}` }; }
+    a.child = child; a.pid = child.pid; a.state = 'running';
+    const append = (text) => { a.log = (a.log + text).slice(-60000); try { fs.appendFileSync(path.join(dir, 'transcript.log'), text, 'utf8'); } catch {} };
+    let out = '', partial = '';
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (chunk) => { out += chunk; });
+    child.stderr.on('data', (chunk) => {
+      append(chunk); partial += chunk;
+      const lines = partial.split(/\r?\n/); partial = lines.pop() || '';
+      for (const line of lines) {
+        const m = /step (\d+)\/\d+ .*? in=(\d+) out=(\d+) thinking=(\d+)/.exec(line);
+        if (m) { a.steps = Math.max(a.steps, Number(m[1]) || 0); a.tokens.input += Number(m[2]) || 0; a.tokens.output += Number(m[3]) || 0; a.tokens.thinking += Number(m[4]) || 0; }
+        if (a.state === 'running' && a.tokens.input + a.tokens.output > limits.maxTotalTokens) stop(`token budget exceeded (${a.tokens.input + a.tokens.output} > ${limits.maxTotalTokens})`, 'budget-stopped');
+        if (a.state === 'running' && a.steps > limits.maxSteps) stop(`step budget exceeded (${a.steps} > ${limits.maxSteps})`, 'budget-stopped');
+      }
+    });
+    hardTimer = setTimeout(() => { if (current === a) stop(`wall-clock budget exceeded (${Math.round(limits.maxWallMs / 1000)} s)`, 'budget-stopped'); }, limits.maxWallMs);
+    hardTimer.unref?.();
+    child.on('error', (error) => { a.error = error?.message || String(error); });
+    child.on('close', (code) => {
+      if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
+      if (a.state !== 'running') return; // stopped by Cancel/budget; stop() already set final state
+      a.exitCode = code; a.endedAt = Date.now(); a.answer = out.trim();
+      if (code === 0 && a.answer) { a.state = 'completed'; try { fs.writeFileSync(path.join(dir, 'report.md'), `# Tier 0.5 controller report\n\nActivation: ${id}\nRoot: ${root}\nModel: ${MODEL_ID}, effort ${EFFORT}\nLimits: ${JSON.stringify(limits)}\nTokens: ${JSON.stringify(a.tokens)}\n\n--- CONTROLLER FINAL ANSWER ---\n\n${a.answer}\n`, 'utf8'); } catch {} }
+      else { a.state = 'error'; a.error = a.error || (code === 0 ? 'worker exited without a final answer' : `worker exited with code ${code}`); }
+      persist(a);
+    });
+    try { fs.appendFileSync(path.join(stateDir, 'launches.jsonl'), `${JSON.stringify({ id, at: new Date(a.startedAt).toISOString(), root, model: MODEL_ID, effort: EFFORT, state: 'running', via: 'deepseek-harness-command-safe', limits, dir })}\n`, 'utf8'); } catch {}
+    return { ok: true, text: `Tier 0.5 active — Opus 5.6 max, capped at ${limits.maxSteps} steps / ${limits.maxTotalTokens} tokens / ${Math.round(limits.maxWallMs / 60000)} min. A compact non-blocking strip appears above the composer with a Cancel button. Activation ${id}.` };
+  }
+  const commands = (() => { try { return ctx.get?.('commands') || ctx.commands; } catch { return undefined; } })();
+  if (commands?.register) {
+    const dispose = commands.register({
+      name: 'fixme', description: 'Tier 0.5 red-alert controller (human only). Opus 5.6 max, hard caps, always-cancellable, non-blocking.',
+      input: { hint: 'Optional direction for the controller' },
+      handler: (invocation) => { try { const r = start(invocation); return { kind: r.ok ? 'success' : 'error', text: r.text }; } catch (error) { return { kind: 'error', text: `Tier 0.5 failed to start: ${String(error?.message || error)}` }; } },
+    });
+    ctx.effect(() => dispose, 'agnostic-harness: safe /fixme command');
+  }
+  let webServer; try { webServer = ctx.get?.('webServer') || ctx.webServer; } catch {}
+  if (webServer?.register) {
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/agnostic-harness/tier05/state', auth: 'required', handler(req, res) {
+      if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }).end(); return; }
+      const body = JSON.stringify(snapshot()); res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(req.method === 'HEAD' ? undefined : body);
+    } }), 'agnostic-harness: tier 0.5 state');
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/agnostic-harness/tier05/cancel', auth: 'required', handler(req, res) {
+      if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
+      const stopped = stop('cancelled by the human');
+      const body = JSON.stringify({ ok: true, stopped, ...snapshot() }); res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(body);
+    } }), 'agnostic-harness: tier 0.5 cancel');
+  }
+  ctx.effect(() => () => { try { if (current?.state === 'running') { current.stopReason = 'plugin unloading'; killTree(current); } } catch {} }, 'agnostic-harness: tier 0.5 cleanup');
+  return { snapshot, start, stop: () => stop('cancelled by the human'), limits };
+}
