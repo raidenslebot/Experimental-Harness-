@@ -3,6 +3,9 @@
   // Claude is for quality control and for what is seen. Everything else runs on DeepSeek.
   "model": "deepseek/deepseek-flash",
   // Condense at 60 % of the window: 600,000 of 1,000,000.
+  // More than this of a tool result goes to a file; the conversation gets its beginning and the path. Leave max_lines alone:
+  // it stands in a tool description, and changing that makes every open Claude conversation pay its history again.
+  "tool_output": { "max_bytes": 8000 },
   "compaction": { "auto": true, "buffer": "40%", "keep": { "tokens": 24000 } },
   "agents": {
     "title": { "model": "deepseek/deepseek-flash#low" },

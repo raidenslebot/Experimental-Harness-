@@ -1,7 +1,7 @@
 ---
 description: Leads one goal with several parts to its end, with workers of its own. Never for anything visual.
 mode: subagent
-model: deepseek/deepseek-flash#max
+model: deepseek/deepseek-flash#high
 permissions:
   - { action: subagent, resource: "*", effect: deny }
   - { action: subagent, resource: scout, effect: allow }

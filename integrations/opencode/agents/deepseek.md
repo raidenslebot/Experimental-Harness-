@@ -1,7 +1,7 @@
 ---
 description: Hands-on worker at the lowest price, for long tasks with many steps. Changes code to a clear brief, runs tests, digs through logs. Give it goal, files, limits and the check that proves it. Never for anything visual.
 mode: subagent
-model: deepseek/deepseek-flash#high
+model: deepseek/deepseek-flash#low
 permissions:
   - { action: subagent, resource: "*", effect: deny }
   - { action: subagent, resource: judge, effect: allow }
