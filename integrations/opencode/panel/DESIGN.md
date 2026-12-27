@@ -1,0 +1,31 @@
+# The harness inside the app: the design of the whole
+
+**One idea carries all of it: a dot is a coil seen from far away.**
+Every mind is a line that winds. Each real step winds it on by a notch, from the bead at its outer end (now) to its middle (its beginning). Seen from far it is a dot, and many dots lie on a coil of their own: the crew. Seen from near, the line resolves into its steps, and each step opens into what was really done. A thread joins a coil to the one it works for and runs into it without a corner. Nothing moves by itself: what moves is a step that was made.
+
+```
+ step ─ line of steps ─ coil (a mind) ─ dot ─ coil of dots (a crew) ─ dot ─ coil of crews (all projects)
+        near  <───────────────────────  the same law at every size  ───────────────────────>  far
+ seen from above: the pill, the list, the side area      tilted: the spiral of its history, in the large space
+```
+
+**Bead:** blue works, hollow waits for helpers, amber needs you or is silent (hollow), red failed, green done. Colour is kept for what differs. Everything else is the app's own ink, type, 28-point rows and 32-point capsules.
+
+| Place | What the harness is there | Way in | State |
+|---|---|---|---|
+| Pill above the message box | The crew as a coil of dots, how many work, this hour's cost, what is left. Beside it, in another voice, what needs you | slot `composer.before` | **built** |
+| What it opens | Needs first; who works for whom; what each does now; cost; the finished folded into their lead; last words, facts, results; open, stop, continue, ask tier 1 | popover | **built** |
+| Side area | The same picture with more room, wide: branches to both sides. Money with its course over the day as fine strokes, Claude up and DeepSeek down from one line. What came out, pictures as pictures. How good: accepted, returned, by whom | `AddPanel` | next |
+| Header, ring and cost | A second ring: what is left of each key, beside how full the conversation is | slot `session.header` | after |
+| Under each answer in the chat | What this request set in motion: who started, who came back, cost, proof | slot `session.message.footer` | after |
+| "Started / Completed" rows in the chat | The coil instead of the bar, the result and its proof in the row | **native, closed to plugins** | needs our own build |
+| Helper's own page | Pill, talking to the helper | **no message box there** (only "Main session ESC") | needs our own build |
+| Tabs, list of conversations | Tier 1 always first, led projects beneath, a coil each | `sidebar.section`; tab marks are **native** | partly |
+| Home | "Since you were last here": finished, failed, spent, decided; the picture, wide | slot `home.main` | after |
+| Notices | Only when something they asked for is done or stands still, quiet while they look | `Notifications`, `App.SetBadge` | after |
+| Settings | Models open or closed, balance entry, when to warn | `AddSettingsPage` | after |
+| Large space | The coils tilt up into spirals of their history; one flies from crew to mind to step by the same law, going back in time along the line | `AddWindow` or full dialog, with `ui.canvas` or a shader | last, on the same feed |
+
+**Rules for whoever goes on:** numbers only from `feed.js`; the form only from `coil.js`; who stands where only from `crew.js`; all sentences in `locales/en.json`. What isn't known says so. No loops for show. The app's script engine refuses values that contain themselves, so trees go by ids.
+
+**Wanted from the feed:** for each mind the kinds of its last 60 steps as a short string (read, change, run, say, fail), so that a coil shows what the work was made of; the request a mind belongs to; accepted or returned; and for `changed` only the minds that changed instead of the whole snapshot.

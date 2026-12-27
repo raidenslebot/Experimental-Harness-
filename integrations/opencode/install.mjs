@@ -24,7 +24,7 @@ function link(name, from = path.join(HERE, name)) {
 const keyFile = option('key-file'), folder = option('folder');
 if (keyFile && !fs.existsSync(keyFile)) throw new Error(`No file ${keyFile}`);
 const key = keyFile ? `{file:${path.resolve(keyFile).replaceAll('\\', '/')}}` : '{env:DEEPSEEK_API_KEY}';
-const config = fs.readFileSync(path.join(HERE, 'opencode.jsonc'), 'utf8').replace('@DEEPSEEK_KEY@', key);
+const config = fs.readFileSync(path.join(HERE, 'opencode.jsonc'), 'utf8').replace('@DEEPSEEK_KEY@', key).replaceAll('@HERE@', HERE.replaceAll('\\', '/'));
 const out = [put(path.join(target, 'opencode.jsonc'), config), put(path.join(target, 'AGENTS.md'), fs.readFileSync(path.join(HERE, 'AGENTS.md'), 'utf8')), link('agents'), link('commands'), link('harness', HERE)];
 // Below the folder of the projects only the harness's own skills are offered, not the person's whole collection.
 // Skills that bring hooks belong to another application.

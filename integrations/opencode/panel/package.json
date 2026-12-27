@@ -1,0 +1,16 @@
+{
+  "name": "opencode-harness-panel",
+  "version": "0.1.0",
+  "description": "Server part of the OpenCode harness panel: one snapshot of what the harness is doing and what it costs",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "exports": {
+    ".": "./server/index.ts",
+    "./rpc": "./server/rpc.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}

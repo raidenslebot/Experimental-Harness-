@@ -1,0 +1,8 @@
+﻿#:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
+id = "harness"
+name = "Harness"
+version = "0.1.0"
+contract = "1.22"
+entry = "init.js"
+description = "Who is at work, for whom, on what, what it costs and what came out"
+capabilities = ["server-write"]
