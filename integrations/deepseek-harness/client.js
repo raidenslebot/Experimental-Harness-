@@ -870,7 +870,7 @@ window.__ModuleLoader__.load({
       const used = Number(act.tokens.input || 0) + Number(act.tokens.output || 0);
       const fmt = (n) => Number(n || 0).toLocaleString('en-US');
       const stepPct = Math.max(running ? 4 : 100, Math.min(100, Math.round((Number(act.steps || 0) / Math.max(1, Number(act.maxSteps || 12))) * 100)));
-      const usedPct = Math.max(1, Math.min(100, Math.round((used / Math.max(1, Number(act.budget?.total || 300000))) * 100)));
+      const usedPct = Math.max(1, Math.min(100, Math.round((used / Math.max(1, Number(act.budget?.total || 1000000))) * 100)));
       const rawLog = String(act.logTail || '');
       const interims = rawLog.split(/\r?\n/).map((line) => { const m = /^\[claude-agent\] interim text: (.*)$/.exec(line); return m ? m[1] : ''; }).filter(Boolean);
       const activity = interims.length ? interims.slice(-2) : ['Starting the controller and reading the real state on disk…'];
@@ -900,7 +900,7 @@ window.__ModuleLoader__.load({
             running ? h('button', { type: 'button', className: 't05d-ghost', onClick: cancel, disabled: busy, title: 'Emergency brake only. Your message box is how to steer it.' }, busy ? 'Stopping…' : 'Stop worker') : h('button', { type: 'button', className: 't05d-ghost', onClick: () => setHidden(act.id) }, 'Dismiss'))),
         running ? h('div', { className: 't05d-bars' },
           h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, `Steps · ${act.steps} of ${act.maxSteps}`), h('span', null, `${stepPct}%`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Controller steps', 'aria-valuemin': 0, 'aria-valuemax': act.maxSteps, 'aria-valuenow': act.steps }, h('div', { className: 't05d-fill', style: { width: `${stepPct}%` } }))),
-          h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, 'Tokens processed vs hard budget'), h('span', null, `${fmt(used)} / ${fmt(act.budget?.total)}`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Token budget', 'aria-valuemin': 0, 'aria-valuemax': act.budget?.total || 300000, 'aria-valuenow': used }, h('div', { className: 't05d-fill', style: { width: `${usedPct}%` } })))) : null,
+          h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, 'Tokens processed vs hard budget'), h('span', null, `${fmt(used)} / ${fmt(act.budget?.total)}`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Token budget', 'aria-valuemin': 0, 'aria-valuemax': act.budget?.total || 1000000, 'aria-valuenow': used }, h('div', { className: 't05d-fill', style: { width: `${usedPct}%` } })))) : null,
         running ? h('div', { className: 't05d-convo', 'aria-live': 'polite' },
           messages.slice(-6).map((m, i) => h('div', { className: 't05d-you', key: `h-${m.at}-${i}` }, h('strong', { className: 't05d-wholabel' }, 'You · delivered to controller'), m.text)),
           activity.map((line, i) => h('div', { className: 't05d-from', key: `a-${i}` }, h('strong', { className: 't05d-wholabel' }, 'Opus 5.6 · latest update'), line))) : null,

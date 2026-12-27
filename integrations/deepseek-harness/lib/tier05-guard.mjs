@@ -14,7 +14,7 @@ const AGENT = path.resolve(import.meta.dirname, '../../../.harness/claude-agent.
 // The human explicitly chose Extra high for Tier 0.5, which is the API's `xhigh`
 // effort (a distinct level from both `high` and `max`). Never silently upgrade it.
 export const SAFE_EFFORT = 'xhigh';
-export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 12, maxOutputTokens: 12000, maxTotalTokens: 300000, maxWallMs: 10 * 60 * 1000 });
+export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 12, maxOutputTokens: 12000, maxTotalTokens: 1000000, maxWallMs: 10 * 60 * 1000 });
 
 export function createTier05Safe(ctx, options = {}) {
   const limits = { ...DEFAULT_LIMITS, ...(options.tier05Limits || {}) };
