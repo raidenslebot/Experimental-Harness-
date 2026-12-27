@@ -7,6 +7,8 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { DEFAULT_PRICES, stepCost } from "../../cost.mjs";
+import { credits as chatgptStepCredits } from "../../plan.mjs";
+export { chatgptStepCredits };
 export { DEFAULT_PRICES, stepCost };
 
 export const RPC_ID = "harness-panel";
@@ -39,6 +41,71 @@ const clampText = (s, max) => {
 };
 const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
 
+let quotaCache = { at: 0, value: null };
+export function chatgptPlan(opts = {}, now = Date.now()) {
+  const key = opts.planPath || opts.runPlan || "default";
+  if (quotaCache.key === key && now - quotaCache.at < MINUTE && quotaCache.value) return quotaCache.value;
+  const empty = (note) => ({ plan: null, fiveHour: null, week: null, readAt: null, note });
+  try {
+    const file = opts.planPath || path.join(opts.projectDir || process.cwd(), "integrations", "opencode", "plan.mjs");
+    if (!opts.runPlan && !fs.existsSync(file)) return empty(`plan.mjs not found: ${file}`);
+    const raw = (opts.runPlan || ((script) => execFileSync(process.execPath, [script, "--json"], {
+      encoding: "utf8", timeout: 15000, windowsHide: true,
+    })))(file);
+    const plan = JSON.parse(raw);
+    const short = plan.limits?.short, week = plan.limits?.weekly;
+    if (!short || !week || !Number.isFinite(short.usedPercent) || !Number.isFinite(short.resetsAt) ||
+        !Number.isFinite(week.usedPercent) || !Number.isFinite(week.resetsAt)) {
+      const value = { ...empty(plan.reason || plan.error || "plan.mjs returned no valid quota windows"), plan };
+      quotaCache = { at: now, key, value };
+      return value;
+    }
+    const shortRate = Number(plan.observedCreditsPerHour) / Number(short.estimate?.creditsPerPercent);
+    const value = {
+      plan,
+      fiveHour: { usedPercent: short.usedPercent, resetsAt: short.resetsAt, perHour: Number.isFinite(shortRate) ? shortRate : null },
+      week: { usedPercent: week.usedPercent, resetsAt: week.resetsAt, perHour: Number.isFinite(shortRate) ?
+        shortRate * Number(short.estimate?.creditsPerPercent) / Number(week.estimate?.creditsPerPercent) : null },
+      readAt: iso(now),
+      note: plan.status || "read",
+    };
+    quotaCache = { at: now, key, value };
+    return value;
+  } catch (error) {
+    const value = empty(`plan.mjs unavailable: ${String(error?.message || error).slice(0, 180)}`);
+    quotaCache = { at: now, key, value };
+    return value;
+  }
+}
+
+let grokCache = { at: 0, value: null };
+export function grokPlan(opts = {}, now = Date.now()) {
+  const key = opts.grokPath || opts.runGrok || "grok";
+  if (grokCache.key === key && now - grokCache.at < MINUTE && grokCache.value) return grokCache.value;
+  let value;
+  try {
+    const text = opts.runGrok ? opts.runGrok() :
+      execFileSync(opts.grokPath || "grok", ["usage"], { encoding: "utf8", timeout: 10000, windowsHide: true });
+    const percent = /Weekly limit:\s*(\d+(?:\.\d+)?)%/i.exec(text);
+    const reset = /Next reset:\s*([^\r\n]+)/i.exec(text);
+    if (!percent || !reset) throw new Error("grok usage did not return weekly percent and next reset");
+    const stamp = /^([A-Z][a-z]+ \d{1,2}),\s*(\d{1,2}:\d{2})$/.exec(reset[1].trim());
+    let parsed = stamp ? new Date(`${stamp[1]}, ${new Date(now).getFullYear()} ${stamp[2]}`) : new Date(NaN);
+    if (Number.isFinite(parsed.getTime()) && parsed.getTime() <= now) {
+      parsed = new Date(`${stamp[1]}, ${new Date(now).getFullYear() + 1} ${stamp[2]}`);
+    }
+    value = {
+      week: { usedPercent: Number(percent[1]), resetsAt: Number.isFinite(parsed.getTime()) ? parsed.getTime() : null, perHour: null },
+      readAt: iso(now),
+      note: "Grok CLI Premium weekly usage; not OpenCode xai/grok-4.7 usage",
+    };
+  } catch (error) {
+    value = { week: null, readAt: null, note: `grok usage unavailable: ${String(error?.message || error).slice(0, 160)} (CLI plan; not OpenCode xai/grok-4.7)` };
+  }
+  grokCache = { at: now, key, value };
+  return value;
+}
+
 function parseJson(text) {
   try {
     const v = JSON.parse(text);
@@ -61,6 +128,8 @@ function familyOf(key, d) {
   const id = d?.model?.id || d?.model?.modelID || "";
   if (provider === "anthropic" || /claude/i.test(id) || /claude/i.test(key || "")) return "claude";
   if (provider === "deepseek" || /deepseek/i.test(id) || /deepseek/i.test(key || "")) return "deepseek";
+  if (provider === "openai") return "chatgpt";
+  if (provider === "xai" || /grok/i.test(id) || /grok/i.test(key || "")) return "grok";
   return null;
 }
 
@@ -439,6 +508,8 @@ const countLines = (text) => {
 function detailSession(db, s, cutoff24, broken, busy, prices, now) {
   const detail = {
     steps: 0,
+    chatgptCredits: 0,
+    chatgptCreditKnown: true,
     lastTokens: null,
     lastModel: null,
     lastError: false,
@@ -478,6 +549,11 @@ function detailSession(db, s, cutoff24, broken, busy, prices, now) {
       lastAssistant = d;
       if (d.tokens) {
         detail.steps += 1;
+        if (d.model?.providerID === "openai") {
+          const credits = chatgptStepCredits(d.model, d.tokens);
+          if (credits == null) detail.chatgptCreditKnown = false;
+          else detail.chatgptCredits += credits;
+        }
         detail.lastTokens = d.tokens;
         detail.lastModel = d.model || detail.lastModel;
         runningMsg = null;
@@ -819,6 +895,11 @@ function buildSnapshot(db, opts, engine) {
       cost: r6((Number(s.cost) || 0) + (detail.runningEstimate ? detail.runningEstimate.cost : 0)),
       spent5: 0,
       output: null,
+      plan: familyOf(modelName, { model: model || {} }) === "chatgpt" ? {
+        fiveHourPercent: null,
+        weekPercent: null,
+        credits: detail.chatgptCreditKnown ? r6(detail.chatgptCredits) : null,
+      } : null,
       perDollar: null,
       rollup: null,
       error: state === "failed" ? detail.errorText || null : null,
@@ -1095,6 +1176,15 @@ function buildSnapshot(db, opts, engine) {
     m.output = outputOf(m);
     m.perDollar = perDollarOf(m.cost, m.output.code.added);
   }
+  const chatgptQuota = chatgptPlan(opts, now);
+  const shortCreditsPerPercent = Number(chatgptQuota.plan?.limits?.short?.estimate?.creditsPerPercent) || 1.24;
+  const weekCreditsPerPercent = Number(chatgptQuota.plan?.limits?.weekly?.estimate?.creditsPerPercent) || 5.59;
+  for (const m of minds) {
+    if (m.provider !== "chatgpt" || !m.plan) continue;
+    const credits = m.plan.credits;
+    m.plan.fiveHourPercent = Number.isFinite(credits) ? Math.round((credits / shortCreditsPerPercent) * 100) / 100 : null;
+    m.plan.weekPercent = Number.isFinite(credits) ? Math.round((credits / weekCreditsPerPercent) * 100) / 100 : null;
+  }
   // leads carry their own and the sum with all helpers
   const childrenOf = new Map();
   for (const m of minds) {
@@ -1106,7 +1196,8 @@ function buildSnapshot(db, opts, engine) {
   const roll = (id) => {
     if (rolled.has(id)) return rolled.get(id);
     const mind = mindIndex.get(id);
-    const acc = { cost: mind ? mind.cost : 0, output: emptyOut(), helpers: 0 };
+    const acc = { cost: mind ? mind.cost : 0, output: emptyOut(), helpers: 0,
+      credits: mind?.provider === "chatgpt" ? mind.plan?.credits : 0, hasChatgpt: mind?.provider === "chatgpt" };
     if (mind) addOut(acc.output, mind.output);
     for (const kid of childrenOf.get(id) || []) {
       if (!mindIndex.has(kid)) continue;
@@ -1114,6 +1205,10 @@ function buildSnapshot(db, opts, engine) {
       acc.cost += r.cost;
       acc.helpers += 1 + r.helpers;
       addOut(acc.output, r.output);
+      if (r.hasChatgpt) {
+        acc.credits = (acc.credits || 0) + (r.credits || 0);
+        acc.hasChatgpt = true;
+      }
     }
     rolled.set(id, acc);
     return acc;
@@ -1125,6 +1220,11 @@ function buildSnapshot(db, opts, engine) {
         cost: r6(r.cost),
         output: r.output,
         perDollar: perDollarOf(r6(r.cost), r.output.code.added),
+        plan: r.hasChatgpt ? {
+          credits: r6(r.credits || 0),
+          fiveHourPercent: Math.round(((r.credits || 0) / shortCreditsPerPercent) * 100) / 100,
+          weekPercent: Math.round(((r.credits || 0) / weekCreditsPerPercent) * 100) / 100,
+        } : null,
       };
     }
   }
@@ -1146,6 +1246,7 @@ function buildSnapshot(db, opts, engine) {
   const agg = {
     claude: { today: 0, rate5: 0 },
     deepseek: { today: 0, rate5: 0 },
+    chatgpt: { today: 0, rate5: 0 },
     claudeSinceEntry: 0,
     deepseekSinceBalance: 0,
     course: new Map(),
@@ -1154,6 +1255,7 @@ function buildSnapshot(db, opts, engine) {
     byProvider: new Map([
       ["claude", { today: 0, hour: 0 }],
       ["deepseek", { today: 0, hour: 0 }],
+      ["chatgpt", { today: 0, hour: 0 }],
     ]),
   };
   const spent5BySession = new Map();
@@ -1171,7 +1273,7 @@ function buildSnapshot(db, opts, engine) {
       if (t >= hourAgo) p.hour += cost;
     }
   };
-  for (let t = courseStart; t <= courseEnd; t += COURSE_BUCKET) agg.course.set(t, { claude: 0, deepseek: 0 });
+  for (let t = courseStart; t <= courseEnd; t += COURSE_BUCKET) agg.course.set(t, { claude: 0, deepseek: 0, chatgpt: 0 });
 
   let assistantRows = [];
   try {
@@ -1207,8 +1309,8 @@ function buildSnapshot(db, opts, engine) {
     }
     const fam = familyOf(key, d);
     addByGroup(fam, mindIndex.get(row.session_id)?.tier ?? 3, cost, t);
-    if (fam && t >= todayStart) agg[fam].today += cost;
-    if (fam && t >= rateStart) {
+    if (fam && agg[fam] && t >= todayStart) agg[fam].today += cost;
+    if (fam && agg[fam] && t >= rateStart) {
       agg[fam].rate5 += cost;
       spent5BySession.set(row.session_id, (spent5BySession.get(row.session_id) || 0) + cost);
     }
@@ -1236,9 +1338,9 @@ function buildSnapshot(db, opts, engine) {
     const t = est.t;
     if (est.sessionId) costBySession.set(est.sessionId, (costBySession.get(est.sessionId) || 0) + cost);
     addByGroup(fam, mindIndex.get(est.sessionId)?.tier ?? 3, cost, t);
-    if (t >= todayStart) agg[fam].today += cost;
+    if (agg[fam] && t >= todayStart) agg[fam].today += cost;
     if (t >= rateStart) {
-      agg[fam].rate5 += cost;
+      if (agg[fam]) agg[fam].rate5 += cost;
       if (est.sessionId)
         spent5BySession.set(est.sessionId, (spent5BySession.get(est.sessionId) || 0) + cost);
     }
@@ -1272,6 +1374,7 @@ function buildSnapshot(db, opts, engine) {
 
   const claudeHour = r6(agg.claude.rate5 * (HOUR / RATE_WINDOW));
   const deepseekHour = r6(agg.deepseek.rate5 * (HOUR / RATE_WINDOW));
+  const chatgptHour = r6(agg.chatgpt.rate5 * (HOUR / RATE_WINDOW));
   const deepseekLeft = balanceRawLeft != null ? r6(balanceRawLeft - agg.deepseekSinceBalance) : null;
   const hoursLeft = deepseekLeft != null && deepseekHour > 0 ? Math.round((deepseekLeft / deepseekHour) * 100) / 100 : null;
 
@@ -1291,13 +1394,23 @@ function buildSnapshot(db, opts, engine) {
       readAt: moneyEntryTime != null ? iso(moneyEntryTime) : null,
     },
     deepseek: { today: r6(agg.deepseek.today), hour: deepseekHour, left: deepseekLeft, hoursLeft },
+    chatgpt: {
+      ...chatgptQuota,
+      fiveHour: chatgptQuota.fiveHour && { ...chatgptQuota.fiveHour, perHour: chatgptQuota.fiveHour.perHour ?? r6(chatgptHour / shortCreditsPerPercent) },
+      week: chatgptQuota.week && { ...chatgptQuota.week, perHour: chatgptQuota.week.perHour ?? r6(chatgptHour / weekCreditsPerPercent) },
+    },
+    grok: {
+      ...grokPlan(opts, now),
+      atWork: minds.filter((m) => m.provider === "grok" && m.state === "working").length,
+      modelNote: "Grok CLI subscription plan; separate from OpenCode xai/grok-4.7",
+    },
     course,
     byModel,
     byTier: [0.5, 1, 1.5, 2, 3].map((tier) => {
       const v = agg.byTier.get(tier);
       return { tier, today: r6(v.today), hour: r6(v.hour) };
     }),
-    byProvider: ["claude", "deepseek"].map((provider) => {
+    byProvider: ["claude", "deepseek", "chatgpt"].map((provider) => {
       const v = agg.byProvider.get(provider);
       return { provider, today: r6(v.today), hour: r6(v.hour) };
     }),

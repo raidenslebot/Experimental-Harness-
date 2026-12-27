@@ -10,11 +10,54 @@ import {
   projectInfo,
   Feed,
   DEFAULT_PRICES,
+  chatgptPlan,
+  grokPlan,
+  chatgptStepCredits,
 } from "../server/feed.js";
 import { tempDir, makeRepo, addCommit, createDb, step } from "./helper.mjs";
 
 const LOCAL_NOON = new Date(2026, 11, 27, 12, 0, 0).getTime();
 const MIN = 60000;
+
+test("ChatGPT plan feed preserves both live windows and reads no more than once per minute", () => {
+  const at = Date.parse("2026-12-27T19:49:00.000Z");
+  let calls = 0;
+  const runPlan = () => {
+    calls += 1;
+    return JSON.stringify({
+      status: "estimated",
+      limits: {
+        short: { usedPercent: 16, resetsAt: at + 1800000 },
+        weekly: { usedPercent: 2, resetsAt: at + 86400000 },
+      },
+    });
+  };
+  const opts = { runPlan };
+  const value = chatgptPlan(opts, at);
+  assert.deepEqual(value.fiveHour, { usedPercent: 16, resetsAt: at + 1800000, perHour: null });
+  assert.deepEqual(value.week, { usedPercent: 2, resetsAt: at + 86400000, perHour: null });
+  assert.equal(value.note, "estimated");
+  assert.equal(calls, 1);
+  assert.equal(chatgptPlan(opts, at + 59000).fiveHour.usedPercent, 16);
+  assert.equal(calls, 1);
+});
+
+test("ChatGPT credits use Plutus' model-specific token prices; Grok is weekly CLI-only", () => {
+  const model = { providerID: "openai", id: "gpt-6.2-sol" };
+  const credits = chatgptStepCredits(model, {
+    input: 1_000_000, output: 1_000_000, reasoning: 0,
+    cache: { read: 1_000_000, write: 0 },
+  });
+  assert.equal(credits, 302.5);
+  const at = Date.parse("2026-12-26T20:00:00");
+  const grok = grokPlan({
+    runGrok: () => "Plan: Premium\nWeekly limit: 97%\nNext reset: December 31, 22:59",
+  }, at);
+  assert.equal(grok.week.usedPercent, 97);
+  assert.ok(grok.week.resetsAt > at);
+  assert.equal("fiveHour" in grok, false);
+  assert.match(grok.note, /not OpenCode/);
+});
 
 function buildFixture() {
   const root = tempDir();
