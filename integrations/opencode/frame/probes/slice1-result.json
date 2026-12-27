@@ -1,0 +1,331 @@
+{
+ "t": "2026-12-27T02:31:51.358Z",
+ "checks": {
+  "plugin.loaded": {
+   "ok": true,
+   "detail": {
+    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+    "mainRoot": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+    "timerLock": "owned"
+   }
+  },
+  "warmLoad.identical": {
+   "ok": true,
+   "detail": {
+    "shape": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+    "snap": {
+     "t": 1798338714141,
+     "pid": 27784,
+     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+     "kind": "freeze.snapshot",
+     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+     "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+     "warm": true,
+     "removedOwn": [
+      "h"
+     ],
+     "trimmed": false,
+     "systemParts": 4,
+     "tools": [
+      "edit",
+      "glob",
+      "grep",
+      "question",
+      "read",
+      "shell",
+      "skill",
+      "subagent",
+      "webfetch",
+      "websearch",
+      "write",
+      "execute"
+     ]
+    },
+    "tools": [
+     "edit",
+     "glob",
+     "grep",
+     "question",
+     "read",
+     "shell",
+     "skill",
+     "subagent",
+     "webfetch",
+     "websearch",
+     "write",
+     "execute"
+    ]
+   }
+  },
+  "agentEdit.identical": {
+   "ok": true,
+   "detail": {
+    "shape": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b"
+   }
+  },
+  "restart.identical": {
+   "ok": true,
+   "detail": {
+    "shape": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+    "toolNames": [
+     "edit",
+     "glob",
+     "grep",
+     "question",
+     "read",
+     "shell",
+     "skill",
+     "subagent",
+     "webfetch",
+     "websearch",
+     "write",
+     "execute"
+    ]
+   }
+  },
+  "ttl.kept": {
+   "ok": true,
+   "detail": {
+    "shape": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+    "ttls": [
+     "1h"
+    ],
+    "rewrite": {
+     "t": 1798338722367,
+     "pid": 28244,
+     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+     "kind": "ttl.rewrite",
+     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+     "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+     "to": "1h",
+     "changed": 4
+    }
+   }
+  },
+  "ttl.rewriteLogged": {
+   "ok": true,
+   "detail": {
+    "t": 1798338722367,
+    "pid": 28244,
+    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+    "kind": "ttl.rewrite",
+    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "to": "1h",
+    "changed": 4
+   }
+  },
+  "digest.read": {
+   "ok": false,
+   "detail": {
+    "origTokens": 10009,
+    "digestTokens": 62,
+    "savedTokens": 9947,
+    "savedUsdAtOpusInputPerStep": 0.03979,
+    "footer": "[frame pointer] unchanged since the earlier read in this conversation (sha256 49837ebe4efbf7ed); same content is already above. Use an explicit offset/limit or: h more 49837ebe4efbf7edf8992a5e0c663de1135ad5f755e980dbe3a6013bf6e2fe4d 1-3 for slices.",
+    "outFiles": 1,
+    "outFileLen": 40048
+   }
+  },
+  "digest.redactedBeforeWrite": {
+   "ok": true,
+   "detail": {
+    "outFileLen": 40048,
+    "hasKey": false,
+    "hasRedacted": true
+   }
+  },
+  "digest.shell": {
+   "ok": true,
+   "detail": {
+    "digestTokens": 216,
+    "footer": "full output saved to C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace\\.harness\\state\\out\\c2e483bbc594902778591384aafc389a3e20d1f2e7f68b099283c0eb99beb03a.txt (redacted); slice with: h more c2e483bbc594902778591384aafc389a3e20d1f2e7f68b099283c0eb99beb03a <from>-<to> (1-1)"
+   }
+  },
+  "pointer.unchangedRead": {
+   "ok": true,
+   "detail": {
+    "pointer": "[frame pointer] unchanged since the earlier read in this conversation (sha256 49837ebe4efbf7ed); same content is already above. Use an explicit offset/limit or:"
+   }
+  },
+  "pointer.clearedAtCompaction": {
+   "ok": false,
+   "detail": {
+    "pointerAfter": true,
+    "digestAgain": false,
+    "tail": "[frame pointer] unchanged since the earlier read in this conversation (sha256 49837ebe4efbf7ed); same content is already"
+   }
+  },
+  "b3.keyRefused": {
+   "ok": true,
+   "detail": {
+    "log": {
+     "t": 1798338728210,
+     "pid": 28244,
+     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+     "kind": "b3.refuse",
+     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+     "tool": "read",
+     "guard": "keys-guard",
+     "crashed": false
+    },
+    "refusal": "{\"error\":{\"type\":\"unknown\",\"message\":\"FRAME keys-guard: that path holds a key or private ledger and may not be read or changed by an agent\"},\"content\":[]}"
+   }
+  },
+  "b6.judge": {
+   "ok": true,
+   "detail": {
+    "tools": [
+     "glob",
+     "grep",
+     "read"
+    ],
+    "rolePromptKept": true,
+    "measure": {
+     "beforeTokens": 3465,
+     "afterTokens": 354,
+     "removedTools": [
+      "h",
+      "question",
+      "shell",
+      "skill",
+      "webfetch",
+      "websearch",
+      "execute"
+     ],
+     "removedChars": 12443
+    }
+   }
+  },
+  "b2.rewritten": {
+   "ok": true,
+   "detail": {
+    "log": {
+     "t": 1798338729652,
+     "pid": 28244,
+     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+     "kind": "b2.rewrite",
+     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+     "agent": "worker",
+     "from": "anthropic/claude-opus-5-6",
+     "to": "deepseek/deepseek-flash#low"
+    }
+   }
+  },
+  "state.rootAndLock": {
+   "ok": true,
+   "detail": {
+    "outDir": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace\\.harness\\state\\out",
+    "lockFile": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\config\\opencode\\frame\\timer.lock",
+    "lockExists": true,
+    "mainRoot": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace"
+   }
+  }
+ },
+ "shapes": {
+  "R1_no_plugin": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+  "R2_after_plugin_load": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+  "R3_after_agent_edit": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+  "R4_after_restart": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
+  "R5_after_ttl_change": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b"
+ },
+ "numbers": {
+  "R1_tools": [
+   "edit",
+   "glob",
+   "grep",
+   "question",
+   "read",
+   "shell",
+   "skill",
+   "subagent",
+   "webfetch",
+   "websearch",
+   "write",
+   "execute"
+  ],
+  "R1_system": [
+   2110,
+   89,
+   12876,
+   238
+  ],
+  "digestRead": {
+   "origTokens": 10009,
+   "digestTokens": 62,
+   "savedTokens": 9947,
+   "savedUsdAtOpusInputPerStep": 0.03979
+  },
+  "b6JudgeSavedEstTokens": 3111
+ },
+ "log": {
+  "warmLoad": {
+   "snapshot": {
+    "t": 1798338714141,
+    "pid": 27784,
+    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+    "kind": "freeze.snapshot",
+    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "warm": true,
+    "removedOwn": [
+     "h"
+    ],
+    "trimmed": false,
+    "systemParts": 4,
+    "tools": [
+     "edit",
+     "glob",
+     "grep",
+     "question",
+     "read",
+     "shell",
+     "skill",
+     "subagent",
+     "webfetch",
+     "websearch",
+     "write",
+     "execute"
+    ]
+   }
+  },
+  "ttl": {
+   "frozen": {
+    "t": 1798338714147,
+    "pid": 27784,
+    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+    "kind": "ttl.frozen",
+    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "ttl": "1h"
+   },
+   "lastRewrite": {
+    "t": 1798338722367,
+    "pid": 28244,
+    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+    "kind": "ttl.rewrite",
+    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "to": "1h",
+    "changed": 4
+   },
+   "failed": []
+  },
+  "b2": {
+   "t": 1798338729652,
+   "pid": 28244,
+   "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
+   "kind": "b2.rewrite",
+   "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+   "agent": "worker",
+   "from": "anthropic/claude-opus-5-6",
+   "to": "deepseek/deepseek-flash#low"
+  }
+ },
+ "sid": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+ "failed": [
+  "digest.read",
+  "pointer.clearedAtCompaction"
+ ],
+ "pass": false
+}
