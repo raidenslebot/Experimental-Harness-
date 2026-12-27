@@ -2,7 +2,8 @@
 
 const ACTIVE = { working: true, waiting: true, silent: true, human: true };
 const HOUR = 3600000;
-const tierOf = (m) => String(m.tier);
+/** The tier, or what somebody is where that says more. */
+const tierOf = (m) => (/^(artist|teacher)$/.test(m.role || "") ? m.role : String(m.tier));
 
 const time = (iso) => (typeof iso === "number" ? iso : iso ? Date.parse(iso) || 0 : 0);
 
@@ -54,37 +55,71 @@ function stands(node, now) {
     return node.mind.state === "failed" && now - time(node.mind.lastAt) < HOUR;
 }
 
+const LANES = { 0.5: 0, 1: 0, 1.5: 1, 2: 2, teacher: 2, artist: 2 };
+/** Where a tier stands: every tier has a lane of its own, so that the shape of the list says who is who. */
+function lane(m) {
+    const at = LANES[tierOf(m)];
+    return at === undefined ? 3 : at;
+}
+
 /**
- * The rows of the picture, top to bottom. A row is `{ kind: "mind", node, depth, trunks, more }` or
- * `{ kind: "fold", node, depth, trunks, count, dots, open }` for the finished ones under a lead.
- * `open[id]` shows the finished under that lead.
+ * The rows of the picture, top to bottom: `{ kind: "mind", node, lane, from, trunks, more, line, slim }`.
+ * `lane` is its own place, `from` that of its lead, `trunks` the lanes whose line goes on past it. Who is
+ * finished stands in one place at the end (`kind: "fold"`); only a finished lead whose helpers still
+ * work stays where it is, `slim`.
  */
 function rows(built, now, open) {
     const { nodes, roots } = built;
     const out = [];
-    const states = (ids) => ids.map((id) => ({ state: nodes[id].mind.state }));
-    const put = (id, depth, trunks, more) => {
+    const gone = [];
+    const put = (id, from, trunks, more) => {
         const node = nodes[id];
-        const shown = !!open[id];
-        out.push({ kind: "mind", key: id, node, depth, trunks, more, line: node.below > 0 || node.kids.length > 0 });
-        const next = depth === 0 ? [] : trunks.concat(more ? [depth - 1] : []);
+        const at = Math.max(lane(node.mind), from === null ? 0 : from + 1);
         const here = node.kids.filter((k) => stands(nodes[k], now));
-        const gone = node.kids.filter((k) => !stands(nodes[k], now));
-        here.forEach((kid, i) => put(kid, depth + 1, next, i < here.length - 1 || gone.length > 0));
-        if (gone.length === 0) return;
-        out.push({ kind: "fold", key: `fold-${id}`, id, depth: depth + 1, trunks: next, more: shown, open: shown, count: gone.length, dots: states(gone) });
-        if (!shown) return;
-        const late = gone.slice().sort((a, b) => time(nodes[b].mind.lastAt) - time(nodes[a].mind.lastAt));
-        late.forEach((kid, i) => put(kid, depth + 1, next, i < late.length - 1));
+        out.push({ kind: "mind", key: id, node, lane: at, from, trunks, more, line: here.length > 0, slim: node.mind.state === "done" });
+        const next = more ? trunks.concat([from]) : trunks;
+        here.forEach((kid, i) => put(kid, at, next, i < here.length - 1));
     };
-    const past = roots.filter((r) => !stands(nodes[r], now));
-    roots.filter((r) => stands(nodes[r], now)).forEach((r) => put(r, 0, [], false));
-    if (past.length > 0) {
-        const shown = !!open["*"];
-        out.push({ kind: "fold", key: "fold-*", id: "*", depth: 0, trunks: [], more: false, open: shown, count: past.length, dots: states(past) });
-        if (shown) past.forEach((r) => put(r, 0, [], false));
+    const past = (id) => {
+        if (!stands(nodes[id], now)) gone.push(id);
+        nodes[id].kids.forEach(past);
+    };
+    roots.filter((r) => stands(nodes[r], now)).forEach((r) => put(r, null, [], false));
+    roots.forEach(past);
+    if (gone.length > 0) {
+        gone.sort((a, b) => time(nodes[b].mind.lastAt) - time(nodes[a].mind.lastAt));
+        const cost = gone.reduce((sum, id) => sum + (nodes[id].mind.cost || 0), 0);
+        out.push({ kind: "fold", key: "fold", open: !!open, count: gone.length, cost, dots: gone.map((id) => ({ state: nodes[id].mind.state })) });
+        if (open) for (const id of gone) out.push({ kind: "mind", key: id, node: nodes[id], lane: 0, from: null, trunks: [], more: false, line: false, slim: true, past: true });
     }
     return out;
+}
+
+/** Cost and people by tier, the tiers in their order, only those that are there. */
+function tiers(minds) {
+    const sums = {};
+    for (const m of minds) {
+        const k = tierOf(m);
+        sums[k] = sums[k] || { mind: m, cost: 0, busy: 0 };
+        sums[k].cost += m.cost || 0;
+        if (ACTIVE[m.state]) sums[k].busy++;
+    }
+    return ["0.5", "1", "1.5", "2", "3", "artist", "teacher"].filter((k) => sums[k]).map((k) => sums[k]);
+}
+
+/** A mind's cost and output with everybody's under it: the feed's own sum, else added up here. */
+function team(built, id) {
+    const node = built.nodes[id];
+    if (node.kids.length === 0) return null;
+    const given = node.mind.rollup;
+    if (given) return given;
+    let cost = 0;
+    const walk = (at) => {
+        cost += built.nodes[at].mind.cost || 0;
+        built.nodes[at].kids.forEach(walk);
+    };
+    walk(id);
+    return { cost, output: null };
 }
 
 /** The counts every place shows, always of the same minds. */
@@ -119,4 +154,4 @@ function home(built, id, project) {
     return tops.length > 0 ? tops[0].mind : null;
 }
 
-module.exports = { tree, rows, counts, dots, home, time, tierOf, ACTIVE };
+module.exports = { tree, rows, tiers, team, lane, counts, dots, home, time, tierOf, ACTIVE };

@@ -19,6 +19,8 @@ const COMMANDS = [
     [/get-content|select-string|get-childitem|\b(ls|dir|cat|type|rg|grep|findstr|head|tail)\b|test-path|get-item/i, "reads"],
 ];
 
+const FILE = /[\w-][\w.-]*\.(?:md|mjs|cjs|js|ts|tsx|py|cs|xml|jsonc?|toml|txt|log|rs|ps1|html|css|wgsl|png)\b/i;
+
 /**
  * The last real step as `{ key, args }` for the catalog. The feed writes it as "<verb phrase>: <detail>";
  * a command is named by what it is for, not by its text.
@@ -28,17 +30,23 @@ function step(text) {
     if (s === "") return null;
     let m = /^runs? (?:a command|code)\b:?\s*(.*)$/i.exec(s);
     if (m) {
-        for (const [test, key] of COMMANDS) if (test.test(m[1])) return { key: `step.${key}`, args: {} };
-        return { key: "step.command", args: {} };
+        const file = FILE.exec(m[1]);
+        for (const [test, key] of COMMANDS) {
+            if (!test.test(m[1])) continue;
+            // The file it is about says more than the kind of command.
+            return file && /^(tests|script|reads)$/.test(key) ? { key: `step.${key}What`, args: { what: file[0] } } : { key: `step.${key}`, args: {}, plain: key !== "waits" };
+        }
+        return file ? { key: "step.commandWhat", args: { what: file[0] } } : { key: "step.command", args: {}, plain: true };
     }
     m = /^reads?\s+(.+)$/i.exec(s);
     if (m) return { key: "step.read", args: { what: base(m[1]) } };
     m = /^(?:changes|writes|edits)\s+(.+)$/i.exec(s);
-    if (m) return /^(a|the) file$/i.test(m[1]) ? { key: "step.changesFile", args: {} } : { key: "step.changes", args: { what: base(m[1]) } };
+    if (m) return /^(a|the) file$/i.test(m[1]) ? { key: "step.changesFile", args: {}, plain: true } : { key: "step.changes", args: { what: base(m[1]) } };
     m = /^searches the web:?\s*(.*)$/i.exec(s);
     if (m) return { key: "step.web", args: {} };
-    if (/^searches\b/i.test(s)) return { key: "step.searches", args: {} };
-    m = /^starts helper\s+([^:]+):?\s*(.*)$/i.exec(s);
+    if (/^searches\b/i.test(s)) return { key: "step.searches", args: {}, plain: true };
+    m = /^starts helper\s*([^:]*):?\s*(.*)$/i.exec(s);
+    if (m && trim(m[1] + m[2]) === "") return { key: "step.startsOne", args: {} };
     if (m) return { key: "step.starts", args: { what: trim(m[2]) || trim(m[1]) } };
     m = /^opens\s+(?:https?:\/\/)?([^/\s]+)/i.exec(s);
     if (m) return { key: "step.opens", args: { what: m[1] } };
@@ -94,16 +102,71 @@ function title(m) {
     return name ? [name, m.task] : [m.task || "\u2026", null];
 }
 
-/** The tag before a name: what somebody is here. */
-function role(m) {
-    const t = String(m.tier);
-    if (t === "1") return "role.tier1";
-    if (t === "1.5") return "role.tier15";
-    if (t === "0.5") return "role.caterer";
-    if (t === "teacher") return "role.teacher";
-    if (t === "artist") return "role.artist";
-    if (t === "2") return "role.manager";
-    return m.agent === "scout" ? "role.scout" : "role.worker";
+/** The last line says in plain words what came out; a raw command or an empty title has no line. */
+function outcome(r) {
+    if (!r || typeof r.title !== "string") return null;
+    const s = trim(r.title);
+    if (s === "") return null;
+    if (/[A-Za-z]:[\\/]/.test(s) || /\$\s*env:/i.test(s)) return null;
+    if (/^(?:cd|node|npm|pnpm|yarn|pytest|git|python|pwsh|powershell|bash|sh|echo|curl|wget|set-location|start-process|invoke-|run_sandbox)/i.test(s)) return null;
+    return s;
 }
 
-module.exports = { step, span, money, lasts, model, role, title, trim, base };
+/** The first sentence of what somebody said, without its marks; null when it says too little. */
+function sentence(said) {
+    const s = trim(said).replace(/[*`#>_]+/g, "").trim();
+    const first = s.split(/(?<=[.!?:])\s/).find((p) => p.length >= 18);
+    return first && !/[A-Za-z]:[\\/]/.test(first) ? first : null;
+}
+
+/** Who runs a mind: `{ provider: "claude" | "deepseek" | null, name: "Claude Opus 5.6" }`. */
+function engine(m) {
+    const id = String(m.model || "");
+    const name = model(id);
+    if (!name) return { provider: null, name: null };
+    if (/claude|anthropic/i.test(id)) return { provider: "claude", name: `Claude ${name}` };
+    if (/deepseek/i.test(id)) return { provider: "deepseek", name: /^deepseek/i.test(name) ? name : `DeepSeek ${name}` };
+    if (/openai|gpt|codex/i.test(id)) return { provider: "chatgpt", name: /gpt/i.test(name) ? name : `GPT ${name}` };
+    return { provider: null, name };
+}
+
+/**
+ * The money of each key with the speed it leaves at now, on which every forecast rests:
+ * `{ spent, rate, left, note }`, dollars and dollars an hour.
+ */
+function pay(snap, key, now) {
+    const k = snap && snap.money && snap.money[key];
+    if (!k) return null;
+    const real = (snap.money.byProvider || []).find((p) => p.provider === key);
+    if (real) return { spent: real.hour, rate: k.hour, left: k.left, note: k.note };
+    // An older feed knows only the last hour; its course tells the last half of it.
+    const since = Math.floor((now - 1200000) / 600000) * 600000;
+    const late = (snap.money.course || []).filter((c) => Date.parse(c.t) >= since);
+    const sum = late.reduce((a, c) => a + (c[key] || 0), 0);
+    return { spent: k.hour, rate: late.length > 0 ? (sum * 3600000) / (now - since) : k.hour, left: k.left, note: k.note };
+}
+
+/** The same snapshot with `hour` as the present speed, for whoever forecasts from it. */
+function paced(snap, now) {
+    if (!snap || !snap.money || snap.money.byProvider) return snap;
+    const money = Object.assign({}, snap.money);
+    for (const key of ["claude", "deepseek"]) if (money[key]) money[key] = Object.assign({}, money[key], { hour: pay(snap, key, now).rate });
+    return Object.assign({}, snap, { money });
+}
+
+/** A test run in words: `{ what, more }` names what was tested, from the command. */
+function tested(command) {
+    const files = String(command || "").match(/[\w-][\w.-]*\.(?:test|spec)\.\w+|test_\w+\.py|[\w-]+\.(?:mjs|js|ts|py)\b/g) || [];
+    const names = files.map((f) => f.replace(/\.(test|spec)?\.?(mjs|js|ts|py)$/, "").replace(/[-_.]+/g, " ").trim()).filter((f, i, all) => f && all.indexOf(f) === i);
+    return names.length > 0 ? { what: names[0], more: names.length - 1 } : null;
+}
+
+/** The tag of a row: the tier itself; teacher, artist and caterer by what they are. */
+function role(m) {
+    const t = /^(artist|teacher)$/.test(m.role || "") ? m.role : String(m.tier);
+    return { 1: "role.tier1", 1.5: "role.tier15", 0.5: "role.caterer", 2: "role.tier2", teacher: "role.teacher", artist: "role.artist" }[t] || "role.tier3";
+}
+
+const count = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : String(n));
+
+module.exports = { step, span, money, lasts, model, engine, pay, paced, tested, role, title, count, trim, base, outcome, sentence };

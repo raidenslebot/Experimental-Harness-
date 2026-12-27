@@ -7,7 +7,7 @@ const ui = require("@opencode/ui");
 const crew = require("./crew.js");
 const words = require("./words.js");
 const needs = require("./needs.js");
-const { TEXT, SMALL } = require("./views.js");
+const { TEXT, SMALL, tile } = require("./views.js");
 
 const WIDE = 480;
 const NARROW = 372;
@@ -44,8 +44,8 @@ exports.create = function (ctx, feed, acts, views) {
     function why(n) {
         const m = n.id ? feed.mind(n.id) : null;
         if (n.key.startsWith("key-")) {
-            const k = feed.snap().money[n.key.slice(4)];
-            return t("why.key", { left: words.money(k.left), hour: words.money(k.hour) });
+            const k = words.pay(feed.snap(), n.key.slice(4), Date.now());
+            return t("why.key", { left: words.money(k.left), hour: words.money(k.rate) });
         }
         if (n.key.startsWith("silent-") && m) {
             const step = words.step(m.lastStep);
@@ -90,6 +90,7 @@ exports.create = function (ctx, feed, acts, views) {
             const [first, second] = words.title(m);
             const share = top > 0 ? Math.max(0.03, (m.cost || 0) / top) : 0.03;
             return ui.row({ key: `most-${id}`, w: "full", h: 32, gap: 10, align: "center" }, [
+                tile(words.engine(m).provider, 13, !live),
                 ui.text(second ? `${first}: ${second}` : first, TEXT, { color: live ? "text-chrome" : "text-faint", truncate: true, shrink: true, minW: 0, grow: 1 }),
                 wide ? ui.box({ w: 72, h: 4, radius: 2, fill: "surface-3" }, [ui.box({ w: Math.round(72 * share), h: 4, radius: 2, fill: live ? "icon-base" : "icon-weaker" })]) : null,
                 ui.text(words.money(m.cost) || "\u2014", TEXT, { color: "text-muted", tabular: true, noWrap: true, w: 52, textAlign: "end" }),
@@ -104,7 +105,7 @@ exports.create = function (ctx, feed, acts, views) {
             feed.clock.Version();
             feed.changed.Version();
             views.turned.Version();
-            hold(needs.list(feed.snap(), Date.now(), t, acts.who));
+            hold(needs.list(words.paced(feed.snap(), Date.now()), Date.now(), t, acts.who));
             const open = held.filter((n) => !n.over);
             const bad = open.some((n) => n.level > 1);
             const calm = open.length === 0;
@@ -119,7 +120,7 @@ exports.create = function (ctx, feed, acts, views) {
                     ui.text(calm ? t("trouble.none") : t("trouble.title", { count: open.length }), { size: 15, weight: "semibold", lineHeight: 20, color: "text-chrome" }),
                 ]),
                 held.length > 0
-                    ? ui.col({ w: "full", maxH: 340, scrollY: true }, held.map((n, i) => block(view, n, i)))
+                    ? ui.col({ w: "full", maxH: views.room(340, 340), scrollY: true }, held.map((n, i) => block(view, n, i)))
                     : ui.text(t("trouble.calm"), { size: 13, lineHeight: 19, color: "text-muted", w: "full", wrap: true, px: 14, py: 12 }),
                 rows.length > 0
                     ? ui.col({ w: "full", px: 14, pt: 12, pb: 8 }, [

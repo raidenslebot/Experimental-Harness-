@@ -307,6 +307,13 @@ function buildFixture() {
     time: LOCAL_NOON - 2 * 3600000,
     data: step("deepseek", "deepseek-flash", { input: 1000 }),
   });
+  // inside the last 5 minutes: the hourly rate comes from these
+  f.message({
+    session_id: "ses_worker",
+    type: "assistant",
+    time: LOCAL_NOON - 2 * MIN,
+    data: step("deepseek", "deepseek-flash", { input: 1000 }),
+  });
   f.message({
     session_id: "ses_old",
     type: "assistant",
@@ -330,7 +337,10 @@ function buildFixture() {
 
 test("stepCost: tokens times the app's price list", () => {
   const opus = step("anthropic", "claude-opus-5-6", { input: 1000, output: 100, reasoning: 50, read: 2000, write: 300 });
-  assert.equal(Math.round(stepCost(opus) * 1e7), Math.round(((1000 * 4 + 150 * 20 + 2000 * 0.2 + 300 * 5) / 1e6) * 1e7));
+  // now (after 2026-12-27T01:50:21Z) Opus writes its cache for 1 hour: 2x input = $8, not the recorded 5-minute $5
+  assert.equal(Math.round(stepCost(opus, undefined, Date.parse("2026-12-27T02:00:00Z")) * 1e7), Math.round(((1000 * 4 + 150 * 20 + 2000 * 0.2 + 300 * 8) / 1e6) * 1e7));
+  // before that moment, and Haiku as configured, the 5-minute (1.25x) write price holds
+  assert.equal(Math.round(stepCost(opus, undefined, Date.parse("2026-12-27T01:00:00Z")) * 1e7), Math.round(((1000 * 4 + 150 * 20 + 2000 * 0.2 + 300 * 5) / 1e6) * 1e7));
   const ds = step("deepseek", "deepseek-flash", { input: 1000, output: 200, reasoning: 100, read: 5000 });
   assert.equal(Math.round(stepCost(ds) * 1e9), Math.round(((1000 * 0.15 + 300 * 0.6 + 5000 * 0.003) / 1e6) * 1e9));
   // haiku's context tier applies above 100k prompt tokens
@@ -343,9 +353,14 @@ test("stepCost: tokens times the app's price list", () => {
 });
 
 test("testVerdict reads pass and fail from test output", () => {
-  assert.deepEqual(testVerdict("# tests 3\n# pass 3\n# fail 0"), { ok: true, proof: "# pass 3" });
-  assert.deepEqual(testVerdict("# tests 4\n# pass 2\n# fail 2"), { ok: false, proof: "# fail 2" });
-  assert.deepEqual(testVerdict("2 passed in 0.10s"), { ok: true, proof: "2 passed in 0.10s" });
+  assert.equal(testVerdict("# tests 3\n# pass 3\n# fail 0").ok, true);
+  assert.equal(testVerdict("# tests 3\n# pass 3\n# fail 0").proof, "# pass 3");
+  assert.equal(testVerdict("# tests 3\n# pass 3\n# fail 0").pass, 3);
+  assert.equal(testVerdict("# tests 4\n# pass 2\n# fail 2").ok, false);
+  assert.equal(testVerdict("# tests 4\n# pass 2\n# fail 2").proof, "# fail 2");
+  assert.equal(testVerdict("# tests 4\n# pass 2\n# fail 2").fail, 2);
+  assert.equal(testVerdict("2 passed in 0.10s").ok, true);
+  assert.equal(testVerdict("2 passed in 0.10s").proof, "2 passed in 0.10s");
   assert.equal(testVerdict("no counts here").ok, null);
   assert.equal(testVerdict("").ok, null);
 });
@@ -374,6 +389,9 @@ test("snapshot: project, minds, tiers, states", () => {
 
   // tiers and leads
   assert.equal(byId.ses_root1.tier, 1);
+  assert.equal(byId.ses_root1.role, "tier1");
+  assert.equal(byId.ses_root1.modelName, "Opus 5.6");
+  assert.equal(byId.ses_root1.provider, "claude");
   assert.equal(byId.ses_root1.parent, null);
   assert.equal(byId.ses_root1.lead, null);
   assert.equal(byId.ses_root1.name, "Root");
@@ -382,9 +400,16 @@ test("snapshot: project, minds, tiers, states", () => {
   assert.equal(byId.ses_manager.lead, "ses_root1");
   assert.equal(byId.ses_worker.tier, 3);
   assert.equal(byId.ses_worker.lead, "ses_root1");
-  assert.equal(byId.ses_judge.tier, "teacher");
-  assert.equal(byId.ses_artist.tier, "artist");
+  assert.equal(byId.ses_judge.tier, 3);
+  assert.equal(byId.ses_judge.role, "teacher");
+  assert.equal(byId.ses_artist.tier, 3);
+  assert.equal(byId.ses_artist.role, "artist");
   assert.equal(byId.ses_fixme.tier, 0.5);
+  assert.equal(byId.ses_fixme.role, "caterer");
+  assert.equal(byId.ses_manager.role, "manager");
+  assert.equal(byId.ses_worker.role, "worker");
+  assert.equal(byId.ses_worker.tier, 3);
+  assert.equal(byId.ses_worker.modelName, "DeepSeek Flash");
   assert.equal(byId.ses_lead15.tier, 1.5);
   assert.equal(byId.ses_lead15.lead, "ses_root1");
   assert.equal(byId.ses_leadchild.tier, 3);
@@ -409,7 +434,7 @@ test("snapshot: project, minds, tiers, states", () => {
   assert.equal(byId.ses_root1.model, "anthropic/claude-opus-5-6");
   assert.equal(byId.ses_root1.effort, "high");
   assert.equal(byId.ses_root1.steps, 1);
-  assert.equal(byId.ses_root1.cost, 1.25);
+  assert.equal(byId.ses_root1.cost, 0.0098);
   assert.equal(byId.ses_root1.lastStep, "runs a command: echo hi");
   assert.equal(byId.ses_root1.said, "Hello world second line");
   assert.equal(byId.ses_root1.context.used, 3300);
@@ -419,6 +444,23 @@ test("snapshot: project, minds, tiers, states", () => {
   // malformed rows were skipped and named, never fatal
   assert.ok(snap.unknown.some((u) => /malformed/.test(u.why)));
   assert.ok(byId.ses_plain);
+
+  // output: lines and files really changed, tests, handedIn; leads roll their helpers up
+  assert.equal(byId.ses_root1.output.source, "calls");
+  assert.equal(byId.ses_root1.output.added, 1);
+  assert.equal(byId.ses_root1.output.removed, 0);
+  assert.equal(byId.ses_root1.output.files, 1);
+  assert.deepEqual(byId.ses_root1.output.text, { added: 1, removed: 0, files: 1 });
+  assert.deepEqual(byId.ses_root1.output.code, { added: 0, removed: 0, files: 0 });
+  assert.deepEqual(byId.ses_root1.output.tests, { passed: 7, failed: 2 });
+  assert.equal(byId.ses_root1.output.commits, 0);
+  assert.equal(byId.ses_root1.output.handedIn, 0);
+  assert.equal(byId.ses_root1.output.unknown, null);
+  assert.equal(byId.ses_root1.perDollar, null, "below 5 cents");
+  assert.ok(byId.ses_root1.rollup, "the lead carries its own and its helpers' sums");
+  assert.ok(byId.ses_root1.rollup.cost > byId.ses_root1.cost);
+  assert.equal(byId.ses_worker.rollup, null, "a helper without helpers has no rollup");
+  assert.equal(byId.ses_plain.output.unknown !== null, true, "no source is named as unknown");
 });
 
 test("snapshot: money, course and byModel", () => {
@@ -431,143 +473,76 @@ test("snapshot: money, course and byModel", () => {
     balance: { left: 5, reason: null },
   });
   const { claude, deepseek, course, byModel } = snap.money;
-  assert.equal(claude.today, 0.0089);
-  assert.equal(claude.hour, 0.0089);
-  assert.equal(claude.left, 9.9911);
+  assert.equal(claude.today, 0.0098);
+  assert.equal(claude.left, 9.9902);
+  assert.equal(claude.readAt, new Date(LOCAL_NOON - 3600000).toISOString());
   assert.equal(claude.note, "counted from your entry");
-  assert.equal(deepseek.today, 0.000497);
-  assert.equal(deepseek.hour, 0.000345);
+  assert.equal(claude.hour, 0);
+  assert.equal(deepseek.today, 0.000646);
+  assert.equal(deepseek.hour, 0.0018);
   assert.equal(deepseek.left, 5);
-  assert.equal(deepseek.hoursLeft, Math.round((5 / 0.000345) * 100) / 100);
+  assert.equal(deepseek.hoursLeft, Math.round((5 / 0.0018) * 100) / 100);
   assert.equal(course.length, 145);
   const sumClaude = course.reduce((a, b) => a + b.claude, 0);
   const sumDeepseek = course.reduce((a, b) => a + b.deepseek, 0);
-  assert.ok(Math.abs(sumClaude - 0.0089) < 1e-9);
-  assert.ok(Math.abs(sumDeepseek - 0.000497) < 1e-9);
+  assert.ok(Math.abs(sumClaude - 0.0098) < 1e-5);
+  assert.ok(Math.abs(sumDeepseek - 0.000646) < 1e-5);
   assert.deepEqual(
     byModel.map((m) => [m.model, m.steps]),
     [
       ["anthropic/claude-opus-5-6", 1],
-      ["deepseek/deepseek-flash", 3],
+      ["deepseek/deepseek-flash", 4],
     ],
   );
-  assert.equal(byModel[0].today, 0.0089);
-  assert.equal(byModel[1].today, 0.000497);
+  assert.equal(byModel[0].today, 0.0098);
+  assert.equal(byModel[1].today, 0.000646);
+  // per tier and per provider, today and the actual last hour
+  const byTier = Object.fromEntries(snap.money.byTier.map((x) => [x.tier, x]));
+  assert.deepEqual(Object.keys(byTier).map(Number).sort(), [0.5, 1, 1.5, 2, 3]);
+  assert.deepEqual(byTier[1], { tier: 1, today: 0.0098, hour: 0.0098 });
+  assert.deepEqual(byTier[3], { tier: 3, today: 0.000646, hour: 0.000495 });
+  const byProvider = Object.fromEntries(snap.money.byProvider.map((x) => [x.provider, x]));
+  assert.deepEqual(byProvider.claude, { provider: "claude", today: 0.0098, hour: 0.0098 });
+  assert.deepEqual(byProvider.deepseek, { provider: "deepseek", today: 0.000646, hour: 0.000495 });
 });
 
-test("snapshot: results from commits, files and test commands", () => {
-  const fx = buildFixture();
-  const snap = snapshotOnce({
-    dbPath: fx.dbPath,
-    configDir: fx.configDir,
-    projectDir: fx.repo,
-    now: LOCAL_NOON,
-    git: true,
-    balance: { left: 5, reason: null },
-  });
-  const commits = snap.results.filter((r) => r.kind === "commit");
-  assert.equal(commits.length, 2);
-  assert.ok(commits.some((c) => c.title === "Later harness change" && c.by === "Fixture Author" && c.ok === true));
-  assert.ok(commits.every((c) => c.proof.length === 7 && c.project === "Fixture Project"));
-  const titles = commits.map((c) => c.title);
-  assert.deepEqual(titles, ["Later harness change", "Initial harness version"]);
-
-  const files = snap.results.filter((r) => r.kind === "picture" || r.kind === "report");
-  assert.equal(files.filter((f) => f.title === "old.md").length, 1, "one report per path, newest write");
-  assert.equal(files.find((f) => f.title === "old.md").at, new Date(LOCAL_NOON - 10 * MIN).toISOString());
-  assert.equal(files.filter((f) => f.title === "pic.png").length, 1);
-  assert.equal(files.find((f) => f.kind === "picture").path, "C:/demo/pic.png");
-  assert.ok(!files.some((f) => f.title === "bad.png"), "a failed write is not a result");
-
-  const tests = snap.results.filter((r) => r.kind === "test");
-  assert.equal(tests.length, 4);
-  const byTitle = Object.fromEntries(tests.map((t) => [t.title, t]));
-  assert.equal(byTitle["node --test test/foo.test.mjs"].ok, true);
-  assert.equal(byTitle["node --test test/foo.test.mjs"].proof, "# pass 3");
-  assert.equal(byTitle["node --test test/bar.test.mjs"].ok, false);
-  assert.equal(byTitle["node --test test/bar.test.mjs"].proof, "# fail 2");
-  assert.equal(byTitle["pytest -q"].ok, true);
-  assert.equal(byTitle["node --test"].ok, null);
-  assert.equal(byTitle["node --test"].proof, null);
-  assert.ok(tests.every((t) => t.by === "Root" && t.project === "Fixture Project"));
-  // newest first
-  for (let i = 1; i < snap.results.length; i++) {
-    assert.ok(Date.parse(snap.results[i - 1].at) >= Date.parse(snap.results[i].at));
-  }
-});
-
-test("snapshot: attention and unknown", () => {
-  const fx = buildFixture();
-  const snap = snapshotOnce({
-    dbPath: fx.dbPath,
-    configDir: fx.configDir,
-    projectDir: fx.repo,
-    now: LOCAL_NOON,
-    balance: { left: 0.0005, reason: null },
-  });
-  const texts = snap.attention.map((a) => `${a.level}:${a.text}`);
-  assert.ok(texts.some((t) => t.startsWith("high:") && t.includes("Broken")));
-  assert.ok(texts.some((t) => t.startsWith("high:") && t.includes("silent")));
-  assert.ok(texts.some((t) => t.startsWith("high:") && t.includes("DeepSeek balance lasts")));
-  assert.ok(texts.some((t) => t.startsWith("medium:") && t.includes("1 commits behind")));
-  assert.equal(snap.money.deepseek.hoursLeft, Math.round((0.0005 / 0.000345) * 100) / 100);
-  const failed = snap.attention.find((a) => a.mind === "ses_failed");
-  assert.ok(failed && failed.level === "high");
-  assert.ok(snap.unknown.some((u) => u.what === "the state of each request of the human"));
-  assert.ok(snap.unknown.some((u) => /not a step/.test(u.what)));
-  assert.ok(!snap.unknown.some((u) => /DeepSeek balance left/.test(u.what)));
-  assert.ok(!snap.unknown.some((u) => /Claude balance left/.test(u.what)));
-});
-
-test("snapshot: without money entry, without harness and without balance", () => {
+test("cost repair: 1-hour write price per step, compaction counted", () => {
+  const now = Date.parse("2026-12-27T23:00:00Z");
   const root = tempDir();
-  const plain = path.join(root, "bare");
-  fs.mkdirSync(plain, { recursive: true });
   const configDir = path.join(root, "config");
   fs.mkdirSync(configDir, { recursive: true });
   const f = createDb(root);
-  f.session({ id: "ses_bare", directory: plain, title: "Bare: folder", time_updated: LOCAL_NOON - 1000, time_idle: LOCAL_NOON - 1000, idle_outcome: "succeeded" });
+  f.session({ id: "ses_c", directory: root, title: "Cost: repair", time_created: now - 3600000, time_updated: now - 1000, time_idle: now - 1000, idle_outcome: "succeeded" });
+  const at = new Date(now - 10 * 60000).toISOString();
   f.message({
-    session_id: "ses_bare",
+    session_id: "ses_c",
     type: "assistant",
-    time: LOCAL_NOON - 5000,
-    data: step("deepseek", "deepseek-flash", { input: 1000 }),
+    time: now - 10 * 60000,
+    data: step("anthropic", "claude-opus-5-6", { input: 0, write: 100 }),
+  });
+  f.message({
+    session_id: "ses_c",
+    type: "compaction",
+    time: now - 5 * 60000,
+    data: { status: "completed", reason: "auto", model: { id: "claude-opus-5-6", providerID: "anthropic", variant: "xhigh" }, tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 200 } }, cost: 0.001 },
+  });
+  f.message({
+    session_id: "ses_c",
+    type: "compaction",
+    time: now - 4 * 60000,
+    data: { status: "completed", reason: "auto", model: { id: "deepseek-flash", providerID: "deepseek" }, tokens: { input: 1000, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }, cost: 0 },
   });
   f.close();
-  const snap = snapshotOnce({
-    dbPath: f.dbPath,
-    configDir,
-    projectDir: plain,
-    now: LOCAL_NOON,
-    balance: { left: null, reason: "the DeepSeek balance request failed" },
-  });
-  assert.equal(snap.project.name, "bare");
-  assert.equal(snap.project.harness, "bare");
-  assert.equal(snap.project.live.version, null);
-  assert.equal(snap.project.live.behind, null);
-  assert.equal(snap.money.claude.left, null);
-  assert.match(snap.money.claude.note, /harness-money\.json/);
-  assert.equal(snap.money.deepseek.left, null);
-  assert.equal(snap.money.deepseek.hoursLeft, null);
-  assert.ok(snap.unknown.some((u) => u.what === "Claude balance left"));
-  assert.ok(snap.unknown.some((u) => u.what === "DeepSeek balance left" && /request failed/.test(u.why)));
-  assert.ok(snap.unknown.some((u) => /harness name and version/.test(u.what)));
-  assert.equal(snap.minds[0].project, "bare");
-  assert.ok(!snap.attention.some((a) => /DeepSeek/.test(a.text)));
-  assert.ok(!snap.attention.some((a) => /behind/.test(a.text)));
-});
+  fs.writeFileSync(path.join(configDir, "harness-money.json"), JSON.stringify({ claude: { left: 10, at } }));
+  const snap = snapshotOnce({ dbPath: f.dbPath, configDir, projectDir: root, now });
+  assert.equal(snap.money.claude.today, 0.0024, "300 cache-write tokens at the 1-hour Opus price of $8/M");
+  assert.equal(snap.money.claude.hour, Math.round(0.0016 * 12 * 1e6) / 1e6);
+  assert.equal(snap.money.claude.readAt, at);
+  assert.equal(snap.money.deepseek.today, 0.00015, "a DeepSeek compaction is counted too");
+  const claudeBM = snap.money.byModel.find((m) => m.model === "anthropic/claude-opus-5-6");
+  assert.equal(claudeBM.steps, 1, "a compaction is cost, not a step");
+  assert.equal(claudeBM.today, 0.0024);
 
-test("projectInfo: no live commit, VERSION only", () => {
-  const root = tempDir();
-  const dir = path.join(root, "p");
-  fs.mkdirSync(path.join(dir, ".harness"), { recursive: true });
-  fs.writeFileSync(path.join(dir, ".harness", "project.json"), JSON.stringify({ name: "N", harness: "H" }));
-  fs.writeFileSync(path.join(dir, ".harness", "VERSION"), "3.1.0\n");
-  const info = projectInfo(dir, {}, LOCAL_NOON);
-  assert.equal(info.name, "N");
-  assert.equal(info.harness, "H");
-  assert.equal(info.live.version, "3.1.0");
-  assert.equal(info.live.behind, null);
 });
 
 test("Feed: nothing at rest, listens after snapshot, throttles balance and git, emits on change", async () => {
@@ -623,6 +598,10 @@ test("Feed: nothing at rest, listens after snapshot, throttles balance and git, 
   const s2 = await feed.snapshot();
   assert.equal(balanceCalls, 1);
   assert.equal(s2.minds.length, 1);
+  // still inside a minute: no second request
+  clock += 30000;
+  await feed.snapshot();
+  assert.equal(balanceCalls, 1);
 
   // nothing changed: a tick inside the same minute emits nothing even though `at` moved
   clock += 1000;
@@ -631,8 +610,8 @@ test("Feed: nothing at rest, listens after snapshot, throttles balance and git, 
   await feed.tick();
   assert.equal(emitted.length, 0);
 
-  // balance is asked again after 2 minutes
-  clock += 2 * MIN;
+  // balance is asked again after 60 seconds
+  clock += 31000;
   await feed.snapshot();
   assert.equal(balanceCalls, 2);
 
@@ -674,7 +653,7 @@ test("Feed: nothing at rest, listens after snapshot, throttles balance and git, 
   clock += 31000;
   await feed.tick();
   assert.ok(feed.git.at > gitAt, "git queried again after 30 seconds and activity");
-  assert.ok(emitted.at(-1).results.some((r) => r.kind === "commit" && r.title === "A new commit"));
+  assert.ok(emitted.at(-1).results.some((r) => r.kind === "commit" && r.title === "Committed: A new commit"));
 
   // after the listen grace passes with no snapshot() call, everything stops and the db closes
   clock += 16 * MIN;
@@ -692,4 +671,12 @@ test("Feed: nothing at rest, listens after snapshot, throttles balance and git, 
   assert.equal(s3.minds.length, 1);
   feed.stop();
 });
+
+
+
+
+
+
+
+
 

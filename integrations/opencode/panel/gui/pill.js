@@ -23,7 +23,7 @@ exports.create = function (ctx, feed, acts, list, trouble) {
     function money(snap, wide) {
         const pay = snap && snap.money;
         if (!pay) return [];
-        const hour = (pay.claude ? pay.claude.hour || 0 : 0) + (pay.deepseek ? pay.deepseek.hour || 0 : 0);
+        const hour = ["claude", "deepseek"].reduce((sum, key) => sum + ((words.pay(snap, key, Date.now()) || {}).spent || 0), 0);
         const out = [ui.text(t("pill.hour", { money: words.money(hour) }), TEXT, { color: "text-faint", tabular: true, noWrap: true })];
         if (wide) {
             for (const key of ["claude", "deepseek"]) {
@@ -40,7 +40,7 @@ exports.create = function (ctx, feed, acts, list, trouble) {
         const minds = feed.minds();
         const c = crew.counts(minds);
         const now = Date.now();
-        const urgent = needs.list(snap, now, t, acts.who);
+        const urgent = needs.list(words.paced(snap, Date.now()), now, t, acts.who);
         const mine = acts.home();
         const away = mine !== null && mine.id !== props.sessionId;
         // What needs the human comes before the money when both want the room.

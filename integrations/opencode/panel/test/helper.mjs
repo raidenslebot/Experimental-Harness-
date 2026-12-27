@@ -51,7 +51,8 @@ const SCHEMA = `
 create table session_v2 (
   id text primary key, parent_id text, project_id text, directory text, title text, agent text,
   model text, cost real, time_created integer, time_updated integer, time_busy integer, time_idle integer,
-  idle_outcome text, time_archived integer
+  idle_outcome text, time_archived integer,
+  summary_additions integer, summary_deletions integer, summary_files integer, summary_diffs text
 );
 create table session_message (
   id text primary key, session_id text, type text, seq integer, time_created integer, time_updated integer, data text
@@ -85,13 +86,19 @@ export function createDb(dir) {
         time_idle: null,
         idle_outcome: null,
         time_archived: null,
+        summary_additions: null,
+        summary_deletions: null,
+        summary_files: null,
+        summary_diffs: null,
         ...s,
       };
       db.prepare(
         `insert into session_v2 (id, parent_id, project_id, directory, title, agent, model, cost,
-          time_created, time_updated, time_busy, time_idle, idle_outcome, time_archived)
+          time_created, time_updated, time_busy, time_idle, idle_outcome, time_archived,
+          summary_additions, summary_deletions, summary_files, summary_diffs)
          values (:id, :parent_id, :project_id, :directory, :title, :agent, :model, :cost,
-          :time_created, :time_updated, :time_busy, :time_idle, :idle_outcome, :time_archived)`,
+          :time_created, :time_updated, :time_busy, :time_idle, :idle_outcome, :time_archived,
+          :summary_additions, :summary_deletions, :summary_files, :summary_diffs)`,
       ).run(row);
       return row;
     },

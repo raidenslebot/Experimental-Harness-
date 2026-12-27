@@ -36,6 +36,11 @@ exports.create = function (ctx, feed) {
         else Toast.Error(I18n.T(bad, { who: who(m), why: why(res) }));
     }
 
+    /** Tells a lead what the human did, as a note beside its conversation; nothing is asked of it. */
+    async function tell(id, text) {
+        if (id) await Server.RequestAsync("POST", `/api/session/${id}/synthetic`, { text, description: "Harness", resume: false });
+    }
+
     /** Lays a card into tier 1's message box, wherever the human is. */
     function card(title, text) {
         const mind = home();
@@ -77,7 +82,9 @@ exports.create = function (ctx, feed) {
 
     /** Stops them all. A helper that ends wakes its lead, so whoever is awake again is stopped again. */
     async function pauseAll() {
-        const ids = others().map((m) => m.id);
+        const all = others();
+        const ids = all.map((m) => m.id);
+        const mine = home();
         resting.Set(ids);
         let left = ids;
         for (const wait of [1.5, 2.5, 4]) {
@@ -89,6 +96,7 @@ exports.create = function (ctx, feed) {
             });
             if (left.length === 0) break;
         }
+        if (mine) await tell(mine.id, I18n.T("trouble.told", { names: all.map(who).join(", ") }));
         if (left.length === 0) Toast.Info(I18n.T("trouble.pausedAll", { count: ids.length }));
         else Toast.Error(I18n.T("trouble.pausedNot", { count: left.length }));
     }
@@ -111,7 +119,11 @@ exports.create = function (ctx, feed) {
             if (mind) open(mind.id);
             else Toast.Info(I18n.T("act.noHome"));
         },
-        stop: (m) => send(`/api/session/${m.id}/interrupt`, {}, "act.stopped", "act.stopFailed", m),
+        /** Stops one mind and tells its lead, so that nobody waits for it or starts it again. */
+        async stop(m) {
+            await send(`/api/session/${m.id}/interrupt`, {}, "act.stopped", "act.stopFailed", m);
+            await tell(m.parent || m.lead, I18n.T("act.told", { who: who(m) }));
+        },
         goOn: (m) => send(`/api/session/${m.id}/prompt`, { text: I18n.T("act.continueText") }, "act.continued", "act.continueFailed", m),
         others,
         pauseAll,

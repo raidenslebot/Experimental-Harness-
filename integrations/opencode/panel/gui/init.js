@@ -15,6 +15,16 @@ module.exports = plugin.defineWindow((ctx) => {
 
     ctx.AddSlot({ id: "line", at: "composer.before", order: 0, render: pill });
 
+    // Draws nothing: only the window's own layer is told how high the window is.
+    ctx.AddSlot({
+        id: "measure",
+        at: "window.overlay",
+        render: (_view, props) => {
+            views.measure(props.height);
+            return null;
+        },
+    });
+
     ctx.AddCommand({
         id: "crew",
         title: I18n.T("command.open"),

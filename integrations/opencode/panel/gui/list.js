@@ -5,9 +5,9 @@ const ui = require("@opencode/ui");
 const coil = require("./coil.js");
 const crew = require("./crew.js");
 const words = require("./words.js");
-const { TEXT, SMALL } = require("./views.js");
+const { TEXT, SMALL, tile } = require("./views.js");
 
-const WIDE = 640;
+const WIDE = 700;
 const NARROW = 372;
 
 exports.create = function (ctx, feed, acts, views) {
@@ -19,39 +19,54 @@ exports.create = function (ctx, feed, acts, views) {
     const id = () => (Layout.Narrow() ? "crew-narrow" : "crew");
     const shown = () => Popover.IsOpen("crew") || Popover.IsOpen("crew-narrow");
 
-    /** One key: what it cost this hour, what is left, how long that lasts. */
-    function key(name, k) {
-        const time = words.lasts(k.left, k.hour);
-        const cell = (text, props) => ui.text(text, SMALL, Object.assign({ tabular: true, noWrap: true, textAlign: "end", color: "text-faint" }, props));
+    /** One key: who runs on it, how fast money leaves now, what is left, how long that lasts at this speed. */
+    function key(name, k, busy, wide) {
         const known = typeof k.left === "number";
-        const soon = time !== null && time < 7200000;
-        return ui.row({ key: name, align: "center", gap: 12 }, [
-            ui.text(t(`money.${name}`), SMALL, { color: "text-chrome", w: 58 }),
-            cell(t("pill.hour", { money: words.money(k.hour) || "\u2014" }), { w: 96 }),
-            known ? cell(t("head.left", { money: words.money(k.left) }), { w: 78, color: "text-chrome" }) : cell(t("head.unknown"), { w: 172, help: k.note || undefined }),
-            known ? cell(time !== null ? t("head.lasts", { time: words.span(time) }) : "", { w: 82, color: soon ? "status-danger" : "text-faint" }) : null,
+        const time = words.lasts(k.left, k.rate);
+        const cell = (text, props) => ui.text(text, SMALL, Object.assign({ tabular: true, noWrap: true, textAlign: "end", color: "text-faint" }, props));
+        return ui.row({ key: name, w: "full", align: "center", gap: wide ? 12 : 8, h: 20 }, [
+            tile(name, 15),
+            ui.text(t(`money.${name}`), TEXT, { color: "text-chrome", weight: "medium", w: 64 }),
+            wide ? ui.text(t("head.busy", { count: busy }), SMALL, { color: "text-muted", w: 84, tabular: true }) : null,
+            ui.spacer(),
+            cell(k.rate > 0.005 ? t(wide ? "head.now" : "head.nowShort", { money: words.money(k.rate) }) : t("head.rest"), { help: t("pill.hour", { money: words.money(k.spent) || "\u2014" }) }),
+            known ? cell(t("head.left", { money: words.money(k.left) }), { w: 76, color: "text-chrome" }) : cell(t("head.unknown"), { help: k.note || undefined }),
+            known ? cell(time !== null ? t("head.lasts", { time: words.span(time) }) : "", { w: wide ? 84 : 76, color: time !== null && time < 7200000 ? "status-danger" : "text-faint" }) : null,
         ].filter(Boolean));
     }
 
     function head(view, wide) {
         const snap = feed.snap();
         const minds = feed.minds();
+        const now = Date.now();
         const c = crew.counts(minds);
-        const size = 44;
-        const pay = snap && snap.money;
-        const dots = crew.dots(minds, 90, feed.fresh());
-        const v = [dots.map((d) => d.state.charAt(0) + (d.fresh ? "!" : "")).join(""), pay ? JSON.stringify([pay.claude, pay.deepseek]) : "", wide, view.dark, I18n.Locale().id].join("|");
-        return view.Memo("crew-head", v, () =>
-            ui.row({ w: "full", align: "center", gap: 12, pt: 8, pb: 12, pl: 8, pr: 8, wrap: !wide }, [
+        const busy = { claude: 0, deepseek: 0 };
+        for (const m of minds) if (crew.ACTIVE[m.state]) busy[words.engine(m).provider]++;
+        const keys = { claude: words.pay(snap, "claude", now), deepseek: words.pay(snap, "deepseek", now) };
+        const sums = crew.tiers(minds);
+        const dots = crew.dots(minds.filter((m) => m.state !== "done"), 40, feed.fresh());
+        const counted = minds.some((m) => m.output);
+        const shown = (k) => (k ? [words.money(k.rate), words.money(k.left), Math.floor((words.lasts(k.left, k.rate) || 0) / 60000)].join() : "");
+        const v = [dots.map((d) => d.state.charAt(0) + (d.fresh ? "!" : "")).join(""), shown(keys.claude), shown(keys.deepseek), sums.map((s) => `${s.busy}:${words.money(s.cost)}`).join(), counted, wide, view.dark, I18n.Locale().id].join("|");
+        return view.Memo("crew-head", v, () => {
+            const size = 40;
+            const people = ui.row({ align: "center", gap: 10 }, [
                 ui.canvas({ w: size, h: size, viewBox: [size, size], shapes: coil.crew(size, dots) }),
-                ui.col({ gap: 2, shrink: true, minW: 0 }, [
-                    ui.text(c.busy > 0 ? t("pill.busy", { count: c.busy }) : t("pill.idle"), { size: 15, weight: "semibold", lineHeight: 20, color: "text-chrome", noWrap: true }),
-                    ui.text(c.total > c.busy ? t("head.finished", { count: c.total - c.busy }) : t("head.none"), SMALL, { color: "text-faint", noWrap: true }),
-                ]),
-                ui.spacer(),
-                pay ? ui.col({ gap: 4 }, [key("claude", pay.claude || {}), key("deepseek", pay.deepseek || {})]) : null,
-            ].filter(Boolean))
-        );
+                ui.text(c.busy > 0 ? t("pill.busy", { count: c.busy }) : t("pill.idle"), { size: 15, weight: "semibold", lineHeight: 20, color: "text-chrome", noWrap: true }),
+            ]);
+            const money = ui.col(wide ? { grow: 1, shrink: true, minW: 0, pl: 16 } : { w: "full" }, ["claude", "deepseek"].filter((k) => keys[k]).map((k) => key(k, keys[k], busy[k], wide)));
+            const cells = sums.map((s) => ui.col({ key: `sum-${crew.tierOf(s.mind)}`, w: wide ? undefined : 82, grow: wide ? 1 : undefined, gap: 1 }, [
+                ui.text(`${t(words.role(s.mind))}${s.busy > 0 ? ` \u00d7${s.busy}` : ""}`, SMALL, { color: s.busy > 0 ? "text-chrome" : "text-faint", noWrap: true }),
+                ui.text(words.money(s.cost), SMALL, { color: "text-faint", tabular: true }),
+            ]));
+            return ui.col({ w: "full", pt: 8, px: 8, pb: 8, gap: 10 }, [
+                wide ? ui.row({ w: "full", align: "center" }, [people, money]) : people,
+                wide ? null : money,
+                ui.col({ w: "full", gap: 4 }, [ui.text(t("head.tiers"), SMALL, { color: "text-faint" }), ui.row({ w: "full", wrap: !wide, gap: 8 }, cells)]),
+                counted ? null : ui.text(t("head.uncounted"), SMALL, { color: "text-faint", wrap: true, w: "full" }),
+                ui.box({ w: "full", h: 1, fill: "border-weak" }),
+            ].filter(Boolean));
+        });
     }
 
     /** The last thing that came out, and the way on to the whole picture. */
@@ -60,8 +75,8 @@ exports.create = function (ctx, feed, acts, views) {
         const age = last ? words.span(Date.now() - crew.time(last.at)) : "";
         return view.Memo("crew-foot", `${last ? last.title + last.at : ""}${age}${view.dark}${I18n.Locale().id}`, () =>
             ui.row({ w: "full", h: 32, px: 8, gap: 8, align: "center", mt: 4 }, [
-                last ? ui.box({ w: 5, h: 5, radius: 2.5, fill: last.ok === false ? "status-danger" : last.ok ? "status-success" : "icon-weaker" }) : null,
-                last ? ui.text(t(`made.${last.kind}`, { what: last.title }), SMALL, { color: "text-muted", truncate: true, shrink: true, minW: 0 }) : null,
+                last ? views.mark(last) : null,
+                last ? ui.text(views.made(last), SMALL, { color: "text-muted", truncate: true, shrink: true, minW: 0 }) : null,
                 last ? ui.text(`${last.by}  \u00b7  ${age}`, SMALL, { color: "text-faint", noWrap: true, tabular: true }) : null,
             ].filter(Boolean))
         );
@@ -88,7 +103,7 @@ exports.create = function (ctx, feed, acts, views) {
                 feed.from() === "own" && !none
                     ? ui.col({ px: 8, pb: 8, gap: 2 }, [ui.text(t("off.title"), SMALL, { color: "status-warning" }), ui.text(t("off.text"), SMALL, { color: "text-faint" })])
                     : null,
-                none ? empty(feed.from()) : ui.frame({ key: "harness-rows", direction: "col", role: "list", focusGroup: true, w: "full", maxH: 420, scrollY: true, pb: 4 }, views.rows(view, wide, { sessionId: here ? here.id : "" })),
+                none ? empty(feed.from()) : ui.frame({ key: "harness-rows", direction: "col", role: "list", focusGroup: true, w: "full", maxH: views.room(wide ? 215 : 290, 500), scrollY: true, pb: 4 }, views.rows(view, wide, { sessionId: here ? here.id : "" })),
                 none || !(feed.snap().results || []).length ? null : foot(view),
             ].filter(Boolean));
         };

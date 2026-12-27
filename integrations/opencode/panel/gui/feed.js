@@ -7,10 +7,13 @@ const crew = require("./crew.js");
 
 const RPC = "harness-panel";
 const DAY = 86400000;
-const BEAT = 300;
+// Changes are sent by the server part; asking again only keeps it listening.
+const BEAT = 60;
 const RETRY = [3, 10, 30, 120, 600];
 /** How long a dot stays lit after its mind really did something, in seconds. */
 const FRESH = 4;
+/** How long after its last draw a view still keeps the one-second clock running. */
+const LOOKING = 2500;
 
 exports.create = function (ctx) {
     const Server = ctx.GetService("Server");
@@ -30,6 +33,7 @@ exports.create = function (ctx) {
     let hidden = false;
     let ticking = null;
     let timer = null;
+    let seenAt = 0;
 
     function take(next, source) {
         const before = steps;
@@ -92,6 +96,8 @@ exports.create = function (ctx) {
 
     function again(seconds) {
         if (timer !== null) task.cancel(timer);
+        timer = null;
+        if (hidden || gone) return;
         timer = task.delay(seconds, () => {
             timer = null;
             if (!hidden) ask();
@@ -99,7 +105,7 @@ exports.create = function (ctx) {
     }
 
     async function ask() {
-        if (asking || gone) return;
+        if (asking || gone || hidden) return;
         asking = true;
         const res = Server.IsLive() ? await Server.RpcAsync(RPC, "snapshot", {}, { timeout: 20 }) : { ok: false };
         asking = false;
@@ -133,10 +139,29 @@ exports.create = function (ctx) {
     });
     App.VisibilityChanged.Connect((shown) => {
         hidden = !shown;
-        if (shown) ask();
+        if (!shown) {
+            if (timer !== null) {
+                task.cancel(timer);
+                timer = null;
+            }
+            if (ticking !== null) {
+                task.cancel(ticking);
+                ticking = null;
+            }
+        } else {
+            ask();
+        }
     });
     ctx.Disposing.Connect(() => {
         gone = true;
+        if (timer !== null) {
+            task.cancel(timer);
+            timer = null;
+        }
+        if (ticking !== null) {
+            task.cancel(ticking);
+            ticking = null;
+        }
     });
     task.spawn(ask);
 
@@ -149,12 +174,13 @@ exports.create = function (ctx) {
         from: () => from,
         fresh: () => fresh,
         mind: (id) => (built.nodes[id] ? built.nodes[id].mind : null),
-        /** While `looks()` holds, ages on screen are kept true: once a second. */
-        tick(looks) {
-            if (ticking !== null) return;
+        /** Called on each draw of the pill or the list: ages count on once a second while either is drawn. */
+        tick() {
+            seenAt = Date.now();
+            if (ticking !== null || hidden || gone) return;
             const beat = () => {
                 ticking = null;
-                if (gone || hidden || !looks()) return;
+                if (gone || hidden || Date.now() - seenAt > LOOKING) return;
                 clock.Fire();
                 ticking = task.delay(1, beat);
             };

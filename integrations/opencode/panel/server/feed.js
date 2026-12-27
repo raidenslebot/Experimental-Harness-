@@ -1,4 +1,4 @@
-// The harness panel feed: builds one snapshot of what the harness is doing and what it costs
+﻿// The harness panel feed: builds one snapshot of what the harness is doing and what it costs
 // from OpenCode's own records (SQLite, read-only), the project folders and the harness files.
 // Plain ESM with no plugin imports, so node tests and the private-server proof can use it directly.
 import fs from "node:fs";
@@ -6,43 +6,25 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
+import { DEFAULT_PRICES, stepCost } from "../../cost.mjs";
+export { DEFAULT_PRICES, stepCost };
 
 export const RPC_ID = "harness-panel";
-
-// The app's own price list (USD per million tokens) as served by GET /api/model on OpenCode 2.6.7.
-// `context` is the model's context window; `tiers` are the context-size overrides the app applies.
-export const DEFAULT_PRICES = {
-  "deepseek/deepseek-flash": { input: 0.15, output: 0.6, cacheRead: 0.003, cacheWrite: 0, context: 1048576 },
-  "deepseek/deepseek-v4-pro": { input: 0.66, output: 1.98, cacheRead: 0.022, cacheWrite: 0, context: 1048576 },
-  "anthropic/claude-opus-5-6": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, context: 1000000 },
-  "anthropic/claude-sonnet-5-6": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, context: 1000000 },
-  "anthropic/claude-haiku-5-5": {
-    input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, context: 1000000,
-    tiers: [{ over: 100000, input: 0.5, output: 2.5, cacheRead: 0.05, cacheWrite: 0.625 }],
-  },
-  "anthropic/claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, cacheWrite: 10, context: 432000 },
-  "anthropic/claude-fable-5-2-fast": { input: 16, output: 80, cacheRead: 0.4, cacheWrite: 20, context: 432000 },
-  "anthropic/claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, cacheWrite: 2.5, context: 432000 },
-  "anthropic/claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, context: 432000 },
-  "anthropic/claude-opus-5-5-fast": { input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10, context: 432000 },
-  "anthropic/claude-fable-5-1": { input: 10, output: 50, cacheRead: 0.25, cacheWrite: 12.5, context: 432000 },
-  "anthropic/claude-opus-5": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, context: 432000 },
-  "anthropic/claude-opus-5-fast": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5, context: 432000 },
-  "anthropic/claude-sonnet-5": { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5, context: 432000 },
-  "anthropic/claude-fable-5": { input: 10, output: 50, cacheRead: 1, cacheWrite: 12.5, context: 432000 },
-  "anthropic/claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, context: 432000 },
-  "anthropic/claude-opus-4-7": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, context: 432000 },
-  "anthropic/claude-sonnet-4-6": { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75, context: 432000 },
-  "anthropic/claude-opus-4-6": { input: 5, output: 25, cacheRead: 0.5, cacheWrite: 6.25, context: 432000 },
-  "anthropic/claude-haiku-4-5": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25, context: 200000 },
-  "anthropic/claude-haiku-4-5-20251001": { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25, context: 200000 },
-};
 
 const MINUTE = 60000;
 const HOUR = 3600000;
 const DAY = 86400000;
 const SILENT_AFTER = 5 * MINUTE;
 const COURSE_BUCKET = 10 * MINUTE;
+// The hourly rate comes from the last 5 minutes so that a stop is seen at once.
+export const RATE_WINDOW = 5 * MINUTE;
+// DeepSeek's balance answer arrives about 3 minutes late: spending recorded after that is not in it yet.
+export const BALANCE_LAG = 3 * MINUTE;
+// Claude's console reading lags about 2.5 minutes: a reading is booked against what had ended before that.
+export const CLAUDE_LAG = 150000;
+// Characters of streamed text per output token, by model family (measured on this harness's own records).
+const CHARS_PER_TOKEN = { deepseek: 3.27, claude: 2.42 };
+const charsPerToken = (family) => CHARS_PER_TOKEN[family] || 3.5;
 
 export const defaultDbPath = () =>
   path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), ".local", "share"), "opencode", "opencode.db");
@@ -53,7 +35,7 @@ const iso = (ms) => (ms == null || !Number.isFinite(Number(ms)) ? null : new Dat
 const r6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
 const clampText = (s, max) => {
   const t = String(s ?? "").replace(/\s+/g, " ").trim();
-  return t.length <= max ? t : `${t.slice(0, max - 1)}…`;
+  return t.length <= max ? t : `${t.slice(0, max - 1)}â€¦`;
 };
 const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
 
@@ -82,27 +64,19 @@ function familyOf(key, d) {
   return null;
 }
 
-// USD of one completed assistant step, from its token counts and the price list; null when the model is unknown.
-export function stepCost(d, prices = DEFAULT_PRICES) {
-  const key = modelKey(d);
-  const tokens = d?.tokens;
-  if (!tokens) return null;
-  let p = key ? prices[key] : null;
-  if (!p && d?.model?.providerID === "opencode") p = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-  if (!p) return null;
-  const input = Number(tokens.input) || 0;
-  const output = Number(tokens.output) || 0;
-  const reasoning = Number(tokens.reasoning) || 0;
-  const read = Number(tokens.cache?.read) || 0;
-  const write = Number(tokens.cache?.write) || 0;
-  const context = input + read + write;
-  let tier = null;
-  for (const t of p.tiers || []) if (context > t.over && (!tier || t.over > tier.over)) tier = t;
-  const rate = (name) => (tier && typeof tier[name] === "number" ? tier[name] : p[name]);
-  return (
-    (input * rate("input") + (output + reasoning) * rate("output") + read * rate("cacheRead") + write * rate("cacheWrite")) /
-    1e6
-  );
+function errorWords(e) {
+  if (!e) return "";
+  if (typeof e === "string") return clampText(e, 280);
+  if (typeof e === "object") {
+    const text = e.message || e.error || e.code || e.name;
+    if (text) return clampText(text, 280);
+    try {
+      return clampText(JSON.stringify(e), 280);
+    } catch {
+      return "";
+    }
+  }
+  return clampText(String(e), 280);
 }
 
 function toolWords(d) {
@@ -188,31 +162,38 @@ export function testVerdict(output) {
   let failLine = null;
   let explicitFail = null;
   let explicitPass = null;
-  for (const line of lines) {
-    let m;
-    if ((m = /(?:^|[\s#ℹ✔])pass\s+(\d+)\b/i.exec(line)) || (m = /\b(\d+)\s+pass(?:ed|ing)?\b/i.exec(line))) {
-      pass = (pass ?? 0) + Number(m[1]);
+  const add = (which, n, line) => {
+    if (which === "pass") {
+      pass = (pass ?? 0) + n;
       if (!passLine) passLine = line;
-    }
-    if (
-      (m = /(?:^|[\s#ℹ✖×])fails?\s+(\d+)\b/i.exec(line)) ||
-      (m = /\bfail(?:ed|ing)?\s*[:=]?\s+(\d+)\b/i.exec(line)) ||
-      (m = /\b(\d+)\s+(?:failed|failing)\b/i.exec(line))
-    ) {
-      fail = (fail ?? 0) + Number(m[1]);
+    } else {
+      fail = (fail ?? 0) + n;
       if (!failLine) failLine = line;
     }
+  };
+  for (const line of lines) {
+    let m;
+    const p1 = /(?:^|[\s#â„¹âœ”])pass\s+(\d+)\b/i.exec(line);
+    const p2 = p1 ? null : /\b(\d+)\s+pass(?:ed|ing)\b/i.exec(line);
+    if (p1) add("pass", Number(p1[1]), line);
+    else if (p2) add("pass", Number(p2[1]), line);
+    const f1 = /(?:^|[\s#â„¹âœ–Ã—])fails?\s+(\d+)\b/i.exec(line);
+    const f2 = f1 ? null : /\b(\d+)\s+(?:failed|failing)\b/i.exec(line);
+    const f3 = f1 || f2 ? null : /\bfail(?:ed|ing)?\s*[:=]\s*(\d+)\b/i.exec(line);
+    if (f1) add("fail", Number(f1[1]), line);
+    else if (f2) add("fail", Number(f2[1]), line);
+    else if (f3) add("fail", Number(f3[1]), line);
     if (/^(?:FAIL|FAILED|not ok)\b/.test(line) && !explicitFail) explicitFail = line;
     if (/\b(?:all\s+tests?\s+passed|tests?\s+passed|PASS)\b/i.test(line) && !/\bfail/i.test(line) && !explicitPass)
       explicitPass = line;
   }
-  if (fail != null && fail > 0) return { ok: false, proof: clampText(failLine || explicitFail || `${fail} failed`, 200) };
-  if (pass != null && pass > 0) return { ok: true, proof: clampText(passLine || `${pass} passed`, 200) };
-  if (fail === 0 && pass != null && pass > 0) return { ok: true, proof: clampText(passLine, 200) };
-  if (explicitFail) return { ok: false, proof: clampText(explicitFail, 200) };
-  if (explicitPass) return { ok: true, proof: clampText(explicitPass, 200) };
-  if (fail === 0) return { ok: null, proof: clampText(failLine, 200) };
-  return { ok: null, proof: null };
+  if (fail != null && fail > 0)
+    return { ok: false, proof: clampText(failLine || explicitFail || `${fail} failed`, 200), pass, fail };
+  if (pass != null && pass > 0) return { ok: true, proof: clampText(passLine || `${pass} passed`, 200), pass, fail };
+  if (explicitFail) return { ok: false, proof: clampText(explicitFail, 200), pass, fail };
+  if (explicitPass) return { ok: true, proof: clampText(explicitPass, 200), pass, fail };
+  if (fail === 0) return { ok: null, proof: clampText(failLine, 200), pass, fail };
+  return { ok: null, proof: null, pass, fail };
 }
 
 function projectMeta(dir, cache) {
@@ -279,16 +260,27 @@ function gitCommits(folders, now) {
     try {
       if (!fs.existsSync(folder)) continue;
       const text = gitOut(
-        ["log", `--since=${new Date(cutoff).toISOString()}`, "--format=%H%x1f%aI%x1f%an%x1f%s"],
+        ["log", `--since=${new Date(cutoff).toISOString()}`, "--numstat", "--format=@@%H%x1f%aI%x1f%an%x1f%s"],
         folder,
       );
       if (!text) continue;
+      let current = null;
       for (const line of text.split(/\r?\n/)) {
-        const [sha, at, author, subject] = line.split("\x1f");
-        if (!sha || !at) continue;
-        const t = Date.parse(at);
-        if (!Number.isFinite(t) || t < cutoff) continue;
-        out.push({ sha, at: iso(t), author: author || "", subject: subject || "", folder });
+        if (line.startsWith("@@")) {
+          const [sha, at, author, subject] = line.slice(2).split("\x1f");
+          current = null;
+          if (!sha || !at) continue;
+          const t = Date.parse(at);
+          if (!Number.isFinite(t) || t < cutoff) continue;
+          current = { sha, at: iso(t), author: author || "", subject: subject || "", folder, files: [] };
+          out.push(current);
+        } else if (current && line.includes("\t")) {
+          const [a, d, ...rest] = line.split("\t");
+          const path = rest.join("\t");
+          const added = /^\d+$/.test(a) ? Number(a) : 0;
+          const deleted = /^\d+$/.test(d) ? Number(d) : 0;
+          if (path) current.files.push({ added, deleted, path });
+        }
       }
     } catch {
       /* not a repository or git missing: no commits from here */
@@ -297,7 +289,7 @@ function gitCommits(folders, now) {
   return out;
 }
 
-function toolResultsOf(rows, sessionId, broken) {
+function toolResultsOf(rows, sessionId, broken, collector) {
   const out = [];
   for (const row of rows) {
     const d = parseJson(row.data);
@@ -313,11 +305,12 @@ function toolResultsOf(rows, sessionId, broken) {
     if (name === "generate_image" || name === "generate_video") {
       if (status === "completed" || status === "error") {
         const file = input.path || null;
+        const made = file ? baseName(file) : clampText(input.prompt || "a picture", 80);
         out.push({
           key,
           at,
           kind: "picture",
-          title: file ? baseName(file) : clampText(input.prompt || `made by ${name}`, 80),
+          title: name === "generate_image" ? `Drew ${made}` : `Made video ${made}`,
           ok: status === "completed",
           proof: status === "completed" ? `${name} completed` : `${name} error`,
           path: file,
@@ -330,10 +323,25 @@ function toolResultsOf(rows, sessionId, broken) {
       if (status !== "completed") continue;
       const file = input.path || input.filePath || input.file || null;
       if (!file) continue;
+      if (collector) {
+        let added = 0;
+        let removed = 0;
+        if (name === "write") added = countLines(input.content);
+        else if (name === "edit") {
+          added = countLines(input.newString);
+          removed = countLines(input.oldString);
+        } else if (typeof input.patch === "string") {
+          for (const line of input.patch.split(/\r?\n/)) {
+            if (line.startsWith("+") && !line.startsWith("+++")) added += 1;
+            else if (line.startsWith("-") && !line.startsWith("---")) removed += 1;
+          }
+        }
+        collector.writes.push({ path: file, added, removed, at: row.time_created, cls: fileClass(file) });
+      }
       if (IMAGE_EXT.test(file)) {
-        out.push({ key, at, kind: "picture", title: baseName(file), ok: true, proof: null, path: file, sessionId });
+        out.push({ key, at, kind: "picture", title: `Drew ${baseName(file)}`, ok: true, proof: null, path: file, sessionId });
       } else if (REPORT_EXT.test(file)) {
-        out.push({ key, at, kind: "report", title: baseName(file), ok: true, proof: null, path: file, sessionId });
+        out.push({ key, at, kind: "report", title: `Wrote ${baseName(file)}`, ok: true, proof: null, path: file, sessionId });
       }
       continue;
     }
@@ -343,14 +351,31 @@ function toolResultsOf(rows, sessionId, broken) {
       if (status !== "completed" && status !== "error") continue;
       const output = partOutput(d.state) || (typeof d.state?.error === "string" ? d.state.error : "");
       const verdict = testVerdict(output);
+      // Never a raw command in the title: plain words of what came out, or "Tests ran" when it can't be told.
+      const title =
+        verdict.ok === true
+          ? verdict.pass != null && verdict.pass > 0
+            ? `Tests passed: ${verdict.pass}`
+            : "Tests passed"
+          : verdict.ok === false
+            ? verdict.fail != null && verdict.fail > 0
+              ? `Tests failed: ${verdict.fail}`
+              : "Tests failed"
+            : "Tests ran";
+      if (collector) {
+        if (verdict.pass != null) collector.tests.passed += verdict.pass;
+        if (verdict.fail != null) collector.tests.failed += verdict.fail;
+      }
       out.push({
         key,
         at,
         kind: "test",
-        title: clampText(command, 120),
+        title,
         ok: verdict.ok,
         proof: verdict.proof,
         path: null,
+        pass: verdict.pass,
+        fail: verdict.fail,
         sessionId,
       });
     }
@@ -368,18 +393,50 @@ function rootOf(id, parentMap) {
   return current;
 }
 
-function tierOf(s, leads) {
-  if (s.agent === "fixme") return 0.5;
-  if (Object.hasOwn(leads, s.id)) return 1.5;
-  if (s.agent === "judge") return "teacher";
-  if (s.agent === "artist") return "artist";
-  if (s.agent === "manager") return 2;
-  if (!s.parent_id) return 1;
-  return 3;
+function tierRole(s, leads) {
+  if (s.agent === "fixme") return { tier: 0.5, role: "caterer" };
+  if (Object.hasOwn(leads, s.id)) return { tier: 1.5, role: "tier15" };
+  if (s.agent === "judge") return { tier: 3, role: "teacher" };
+  if (s.agent === "artist") return { tier: 3, role: "artist" };
+  if (s.agent === "manager") return { tier: 2, role: "manager" };
+  if (!s.parent_id) return { tier: 1, role: "tier1" };
+  if (s.agent === "scout") return { tier: 3, role: "scout" };
+  return { tier: 3, role: "worker" };
 }
 
+const MODEL_NAMES = { opus: "Opus", sonnet: "Sonnet", haiku: "Haiku", fable: "Fable", deepseek: "DeepSeek", flash: "Flash", pro: "Pro", gpt: "GPT", grok: "Grok" };
+// "anthropic/claude-opus-5-6" reads "Opus 5.6"; "deepseek/deepseek-flash" reads "DeepSeek Flash".
+function spokenModel(key) {
+  if (!key) return null;
+  const parts = String(key).split("/").pop().split("-").filter((p) => p !== "claude");
+  const out = [];
+  for (const p of parts) {
+    if (/^\d+$/.test(p) && out.length > 0 && /^[\d.]+$/.test(out[out.length - 1])) out[out.length - 1] += `.${p}`;
+    else out.push(MODEL_NAMES[p] || (/^\d/.test(p) ? p : p.charAt(0).toUpperCase() + p.slice(1)));
+  }
+  return out.join(" ") || null;
+}
+
+const CODE_EXT = new Set(["cs", "xml", "mjs", "js", "ts", "tsx", "py", "rs", "wgsl", "css", "json", "toml", "ps1"]);
+const fileExt = (p) => {
+  const m = /\.([A-Za-z0-9]+)$/.exec(String(p || ""));
+  return m ? m[1].toLowerCase() : "";
+};
+const fileClass = (p) => {
+  const ext = fileExt(p);
+  if (CODE_EXT.has(ext)) return "code";
+  if (ext === "md" || ext === "txt" || ext === "pdf" || ext === "rst" || ext === "adoc") return "text";
+  return "other";
+};
+const countLines = (text) => {
+  if (text == null) return 0;
+  const s = String(text);
+  if (s === "") return 0;
+  return s.split(/\r?\n/).length;
+};
+
 // Reads everything for one session; cached by signature so only changed conversations are read again.
-function detailSession(db, s, cutoff24, broken) {
+function detailSession(db, s, cutoff24, broken, busy, prices, now) {
   const detail = {
     steps: 0,
     lastTokens: null,
@@ -387,33 +444,45 @@ function detailSession(db, s, cutoff24, broken) {
     lastError: false,
     idleOutcome: null,
     lastMsgAt: 0,
+    lastPartAt: 0,
+    lastActivityAt: 0,
     lastStep: "",
+    toolSince: null,
     said: "",
+    errorText: "",
+    writes: [],
+    tests: { passed: 0, failed: 0 },
     toolResults: [],
+    runningEstimate: null,
   };
   let messages = [];
   try {
     messages = db
-      .prepare("select id, type, time_created, data from session_message where session_id = ? order by seq")
+      .prepare("select id, type, time_created, time_updated, data from session_message where session_id = ? order by seq")
       .all(s.id);
   } catch {
     messages = [];
   }
   let lastAssistant = null;
   let lastIdle = null;
+  let runningMsg = null;
   for (const m of messages) {
     const d = parseJson(m.data);
     if (!d) {
       broken.count += 1;
       continue;
     }
-    if ((m.time_created || 0) > detail.lastMsgAt) detail.lastMsgAt = m.time_created || 0;
+    const at = Math.max(Number(m.time_created) || 0, Number(m.time_updated) || 0);
+    if (at > detail.lastMsgAt) detail.lastMsgAt = at;
     if (m.type === "assistant") {
       lastAssistant = d;
       if (d.tokens) {
         detail.steps += 1;
         detail.lastTokens = d.tokens;
         detail.lastModel = d.model || detail.lastModel;
+        runningMsg = null;
+      } else {
+        runningMsg = { id: m.id, created: Number(m.time_created) || 0, updated: Number(m.time_updated) || 0, data: d };
       }
     } else if (m.type === "idle") {
       lastIdle = d;
@@ -421,18 +490,24 @@ function detailSession(db, s, cutoff24, broken) {
   }
   if (lastAssistant) {
     detail.lastError = Boolean(lastAssistant.error) || lastAssistant.finish === "error" || lastAssistant.rawFinish === "error";
+    if (lastAssistant.error) detail.errorText = errorWords(lastAssistant.error);
   }
+  if (!detail.errorText && lastIdle && lastIdle.error) detail.errorText = errorWords(lastIdle.error);
   detail.idleOutcome = s.idle_outcome || (lastIdle ? lastIdle.outcome || null : null);
   try {
     const row = db
       .prepare(
-        "select data from session_part where session_id = ? and type = 'tool' order by time_created desc, ordinal desc limit 1",
+        "select time_created, time_updated, data from session_part where session_id = ? and type = 'tool' order by time_created desc, ordinal desc limit 1",
       )
       .get(s.id);
     if (row) {
+      detail.lastPartAt = Math.max(Number(row.time_created) || 0, Number(row.time_updated) || 0);
       const d = parseJson(row.data);
-      if (d) detail.lastStep = toolWords(d);
-      else broken.count += 1;
+      if (d) {
+        const status = d.state?.status;
+        if (status === "running" || status === "streaming") detail.toolSince = Number(row.time_created) || 0;
+        detail.lastStep = toolWords(d);
+      } else broken.count += 1;
     }
   } catch {
     /* no tool part readable */
@@ -440,10 +515,12 @@ function detailSession(db, s, cutoff24, broken) {
   try {
     const row = db
       .prepare(
-        "select data from session_part where session_id = ? and type = 'text' order by time_created desc, ordinal desc limit 1",
+        "select time_created, time_updated, data from session_part where session_id = ? and type = 'text' order by time_created desc, ordinal desc limit 1",
       )
       .get(s.id);
     if (row) {
+      const at = Math.max(Number(row.time_created) || 0, Number(row.time_updated) || 0);
+      if (at > detail.lastPartAt) detail.lastPartAt = at;
       const d = parseJson(row.data);
       if (d) detail.said = clampText(d.text, 280);
       else broken.count += 1;
@@ -451,21 +528,82 @@ function detailSession(db, s, cutoff24, broken) {
   } catch {
     /* no text part readable */
   }
+  detail.lastActivityAt = Math.max(
+    Number(s.time_updated) || 0,
+    detail.lastMsgAt || 0,
+    detail.lastPartAt || 0,
+  );
+  // A step that is running now: input from the last completed step, output from what has streamed so far.
+  if (busy && runningMsg && runningMsg.data && detail.lastTokens) {
+    try {
+      const parts = db
+        .prepare("select type, data from session_part where message_id = ? order by ordinal")
+        .all(runningMsg.id);
+      let chars = 0;
+      for (const p of parts) {
+        const d = parseJson(p.data);
+        if (!d) {
+          broken.count += 1;
+          continue;
+        }
+        if (p.type === "text" || p.type === "reasoning") chars += String(d.text ?? "").length;
+        else if (p.type === "tool") {
+          const inp = d.state?.input;
+          chars += typeof inp === "string" ? inp.length : inp ? JSON.stringify(inp).length : 0;
+        }
+      }
+      if (chars > 0) {
+        const modelRef = runningMsg.data.model || parseJson(s.model) || null;
+        const key = modelKey({ model: modelRef });
+        const family = familyOf(key, { model: modelRef });
+        const outTok = chars / charsPerToken(family);
+        const est = stepCost(
+          {
+            model: modelRef,
+            tokens: {
+              input: detail.lastTokens.input || 0,
+              output: outTok,
+              reasoning: 0,
+              cache: detail.lastTokens.cache || {},
+            },
+          },
+          prices,
+          now,
+        );
+        if (est != null) {
+          detail.runningEstimate = { family, model: key, cost: est, t: now, chars, outTok, sessionId: s.id };
+        }
+      }
+    } catch {
+      /* no running estimate readable */
+    }
+  }
   try {
     const rows = db
       .prepare(
-        "select message_id, ordinal, time_created, data from session_part where session_id = ? and type = 'tool' and time_created >= ? order by time_created",
+        "select message_id, ordinal, time_created, data from session_part where session_id = ? and type = 'tool' order by time_created",
       )
-      .all(s.id, cutoff24);
-    detail.toolResults = toolResultsOf(rows, s.id, broken);
+      .all(s.id);
+    detail.toolResults = toolResultsOf(rows, s.id, broken, detail);
   } catch {
     detail.toolResults = [];
   }
   return detail;
 }
 
-function sessionSignature(s) {
-  return [s.time_updated, s.time_busy, s.time_idle, s.idle_outcome, s.cost, s.title, s.agent, s.model].join("\u0001");
+function sessionSignature(s, msgMax, partMax) {
+  return [
+    s.time_updated,
+    s.time_busy,
+    s.time_idle,
+    s.idle_outcome,
+    s.cost,
+    s.title,
+    s.agent,
+    s.model,
+    msgMax || 0,
+    partMax || 0,
+  ].join("\u0001");
 }
 
 function contextWindow(key, prices) {
@@ -482,7 +620,8 @@ function buildSnapshot(db, opts, engine) {
   const prices = opts.prices || DEFAULT_PRICES;
   const broken = { count: 0 };
   const metaCache = new Map();
-  const cutoff24 = now - DAY;
+  // bucketed to the minute so the per-session cache survives rebuilds inside the same minute
+  const cutoff24 = Math.floor((now - DAY) / MINUTE) * MINUTE;
   const unknown = [];
 
   let leads = {};
@@ -519,7 +658,8 @@ function buildSnapshot(db, opts, engine) {
     sessions = db
       .prepare(
         `select id, parent_id, project_id, directory, title, agent, model, cost,
-                time_created, time_updated, time_busy, time_idle, idle_outcome
+                time_created, time_updated, time_busy, time_idle, idle_outcome,
+                summary_additions, summary_deletions, summary_files, summary_diffs
            from session_v2
           where time_updated >= ? and time_archived is null
           order by time_created, id`,
@@ -546,28 +686,65 @@ function buildSnapshot(db, opts, engine) {
     for (const s of sessions) parentMap.set(s.id, s.parent_id ?? null);
   }
 
+  // per-session newest write, so a session whose messages or parts changed is read again even if session_v2 is behind
+  const msgMax = new Map();
+  const partMax = new Map();
+  try {
+    for (const r of db.prepare("select session_id, max(time_updated) m from session_message group by session_id").all())
+      msgMax.set(r.session_id, Number(r.m) || 0);
+  } catch {
+    /* keep empty */
+  }
+  try {
+    for (const r of db.prepare("select session_id, max(time_updated) m from session_part group by session_id").all())
+      partMax.set(r.session_id, Number(r.m) || 0);
+  } catch {
+    /* keep empty */
+  }
+
   const cache = engine.cache;
   const minds = [];
   const mindIndex = new Map();
+  const mindDetails = new Map();
   const allToolResults = [];
+  const runningEstimates = [];
   const folders = new Set();
   const foldersMeta = new Map();
 
   for (const s of sessions) {
-    const sig = sessionSignature(s);
+    const sig = sessionSignature(s, msgMax.get(s.id), partMax.get(s.id));
+    const busy = s.time_busy != null && Number(s.time_busy) > Number(s.time_idle ?? 0);
     let cached = cache.get(s.id);
-    if (!cached || cached.sig !== sig || cached.cutoff !== cutoff24) {
+    if (!cached || cached.sig !== sig) {
       let detail;
       try {
-        detail = detailSession(db, s, cutoff24, broken);
+        detail = detailSession(db, s, cutoff24, broken, busy, prices, now);
       } catch {
-        detail = { steps: 0, lastTokens: null, lastModel: null, lastError: false, idleOutcome: null, lastMsgAt: 0, lastStep: "", said: "", toolResults: [] };
+        detail = {
+          steps: 0,
+          lastTokens: null,
+          lastModel: null,
+          lastError: false,
+          idleOutcome: null,
+          lastMsgAt: 0,
+          lastPartAt: 0,
+          lastActivityAt: 0,
+          lastStep: "",
+          toolSince: null,
+          said: "",
+          errorText: "",
+          writes: [],
+          tests: { passed: 0, failed: 0 },
+          toolResults: [],
+          runningEstimate: null,
+        };
       }
       cached = { sig, cutoff: cutoff24, detail };
       cache.set(s.id, cached);
     }
     const detail = cached.detail;
     allToolResults.push(...detail.toolResults);
+    if (detail.runningEstimate) runningEstimates.push(detail.runningEstimate);
     if (s.directory) folders.add(s.directory);
     const meta = projectMeta(s.directory || "", metaCache);
     foldersMeta.set(s.directory, meta);
@@ -587,8 +764,12 @@ function buildSnapshot(db, opts, engine) {
       }
     }
 
-    const lastAt = Math.max(Number(s.time_updated) || 0, detail.lastMsgAt || 0);
-    const busy = s.time_busy != null && Number(s.time_busy) > Number(s.time_idle ?? 0);
+    const lastAt = Math.max(
+      Number(s.time_updated) || 0,
+      detail.lastActivityAt || 0,
+      detail.lastMsgAt || 0,
+      detail.lastPartAt || 0,
+    );
     const kids = busyChildren.get(s.id) || [];
     let state;
     let waitingFor = [];
@@ -603,7 +784,8 @@ function buildSnapshot(db, opts, engine) {
       state = "done";
     }
 
-    const tier = tierOf(s, leads);
+    const tr = tierRole(s, leads);
+    const tier = tr.tier;
     let lead = null;
     if (tier === 1.5) lead = typeof leads[s.id] === "string" ? leads[s.id] : String(leads[s.id] ?? "");
     else if (s.parent_id) lead = rootOf(s.id, parentMap);
@@ -618,32 +800,43 @@ function buildSnapshot(db, opts, engine) {
       name,
       task,
       tier,
+      role: tr.role,
       agent: s.agent ?? null,
       parent: s.parent_id ?? null,
       lead,
       project: meta.name,
       model: modelName,
+      modelName: spokenModel(modelName),
       effort,
+      provider: familyOf(modelName, { model: model || {} }),
       state,
       waitingFor,
       startedAt: iso(s.time_created),
       lastAt: iso(lastAt),
       lastStep: detail.lastStep || "",
+      toolSince: detail.toolSince != null ? iso(detail.toolSince) : null,
       steps: detail.steps,
-      cost: r6(s.cost),
+      cost: r6((Number(s.cost) || 0) + (detail.runningEstimate ? detail.runningEstimate.cost : 0)),
+      spent5: 0,
+      output: null,
+      perDollar: null,
+      rollup: null,
+      error: state === "failed" ? detail.errorText || null : null,
       context: { used, window: contextWindow(modelName, prices) },
       said: detail.said || "",
     };
     minds.push(mind);
     mindIndex.set(s.id, mind);
+    mindDetails.set(s.id, { detail, session: s });
   }
 
   // --- results: tool-derived, then commits ---
   const results = [];
   const seenKeys = new Set();
   const seenFiles = new Set();
+  const recentResults = allToolResults.filter((r) => !r.at || Date.parse(r.at) >= cutoff24);
   // a picture or report written (or edited) more than once is one result: the newest write wins
-  const fileResults = allToolResults
+  const fileResults = recentResults
     .filter((r) => r.kind === "picture" || r.kind === "report")
     .sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
   for (const r of fileResults) {
@@ -663,7 +856,7 @@ function buildSnapshot(db, opts, engine) {
       path: r.path,
     });
   }
-  for (const r of allToolResults) {
+  for (const r of recentResults) {
     if (r.kind === "picture" || r.kind === "report") continue;
     if (seenKeys.has(r.key)) continue;
     seenKeys.add(r.key);
@@ -693,7 +886,7 @@ function buildSnapshot(db, opts, engine) {
     results.push({
       at: c.at,
       kind: "commit",
-      title: clampText(c.subject, 200),
+      title: `Committed: ${clampText(c.subject, 160)}`,
       by: c.author,
       project: foldersMeta.get(c.folder)?.name || baseName(c.folder),
       ok: true,
@@ -704,56 +897,367 @@ function buildSnapshot(db, opts, engine) {
   results.sort((a, b) => Date.parse(b.at || 0) - Date.parse(a.at || 0));
   if (results.length > 300) results.length = 300;
 
-  // --- money from the token counts of every completed step ---
+  // --- output per mind: lines and files really changed, from the app's count, edit/write calls, or git ---
+  const normPath = (p) => String(p || "").replace(/\\/g, "/").replace(/\/+/g, "/").toLowerCase();
+  const absIn = (folder, rel) => normPath(path.join(folder || "", rel));
+  const summaryPathsOf = (s) => {
+    const paths = [];
+    if (!s.summary_diffs) return paths;
+    try {
+      const v = typeof s.summary_diffs === "string" ? JSON.parse(s.summary_diffs) : s.summary_diffs;
+      const add = (x) => {
+        if (typeof x === "string" && x) paths.push(absIn(s.directory, x));
+        else if (x && typeof x === "object") {
+          const p = x.path || x.file || x.name || x.filePath;
+          if (typeof p === "string" && p) paths.push(absIn(s.directory, p));
+        }
+      };
+      if (Array.isArray(v)) v.forEach(add);
+      else if (v && typeof v === "object") {
+        if (typeof v.path === "string" || typeof v.file === "string") add(v);
+        else for (const [k, val] of Object.entries(v)) {
+          if (typeof val === "object" && val) add({ path: k, ...val });
+          else if (typeof val === "number" || typeof val === "string") add(k);
+        }
+      }
+    } catch {
+      /* summary_diffs not readable as JSON: paths stay unknown */
+    }
+    return paths;
+  };
+  const hasSummary = (s) =>
+    s.summary_additions != null || s.summary_deletions != null || s.summary_files != null || s.summary_diffs != null;
+  const emptyOut = () => ({
+    added: 0,
+    removed: 0,
+    files: 0,
+    commits: 0,
+    tests: { passed: 0, failed: 0 },
+    handedIn: 0,
+    code: { added: 0, removed: 0, files: 0 },
+    text: { added: 0, removed: 0, files: 0 },
+    source: null,
+    unknown: null,
+  });
+  const commitsByFolder = new Map();
+  for (const c of gitList || []) {
+    if (!folders.has(c.folder)) continue;
+    if (!commitsByFolder.has(c.folder)) commitsByFolder.set(c.folder, []);
+    commitsByFolder.get(c.folder).push(c);
+  }
+  const owners = new Map();
+  const noteOwner = (p, id) => {
+    const n = normPath(p);
+    if (!n) return;
+    if (!owners.has(n)) owners.set(n, new Set());
+    owners.get(n).add(id);
+  };
+  for (const m of minds) {
+    const md = mindDetails.get(m.id);
+    const s = md.session;
+    for (const w of md.detail.writes || []) noteOwner(w.path, m.id);
+    if (hasSummary(s)) for (const p of summaryPathsOf(s)) noteOwner(p, m.id);
+  }
+  const fallbackClaimed = new Set();
+  const outputOf = (m) => {
+    const md = mindDetails.get(m.id);
+    const detail = md.detail;
+    const s = md.session;
+    const out = emptyOut();
+    out.tests = { passed: detail.tests?.passed || 0, failed: detail.tests?.failed || 0 };
+    const window = [Date.parse(m.startedAt || 0) || 0, Date.parse(m.lastAt || 0) || 0];
+    const inWindow = (c) => {
+      const t = Date.parse(c.at);
+      return t >= window[0] && t <= window[1] + 1000;
+    };
+    const folderCommits = (commitsByFolder.get(s.directory) || []).filter(inWindow);
+    const writes = (detail.writes || []).filter((w) => fileClass(w.path) !== "other");
+    const sumWrites = (list) => {
+      for (const w of list) {
+        const cls = fileClass(w.path);
+        if (cls !== "code" && cls !== "text") continue;
+        out.added += w.added;
+        out.removed += w.removed;
+        out[cls].added += w.added;
+        out[cls].removed += w.removed;
+      }
+      const files = new Set(list.filter((w) => fileClass(w.path) !== "other").map((w) => normPath(w.path)));
+      out.files = files.size;
+      out.code.files = new Set(list.filter((w) => fileClass(w.path) === "code").map((w) => normPath(w.path))).size;
+      out.text.files = new Set(list.filter((w) => fileClass(w.path) === "text").map((w) => normPath(w.path))).size;
+    };
+    const ownPaths = new Set();
+    if (hasSummary(s)) {
+      out.source = "app";
+      out.added = Number(s.summary_additions) || 0;
+      out.removed = Number(s.summary_deletions) || 0;
+      out.files = Number(s.summary_files) || 0;
+      const paths = summaryPathsOf(s);
+      for (const p of paths) {
+        ownPaths.add(p);
+        const cls = fileClass(p);
+        if (cls === "code") out.code.files += 1;
+        else if (cls === "text") out.text.files += 1;
+      }
+      if (out.files > 0 && out.code.files + out.text.files === 0) {
+        // no per-file paths recorded: added lines cannot be split into code and text
+        out.code.added = 0;
+      } else {
+        for (const w of writes) if (ownPaths.has(normPath(w.path))) {
+          const cls = fileClass(w.path);
+          if (cls === "code") out.code.added += w.added;
+          else if (cls === "text") out.text.added += w.added;
+          if (cls === "code") out.code.removed += w.removed;
+          else if (cls === "text") out.text.removed += w.removed;
+        }
+      }
+      out.commits = folderCommits.filter((c) => (c.files || []).some((f) => ownPaths.has(absIn(c.folder, f.path)))).length;
+    } else if (writes.length > 0) {
+      out.source = "calls";
+      sumWrites(writes);
+      for (const w of writes) ownPaths.add(normPath(w.path));
+      out.commits = folderCommits.filter((c) => (c.files || []).some((f) => ownPaths.has(absIn(c.folder, f.path)))).length;
+    } else {
+      // files written by programs count through git, only if no other mind changed them
+      const workedFolders = new Set();
+      for (const w of detail.writes || []) workedFolders.add(normPath(path.dirname(w.path)));
+      if (workedFolders.size === 0 && s.directory) workedFolders.add(normPath(s.directory));
+      const under = (p) => [...workedFolders].some((d) => p === d || p.startsWith(d + "/"));
+      const files = new Map();
+      let commits = 0;
+      for (const c of folderCommits) {
+        let touched = false;
+        for (const f of c.files || []) {
+          const p = absIn(c.folder, f.path);
+          if (!under(p)) continue;
+          const own = owners.get(p);
+          if (own && [...own].some((id) => id !== m.id)) continue;
+          if (fallbackClaimed.has(p)) continue;
+          touched = true;
+          const prev = files.get(p) || { added: 0, removed: 0, path: p };
+          prev.added += f.added;
+          prev.removed += f.deleted;
+          files.set(p, prev);
+        }
+        if (touched) commits += 1;
+      }
+      if (files.size > 0) {
+        out.source = "git";
+        for (const [p, v] of files) {
+          fallbackClaimed.add(p);
+          ownPaths.add(p);
+          const cls = fileClass(p);
+          if (cls !== "code" && cls !== "text") continue;
+          out.added += v.added;
+          out.removed += v.removed;
+          out[cls].added += v.added;
+          out[cls].removed += v.removed;
+          out[cls].files += 1;
+        }
+        out.files = [...files.keys()].filter((p) => fileClass(p) !== "other").length;
+        out.commits = commits;
+      } else {
+        out.unknown = "no recorded change count, no edit or write call, and no git change found";
+      }
+    }
+    // handed in: files in a queue folder, or reports named in its last answer
+    const saidLower = String(m.said || "").toLowerCase();
+    const handed = new Set();
+    const paths = new Set();
+    for (const w of detail.writes || []) paths.add(normPath(w.path));
+    for (const r of detail.toolResults || []) if (r.kind === "report" && r.path) paths.add(normPath(r.path));
+    for (const p of paths) {
+      const queue = /(?:^|\/)(?:queue|inbox|outbox|hand-?in|handin)(?:\/|$)/i.test(p);
+      const base = p.split("/").pop() || "";
+      if (queue || (REPORT_EXT.test(p) && base && saidLower.includes(base))) handed.add(p);
+    }
+    out.handedIn = handed.size;
+    return out;
+  };
+  const addOut = (a, b) => {
+    a.added += b.added;
+    a.removed += b.removed;
+    a.files += b.files;
+    a.commits += b.commits;
+    a.tests.passed += b.tests.passed;
+    a.tests.failed += b.tests.failed;
+    a.handedIn += b.handedIn;
+    a.code.added += b.code.added;
+    a.code.removed += b.code.removed;
+    a.code.files += b.code.files;
+    a.text.added += b.text.added;
+    a.text.removed += b.text.removed;
+    a.text.files += b.text.files;
+  };
+  const perDollarOf = (cost, codeAdded) =>
+    cost >= 0.05 && codeAdded > 0 ? Math.round((codeAdded / cost) * 100) / 100 : null;
+  for (const m of minds) {
+    m.output = outputOf(m);
+    m.perDollar = perDollarOf(m.cost, m.output.code.added);
+  }
+  // leads carry their own and the sum with all helpers
+  const childrenOf = new Map();
+  for (const m of minds) {
+    if (!m.parent) continue;
+    if (!childrenOf.has(m.parent)) childrenOf.set(m.parent, []);
+    childrenOf.get(m.parent).push(m.id);
+  }
+  const rolled = new Map();
+  const roll = (id) => {
+    if (rolled.has(id)) return rolled.get(id);
+    const mind = mindIndex.get(id);
+    const acc = { cost: mind ? mind.cost : 0, output: emptyOut(), helpers: 0 };
+    if (mind) addOut(acc.output, mind.output);
+    for (const kid of childrenOf.get(id) || []) {
+      if (!mindIndex.has(kid)) continue;
+      const r = roll(kid);
+      acc.cost += r.cost;
+      acc.helpers += 1 + r.helpers;
+      addOut(acc.output, r.output);
+    }
+    rolled.set(id, acc);
+    return acc;
+  };
+  for (const m of minds) {
+    const r = roll(m.id);
+    if (r.helpers > 0) {
+      m.rollup = {
+        cost: r6(r.cost),
+        output: r.output,
+        perDollar: perDollarOf(r6(r.cost), r.output.code.added),
+      };
+    }
+  }
+
+  // --- money: recorded steps plus an estimate for steps running now; hourly rate from the last 5 minutes ---
   const localMidnight = new Date(now);
   localMidnight.setHours(0, 0, 0, 0);
   const todayStart = localMidnight.getTime();
-  const hourStart = now - HOUR;
-  const moneyCutoff = moneyEntryTime != null ? Math.min(cutoff24, moneyEntryTime - MINUTE) : cutoff24;
+  const rateStart = now - RATE_WINDOW;
+  const moneyCutoff = moneyEntryTime != null ? Math.min(cutoff24, moneyEntryTime - CLAUDE_LAG - HOUR) : cutoff24;
   const courseStart = Math.floor((now - DAY) / COURSE_BUCKET) * COURSE_BUCKET;
   const courseEnd = Math.floor(now / COURSE_BUCKET) * COURSE_BUCKET;
+  const balance = engine.balance || { left: null, at: 0, reason: null };
+  const balanceRawLeft =
+    typeof balance.left === "number" && Number.isFinite(balance.left) ? balance.left : null;
+  // DeepSeek's balance answer is about 3 minutes late: spending since (read time - 3 minutes) is not in it.
+  const balanceCutoff = Number(balance.at) > 0 ? Number(balance.at) - BALANCE_LAG : null;
 
   const agg = {
-    claude: { today: 0, hour: 0 },
-    deepseek: { today: 0, hour: 0 },
+    claude: { today: 0, rate5: 0 },
+    deepseek: { today: 0, rate5: 0 },
     claudeSinceEntry: 0,
+    deepseekSinceBalance: 0,
     course: new Map(),
     byModel: new Map(),
+    byTier: new Map([0.5, 1, 1.5, 2, 3].map((t) => [t, { today: 0, hour: 0 }])),
+    byProvider: new Map([
+      ["claude", { today: 0, hour: 0 }],
+      ["deepseek", { today: 0, hour: 0 }],
+    ]),
+  };
+  const spent5BySession = new Map();
+  const hourAgo = now - HOUR;
+  const addByGroup = (fam, tier, cost, t) => {
+    if (!fam) return;
+    const g = agg.byTier.get(tier);
+    if (g) {
+      if (t >= todayStart) g.today += cost;
+      if (t >= hourAgo) g.hour += cost;
+    }
+    const p = agg.byProvider.get(fam);
+    if (p) {
+      if (t >= todayStart) p.today += cost;
+      if (t >= hourAgo) p.hour += cost;
+    }
   };
   for (let t = courseStart; t <= courseEnd; t += COURSE_BUCKET) agg.course.set(t, { claude: 0, deepseek: 0 });
 
   let assistantRows = [];
   try {
     assistantRows = db
-      .prepare("select session_id, time_created, data from session_message where type = 'assistant' and time_created >= ?")
+      .prepare(
+        "select type, session_id, time_created, time_updated, data from session_message where type in ('assistant','compaction') and time_created >= ?",
+      )
       .all(moneyCutoff);
   } catch {
     assistantRows = [];
   }
+  const costBySession = new Map();
   for (const row of assistantRows) {
     const d = parseJson(row.data);
     if (!d) {
       broken.count += 1;
       continue;
     }
-    if (!d.tokens) continue;
-    const t = Number(row.time_created) || 0;
+    const compaction = row.type === "compaction";
+    if (!compaction && !d.tokens) continue;
+    if (compaction && d.status && d.status !== "completed") continue;
+    const startedT = Number(row.time_created) || 0;
+    const t = Number.isFinite(Number(d.time?.completed))
+      ? Number(d.time.completed)
+      : compaction
+        ? Number(row.time_updated) || startedT
+        : Number(row.time_created) || 0;
     const key = modelKey(d) || "unknown/unknown";
-    const computed = stepCost(d, prices);
+    const computed = d.tokens ? stepCost(d, prices, t) : null;
     const cost = computed == null ? Number(d.cost) || 0 : computed;
+    if (d.tokens || Number.isFinite(Number(d.cost))) {
+      if (row.session_id) costBySession.set(row.session_id, (costBySession.get(row.session_id) || 0) + cost);
+    }
     const fam = familyOf(key, d);
+    addByGroup(fam, mindIndex.get(row.session_id)?.tier ?? 3, cost, t);
     if (fam && t >= todayStart) agg[fam].today += cost;
-    if (fam && t >= hourStart) agg[fam].hour += cost;
-    if (fam === "claude" && moneyEntryTime != null && t >= moneyEntryTime) agg.claudeSinceEntry += cost;
+    if (fam && t >= rateStart) {
+      agg[fam].rate5 += cost;
+      spent5BySession.set(row.session_id, (spent5BySession.get(row.session_id) || 0) + cost);
+    }
+    if (fam === "claude" && moneyEntryTime != null && t > moneyEntryTime - CLAUDE_LAG) agg.claudeSinceEntry += cost;
+    if (fam === "deepseek" && balanceCutoff != null && t >= balanceCutoff) agg.deepseekSinceBalance += cost;
     const bucket = Math.floor(t / COURSE_BUCKET) * COURSE_BUCKET;
     const b = agg.course.get(bucket);
     if (b && fam) b[fam] += cost;
-    if (t >= todayStart) {
+    if (t >= todayStart && !compaction) {
       const bm = agg.byModel.get(key) || { model: key, today: 0, steps: 0 };
       bm.today += cost;
       bm.steps += 1;
       agg.byModel.set(key, bm);
+    } else if (t >= todayStart && compaction) {
+      const bm = agg.byModel.get(key) || { model: key, today: 0, steps: 0 };
+      bm.today += cost;
+      agg.byModel.set(key, bm);
     }
+  }
+  // estimates for steps that are running now (never counted with their recorded step: a step without tokens is not recorded)
+  for (const est of runningEstimates) {
+    const fam = est.family;
+    if (!fam) continue;
+    const cost = est.cost;
+    const t = est.t;
+    if (est.sessionId) costBySession.set(est.sessionId, (costBySession.get(est.sessionId) || 0) + cost);
+    addByGroup(fam, mindIndex.get(est.sessionId)?.tier ?? 3, cost, t);
+    if (t >= todayStart) agg[fam].today += cost;
+    if (t >= rateStart) {
+      agg[fam].rate5 += cost;
+      if (est.sessionId)
+        spent5BySession.set(est.sessionId, (spent5BySession.get(est.sessionId) || 0) + cost);
+    }
+    if (fam === "claude" && moneyEntryTime != null && t > moneyEntryTime - CLAUDE_LAG) agg.claudeSinceEntry += cost;
+    if (fam === "deepseek" && balanceCutoff != null && t >= balanceCutoff) agg.deepseekSinceBalance += cost;
+    const bucket = Math.floor(t / COURSE_BUCKET) * COURSE_BUCKET;
+    const b = agg.course.get(bucket);
+    if (b) b[fam] += cost;
+    if (t >= todayStart) {
+      const key = est.model || "unknown/unknown";
+      const bm = agg.byModel.get(key) || { model: key, today: 0, steps: 0 };
+      bm.today += cost;
+      agg.byModel.set(key, bm);
+    }
+  }
+
+  for (const [id, m] of mindIndex) {
+    m.spent5 = r6(spent5BySession.get(id) || 0);
+    m.cost = r6(costBySession.get(id) || 0);
   }
 
   let claudeLeft = null;
@@ -766,9 +1270,9 @@ function buildSnapshot(db, opts, engine) {
       "Anthropic gives no balance for an ordinary key; enter it in ~/.config/opencode/harness-money.json";
   }
 
-  const balance = engine.balance || { left: null, at: 0, reason: null };
-  const deepseekLeft = typeof balance.left === "number" && Number.isFinite(balance.left) ? balance.left : null;
-  const deepseekHour = r6(agg.deepseek.hour);
+  const claudeHour = r6(agg.claude.rate5 * (HOUR / RATE_WINDOW));
+  const deepseekHour = r6(agg.deepseek.rate5 * (HOUR / RATE_WINDOW));
+  const deepseekLeft = balanceRawLeft != null ? r6(balanceRawLeft - agg.deepseekSinceBalance) : null;
   const hoursLeft = deepseekLeft != null && deepseekHour > 0 ? Math.round((deepseekLeft / deepseekHour) * 100) / 100 : null;
 
   const course = [...agg.course.entries()]
@@ -779,10 +1283,24 @@ function buildSnapshot(db, opts, engine) {
     .sort((a, b) => b.today - a.today);
 
   const money = {
-    claude: { today: r6(agg.claude.today), hour: r6(agg.claude.hour), left: claudeLeft, note: claudeNote },
+    claude: {
+      today: r6(agg.claude.today),
+      hour: claudeHour,
+      left: claudeLeft,
+      note: claudeNote,
+      readAt: moneyEntryTime != null ? iso(moneyEntryTime) : null,
+    },
     deepseek: { today: r6(agg.deepseek.today), hour: deepseekHour, left: deepseekLeft, hoursLeft },
     course,
     byModel,
+    byTier: [0.5, 1, 1.5, 2, 3].map((tier) => {
+      const v = agg.byTier.get(tier);
+      return { tier, today: r6(v.today), hour: r6(v.hour) };
+    }),
+    byProvider: ["claude", "deepseek"].map((provider) => {
+      const v = agg.byProvider.get(provider);
+      return { provider, today: r6(v.today), hour: r6(v.hour) };
+    }),
   };
 
   // --- attention ---
@@ -881,7 +1399,7 @@ export function snapshotOnce(opts = {}) {
       })(),
       minds: [],
       money: {
-        claude: { today: 0, hour: 0, left: null, note: "no database" },
+        claude: { today: 0, hour: 0, left: null, note: "no database", readAt: null },
         deepseek: { today: 0, hour: 0, left: opts.balance?.left ?? null, hoursLeft: null },
         course: [],
         byModel: [],
@@ -920,7 +1438,7 @@ export function openDb(dbPath) {
   return db;
 }
 
-const BALANCE_EVERY = 2 * MINUTE;
+const BALANCE_EVERY = 60_000;
 
 // DeepSeek's remaining USD balance with the key opencode.jsonc refers to. Never exposes the key.
 export async function fetchDeepseekBalance(configDir = defaultConfigDir()) {
@@ -965,8 +1483,8 @@ export class Feed {
       prices: DEFAULT_PRICES,
       now: () => Date.now(),
       fetchBalance: fetchDeepseekBalance,
-      listenGraceMs: 15 * MINUTE,
-      tickMs: 1000,
+      listenGraceMs: 5000,
+      tickMs: 500,
       gitEveryMs: 30000,
       ...opts,
     };
@@ -979,6 +1497,7 @@ export class Feed {
     this.lastSnapshot = null;
     this.lastKey = "";
     this.lastEmit = 0;
+    this.pending = false;
     this.cache = new Map();
     this.git = { at: 0, version: null, foldersKey: "", commits: [] };
     this.balance = { left: null, at: 0, reason: null, inflight: null };
@@ -1017,6 +1536,7 @@ export class Feed {
     }
     this.lastVersion = null;
     this.lastMinute = -1;
+    this.pending = false;
   }
 
   listening(now) {
@@ -1075,7 +1595,11 @@ export class Feed {
         .catch(() => {});
     }
     const changed = await this.refresh(false);
-    if (changed) await this.emit(now);
+    if (changed) this.pending = true;
+    if (this.pending && now - this.lastEmit >= 1000) {
+      this.pending = false;
+      await this.emit(now);
+    }
   }
 
   async emit(now) {
@@ -1174,3 +1698,4 @@ export class Feed {
     }
   }
 }
+
