@@ -76,8 +76,12 @@ export function createTier05Safe(ctx, options = {}) {
       append(chunk); partial += chunk;
       const lines = partial.split(/\r?\n/); partial = lines.pop() || '';
       for (const line of lines) {
-        const m = /step (\d+)\/\d+ .*? in=(\d+) out=(\d+) thinking=(\d+)/.exec(line);
-        if (m) { a.steps = Math.max(a.steps, Number(m[1]) || 0); a.tokens.input += Number(m[2]) || 0; a.tokens.output += Number(m[3]) || 0; a.tokens.thinking += Number(m[4]) || 0; }
+        const m = /^\[claude-agent\] step (\d+)\/\d+/.exec(line);
+        if (m) {
+          const field = (name) => { const hit = new RegExp(`(?:^| )${name}=(\\d+)`).exec(line); return hit ? Number(hit[1]) : 0; };
+          a.steps = Math.max(a.steps, Number(m[1]) || 0);
+          a.tokens.input += field('in'); a.tokens.output += field('out'); a.tokens.thinking += field('thinking');
+        }
         if (a.state === 'running' && a.tokens.input + a.tokens.output > limits.maxTotalTokens) stop(`token budget exceeded (${a.tokens.input + a.tokens.output} > ${limits.maxTotalTokens})`, 'budget-stopped');
         if (a.state === 'running' && a.steps > limits.maxSteps) stop(`step budget exceeded (${a.steps} > ${limits.maxSteps})`, 'budget-stopped');
       }

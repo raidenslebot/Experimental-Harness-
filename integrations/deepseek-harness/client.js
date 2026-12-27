@@ -831,9 +831,12 @@ window.__ModuleLoader__.load({
           .then(({ ok, body }) => { if (ok) { setPayload(body); setDraft(''); } else { setSendError(body.text || 'Message was not delivered.'); } })
           .catch((error) => setSendError(String(error?.message || error))).finally(() => setSending(false));
       };
-      const inputStyle = { flex: '1 1 280px', minWidth: '180px', boxSizing: 'border-box', padding: '5px 9px', borderRadius: '8px', border: `1px solid ${border}`, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '12px', lineHeight: '18px' };
       const muted = 'var(--dsw-alias-label-secondary)', border = 'var(--dsw-alias-border-l1)', surface = 'var(--dsw-alias-bg-layer-1)';
       const btn = { border: `1px solid ${border}`, borderRadius: '7px', padding: '2px 9px', background: surface, color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '12px', lineHeight: '18px', cursor: 'pointer' };
+      // Must be declared only after `border` is initialized: evaluating this
+      // object before `border` threw a TDZ ReferenceError when active, which
+      // unmounted the dock and stopped the heartbeat. Never move it above.
+      const inputStyle = { flex: '1 1 280px', minWidth: '180px', boxSizing: 'border-box', padding: '5px 9px', borderRadius: '8px', border: `1px solid ${border}`, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '12px', lineHeight: '18px' };
       return h('div', { 'data-agnostic-harness-tier05': 'dock', style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px', padding: '4px 0 0', maxWidth: '100%', minWidth: 0, fontSize: '12px', lineHeight: '18px', textAlign: 'left' } },
         h('div', { role: 'status', style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px', padding: '4px 8px', borderRadius: '10px', border: `1px solid ${border}`, background: surface, color: muted, maxWidth: '100%' } },
           h('span', { 'aria-hidden': true, style: { width: '7px', height: '7px', borderRadius: '999px', background: running ? 'var(--dsw-alias-state-error-primary)' : good ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' } }),
