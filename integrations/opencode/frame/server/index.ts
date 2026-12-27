@@ -13,7 +13,7 @@ import { shouldDigest, digest, capSlice, isSlice, readKey, modelKind, DEFAULTS }
 import { isB6Agent, smallStart } from "../core/context.mjs"
 import { guardCall, rewriteSubagent, rewriteSessionCreate, freeRefusal } from "../core/policy.mjs"
 import { secretRequest, redact, loadSecrets, denyPathMatches } from "../core/keys.mjs"
-import { initDuties, addRawHumanDemand, extractLead, addReport, parseDispositions, openEntries, looseFor, takeOver, deskText, looseText, orderForDesk, signatureOf, deskSig, setDeskSig, isFrameText } from "../core/duties.mjs"
+import { initDuties, addRawHumanDemand, extractLead, addReport, parseDispositions, openEntries, looseFor, takeOver, deskText, orderForDesk, deskSig, setDeskSig, isFrameText } from "../core/duties.mjs"
 
 const FRAME_TOOL = "h"
 
@@ -128,8 +128,6 @@ export default Plugin.define({
       }
       return ""
     }
-    const endSig = new Map<string, string>()
-
     // Own tool: the harness in OpenCode, direct (codemode: false). Minimal in slice 1.
     try {
       await ctx.tool.transform((editor: any) => {
@@ -218,15 +216,9 @@ export default Plugin.define({
           }
           const loose = looseFor(sessionID)
           if (!loose.length) return
-          const signature = signatureOf(loose)
-          if (endSig.get(sessionID) !== signature) {
-            endSig.set(sessionID, signature)
-            await ctx.session.synthetic({ sessionID, text: looseText(loose), metadata: { frame: { kind: "loose" } }, delivery: "steer" })
-            log("duties.loose.inject", { sessionID, signature: short(signature, 16), ids: loose.map((e: any) => e.id), count: loose.length })
-            return
-          }
+          // Loose work is handed to the frame here and shown only in the ephemeral, end-of-request desk.
+          // Never persist a synthetic loose note in the conversation: every later request would replay it.
           const handed = takeOver(sessionID)
-          endSig.delete(sessionID)
           log("duties.takeover", { sessionID, ids: handed.map((e: any) => e.id), count: handed.length })
         } catch (e: any) {
           log("guard.error", { guard: "duties.idle", error: String(e?.message || e) })
