@@ -92,5 +92,12 @@ test('human can talk to the running controller without cancelling it', async (t)
   const lines = fs.readFileSync(path.join(stateDir, id, 'human.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(lines.length, 1); assert.equal(lines[0].text, 'Stop investigating X. Fix Y first, then report.');
   assert.equal(m.snapshot().activation.canMessage, true); assert.match(m.snapshot().activation.logTail, /HUMAN TIER 0/);
+  const img = { name: 'panel.png', mediaType: 'image/png', data: 'iVBORw0KGgo=' };
+  const sent = m.message('', [img]); assert.equal(sent.ok, true); assert.equal(sent.activation.messages.at(-1).attachments[0].name, 'panel.png');
+  assert.equal(sent.activation.messages.at(-1).attachments[0].data, undefined); // metadata only back to UI; base64 stays in inbox/worker
+  const stored = fs.readFileSync(path.join(stateDir, id, 'human.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(stored.at(-1).attachments[0].data, img.data);
+  assert.equal(m.message('', [{ name: 'x.exe', mediaType: 'application/octet-stream', data: 'AA==' }]).ok, false);
+  assert.equal(m.message('x', [img, img, img, img, img]).ok, false);
   m.stop();
 });
