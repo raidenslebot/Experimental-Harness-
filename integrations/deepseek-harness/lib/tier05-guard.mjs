@@ -26,8 +26,10 @@ export function createTier05Safe(ctx, options = {}) {
   const UI_HEARTBEAT_MS = 5000;
   const snapshot = () => {
     if (!current) return { version: 2, generatedAt: Date.now(), active: false, activation: null };
-    const a = current, recent = a.endedAt && Date.now() - a.endedAt < 12000;
-    return { version: 2, generatedAt: Date.now(), active: a.state === 'running' || a.state === 'starting' || (a.state === 'completed' && recent), activation: {
+    const a = current;
+    // Keep every state of this activation visible to the client until the human
+    // dismisses it (or reload clears memory). Errors/cancellations must never vanish silently.
+    return { version: 2, generatedAt: Date.now(), active: true, activation: {
       id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: SAFE_EFFORT,
       tokens: { ...a.tokens }, steps: a.steps, maxSteps: limits.maxSteps, budget: { used: a.tokens.input + a.tokens.output, total: limits.maxTotalTokens, wallMs: limits.maxWallMs },
       logTail: a.log.slice(-12000), error: a.error || null, report: a.state === 'completed' ? a.answer.slice(-12000) : null, pid: a.pid || null,

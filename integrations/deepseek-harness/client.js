@@ -764,7 +764,10 @@ window.__ModuleLoader__.load({
         const timer = setTimeout(() => setHidden(activeId), 9000);
         return () => clearTimeout(timer);
       }, [activeId, state]);
-      if (!act || !payload.active || hidden === act.id) return null;
+      if (!act || !payload.active || hidden === act.id) return h('div', { 'data-agnostic-harness-tier05': 'ready', role: 'status', style: { display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '2px 8px', borderRadius: '999px', color: 'var(--dsw-alias-label-secondary)', fontSize: '12px', lineHeight: '18px', maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } },
+        h('span', { 'aria-hidden': true, style: { width: '6px', height: '6px', borderRadius: '999px', background: 'var(--dsw-alias-state-success-primary)', flex: 'none' } }),
+        h('strong', { style: { color: 'var(--dsw-alias-label-primary)', fontWeight: 600 } }, 'Tier 0.5 ready'),
+        h('span', null, 'Opus 5.6 · Extra high · type /fixme in the main composer to summon it here'));
       const running = state === 'running' || state === 'starting';
       const good = state === 'completed';
       const ended = act.endedAt || now;

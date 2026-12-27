@@ -61,7 +61,7 @@ test('human Cancel stops a running worker immediately and persist state cancelle
   t.after(() => { try { process.kill(grandchildPid); } catch {} });
   const a = m.snapshot().activation; assert.equal(a.state, 'running');
   const res = invoke({}, 'POST'); routes.get('/api/agnostic-harness/tier05/cancel').handler({ method: 'POST' }, res);
-  assert.equal(res.status, 200); const body = JSON.parse(res.body); assert.equal(body.stopped, true); assert.equal(body.activation.state, 'cancelled'); assert.equal(m.snapshot().active, false);
+  assert.equal(res.status, 200); const body = JSON.parse(res.body); assert.equal(body.stopped, true); assert.equal(body.activation.state, 'cancelled'); assert.equal(body.active, true); assert.equal(body.activation.canMessage, false);
   const done = JSON.parse(fs.readFileSync(path.join(stateDir, a.id, 'done.json'), 'utf8'));
   assert.equal(done.state, 'cancelled'); assert.match(done.why, /cancelled by the human/);
   await until(() => { try { process.kill(grandchildPid, 0); return false; } catch { return true; } }, 3000);
