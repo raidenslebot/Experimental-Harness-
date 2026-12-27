@@ -1,5 +1,5 @@
 ---
-description: Opus 5.6 as teacher and quality control for the one who does the work. Reviews a plan, a dead end or a finished result, says what has to be different and why, and goes back and forth until it is right. Changes nothing. Always continue the same conversation (sessionID) for the same piece of work.
+description: Quality control on Opus 5.6. Reads a finished piece of work and gives a verdict with reasons; changes nothing. Dear - once per finished result, with a complete brief and the evidence named.
 mode: subagent
 model: anthropic/claude-opus-5-6#high
 permissions:

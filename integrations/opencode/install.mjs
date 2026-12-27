@@ -1,5 +1,5 @@
 // Connects OpenCode to the Agnostic Harness: node integrations/opencode/install.mjs [--key-file <file>] [--folder <projects folder>]
-// agents/, commands/ and harness/ are linked, so a change here is live at once. What was there before is kept beside it.
+// agents/, commands/ and harness/ are linked, so a change here is live after `opencode reload`. What was there before is kept beside it.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
