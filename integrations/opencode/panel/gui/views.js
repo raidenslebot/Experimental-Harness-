@@ -68,12 +68,12 @@ exports.create = function (ctx, feed, acts) {
     const ago = (ms) => (ms == null ? "" : words.span(ms));
 
     /** Asks once more before it does something that can't be taken back. */
-    function careful(key, label, ask, run, danger) {
+    function careful(key, label, ask, run, danger, size) {
         const asking = sure === key;
         return ui.button({
             key: `sure-${key}`,
             text: asking ? ask : label,
-            size: "small",
+            size: size || "small",
             variant: asking && danger ? "danger" : "neutral",
             onPress: () => {
                 if (sure === key) {
@@ -217,6 +217,9 @@ exports.create = function (ctx, feed, acts) {
     return {
         turned,
         doing,
+        careful,
+        /** The key of the button that asks once more, if one does. */
+        sure: () => sure,
         /** Every row of the picture, ready to be put into a list. */
         rows(view, wide, props) {
             const now = Date.now();

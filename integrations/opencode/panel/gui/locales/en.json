@@ -62,9 +62,38 @@
 
   "need.silent": "{{who}} has been silent for {{time}}",
   "need.failed": "{{who}} failed",
-  "need.key": "{{key}} is empty in about {{time}}",
+  "need.key": "{{key}} runs empty in about {{time}}",
   "need.more.one": "and {{count}} more",
   "need.more.other": "and {{count}} more",
+
+  "why.key": "At {{hour}} an hour, the {{left}} that are left won't last longer.",
+  "why.silent": "It is still running, but nothing new has come from it. Last step: {{step}}.",
+  "why.failed": "It gave no reason.",
+
+  "trouble.well": "All well",
+  "trouble.none": "Nothing is wrong",
+  "trouble.calm": "Nobody has failed, gone silent or waits for you.",
+  "trouble.title.one": "{{count}} thing is wrong",
+  "trouble.title.other": "{{count}} things are wrong",
+  "trouble.over": "Settled",
+  "trouble.ask": "Ask tier 1",
+  "trouble.askText": "Something is wrong: {{what}}. {{cause}} What is being done about it?",
+  "trouble.most": "At work and most expensive so far",
+  "trouble.quiet": "Stopped",
+  "trouble.pause": "Pause all except tier 1",
+  "trouble.pauseSure": "Pause all {{count}} now?",
+  "trouble.pauseWhat": "They stop where they are and can go on later.",
+  "trouble.paused.one": "{{count}} is paused.",
+  "trouble.paused.other": "{{count}} are paused.",
+  "trouble.resume": "Let them go on",
+  "trouble.pausedAll.one": "{{count}} has stopped",
+  "trouble.pausedAll.other": "All {{count}} have stopped",
+  "trouble.pausedNot.one": "{{count}} is still at work",
+  "trouble.pausedNot.other": "{{count}} are still at work",
+  "trouble.resumed.one": "{{count}} goes on",
+  "trouble.resumed.other": "All {{count}} go on",
+  "trouble.resumedNot.one": "{{count}} couldn't go on: {{why}}",
+  "trouble.resumedNot.other": "{{count}} couldn't go on: {{why}}",
 
   "fold.finished.one": "{{count}} finished",
   "fold.finished.other": "{{count}} finished",
@@ -110,6 +139,8 @@
 
   "command.open": "Harness: who is at work",
   "command.openWhat": "The list above the message box",
+  "command.trouble": "Harness: what is wrong",
+  "command.troubleWhat": "Problems, who spends most, pause all",
   "command.home": "Harness: back to tier 1",
   "command.homeWhat": "Opens the conversation you lead everything from"
 }

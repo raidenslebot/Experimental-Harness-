@@ -36,6 +36,72 @@ exports.create = function (ctx, feed) {
         else Toast.Error(I18n.T(bad, { who: who(m), why: why(res) }));
     }
 
+    /** Lays a card into tier 1's message box, wherever the human is. */
+    function card(title, text) {
+        const mind = home();
+        const here = Sessions.Routed();
+        if (!mind) {
+            Toast.Info(I18n.T("act.noHome"));
+            return;
+        }
+        const lay = () => {
+            Composer.AttachNote({ title, text });
+            Composer.Focus();
+        };
+        Popover.Close();
+        if (here && here.id === mind.id) lay();
+        else {
+            Tabs.Open({ sessionId: mind.id });
+            task.delay(0.3, lay);
+        }
+    }
+
+    // Those paused together, so that they can go on together.
+    const resting = ctx.GetService("Store").Memory("paused", []);
+
+    /** Everybody at work but the tier 1 the human talks to, leads before their helpers. */
+    function others() {
+        const { nodes, roots } = feed.built();
+        const mine = home();
+        const out = [];
+        const walk = (id) => {
+            const m = nodes[id].mind;
+            if (!(mine && mine.id === id) && ["working", "waiting", "silent", "human"].includes(m.state)) out.push(m);
+            nodes[id].kids.forEach(walk);
+        };
+        roots.forEach(walk);
+        return out;
+    }
+
+    const halt = (id) => Server.RequestAsync("POST", `/api/session/${id}/interrupt`, {});
+
+    /** Stops them all. A helper that ends wakes its lead, so whoever is awake again is stopped again. */
+    async function pauseAll() {
+        const ids = others().map((m) => m.id);
+        resting.Set(ids);
+        let left = ids;
+        for (const wait of [1.5, 2.5, 4]) {
+            await Promise.all(left.map(halt));
+            await task.wait(wait);
+            left = ids.filter((id) => {
+                const s = Sessions.Get(id);
+                return s && s.busy;
+            });
+            if (left.length === 0) break;
+        }
+        if (left.length === 0) Toast.Info(I18n.T("trouble.pausedAll", { count: ids.length }));
+        else Toast.Error(I18n.T("trouble.pausedNot", { count: left.length }));
+    }
+
+    async function resumeAll() {
+        const ids = resting.Get();
+        resting.Set([]);
+        const got = await Promise.all(ids.map((id) => Server.RequestAsync("POST", `/api/session/${id}/prompt`, { text: I18n.T("act.continueText") })));
+        const bad = got.filter((r) => !r.ok);
+        if (bad.length === 0) Toast.Info(I18n.T("trouble.resumed", { count: ids.length }));
+        else Toast.Error(I18n.T("trouble.resumedNot", { count: bad.length, why: why(bad[0]) }));
+    }
+
     return {
         who,
         home,
@@ -47,26 +113,20 @@ exports.create = function (ctx, feed) {
         },
         stop: (m) => send(`/api/session/${m.id}/interrupt`, {}, "act.stopped", "act.stopFailed", m),
         goOn: (m) => send(`/api/session/${m.id}/prompt`, { text: I18n.T("act.continueText") }, "act.continued", "act.continueFailed", m),
-        /** Lays the mind into tier 1's message box as a card, so that a question about it needs no description. */
+        others,
+        pauseAll,
+        resumeAll,
+        paused: () => resting.Get().length,
+        /** Asks tier 1 about a mind: a card in the message box, so that the question needs no description. */
         hand(m, stateText, stepText) {
-            const mind = home();
-            const here = Sessions.Routed();
-            if (!mind) {
-                Toast.Info(I18n.T("act.noHome"));
-                return;
-            }
-            const lay = () => {
-                let text = I18n.T("act.handText", { who: who(m), role: I18n.T(words.role(m)), id: m.id, state: stateText, step: stepText });
-                if (m.said) text += ` ${I18n.T("act.handSaid", { said: m.said })}`;
-                Composer.AttachNote({ title: I18n.T("act.handTitle", { who: who(m) }), text });
-                Composer.Focus();
-            };
-            Popover.Close();
-            if (here && here.id === mind.id) lay();
-            else {
-                Tabs.Open({ sessionId: mind.id });
-                task.delay(0.3, lay);
-            }
+            let text = I18n.T("act.handText", { who: who(m), role: I18n.T(words.role(m)), id: m.id, state: stateText, step: stepText });
+            if (m.said) text += ` ${I18n.T("act.handSaid", { said: m.said })}`;
+            card(I18n.T("act.handTitle", { who: who(m) }), text);
+        },
+        /** Asks tier 1 about something that is wrong. */
+        ask(what, cause, m) {
+            const about = m ? ` ${I18n.T("act.handText", { who: who(m), role: I18n.T(words.role(m)), id: m.id, state: m.state, step: m.lastStep || "" })}` : "";
+            card(what, I18n.T("trouble.askText", { what, cause }) + about);
         },
     };
 };

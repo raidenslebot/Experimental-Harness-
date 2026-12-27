@@ -10,7 +10,8 @@ module.exports = plugin.defineWindow((ctx) => {
     const acts = require("./acts.js").create(ctx, feed);
     const views = require("./views.js").create(ctx, feed, acts);
     const list = require("./list.js").create(ctx, feed, acts, views);
-    const pill = require("./pill.js").create(ctx, feed, acts, list);
+    const trouble = require("./trouble.js").create(ctx, feed, acts, views);
+    const pill = require("./pill.js").create(ctx, feed, acts, list, trouble);
 
     ctx.AddSlot({ id: "line", at: "composer.before", order: 0, render: pill });
 
@@ -25,6 +26,16 @@ module.exports = plugin.defineWindow((ctx) => {
         requiresSession: true,
         featured: true,
         run: () => list.toggle("harness-pill"),
+    });
+    ctx.AddCommand({
+        id: "trouble",
+        title: I18n.T("command.trouble"),
+        description: I18n.T("command.troubleWhat"),
+        keywords: "harness warning wrong failed stop pause all",
+        section: "session",
+        slash: { name: "trouble" },
+        requiresSession: true,
+        run: () => trouble.toggle("harness-end"),
     });
     ctx.AddCommand({
         id: "home",

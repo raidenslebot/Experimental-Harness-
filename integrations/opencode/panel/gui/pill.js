@@ -1,6 +1,6 @@
 // The line above the message box: how many are at work, what this hour cost, what is left. Its mark
 // is the crew itself, a dot for each mind, lit in the moment in which that mind really did
-// something. Pressed, it opens the list. What needs the human stands beside it in another voice.
+// something. Pressed, it opens the list. Beside it stands whether something is wrong, with a view of its own.
 
 const ui = require("@opencode/ui");
 const coil = require("./coil.js");
@@ -11,7 +11,7 @@ const { TEXT } = require("./views.js");
 
 const MARK = 18;
 
-exports.create = function (ctx, feed, acts, list) {
+exports.create = function (ctx, feed, acts, list, trouble) {
     const I18n = ctx.GetService("I18n");
     const Layout = ctx.GetService("Layout");
     const t = I18n.T;
@@ -47,8 +47,9 @@ exports.create = function (ctx, feed, acts, list) {
         const wide = urgent.length === 0 && !away && !Layout.Narrow();
         const dots = crew.dots(minds.filter((m) => m.state !== "done"), 22, feed.fresh());
         const shown = list.shown();
+        const wrong = trouble.shown();
         const pay = snap && snap.money;
-        const v = [dots.map((d) => d.state.charAt(0) + (d.fresh ? "!" : "")).join(""), c.busy, feed.from(), pay ? JSON.stringify([pay.claude, pay.deepseek]) : "", urgent.map((n) => n.text).slice(0, 1).join(), urgent.length, away, shown, wide, view.dark, I18n.Locale().id].join("|");
+        const v = [dots.map((d) => d.state.charAt(0) + (d.fresh ? "!" : "")).join(""), c.busy, feed.from(), pay ? JSON.stringify([pay.claude, pay.deepseek]) : "", urgent.map((n) => n.text).slice(0, 1).join(), urgent.length, away, shown, wrong, wide, view.dark, I18n.Locale().id].join("|");
         return view.Memo(`pill-${props.sessionId}`, v, () => {
             const label = feed.from() === "loading" ? t("pill.loading") : c.busy > 0 ? null : t("pill.idle");
             const row = [
@@ -60,21 +61,21 @@ exports.create = function (ctx, feed, acts, list) {
                     ...money(snap, wide).flatMap((node) => [ui.box({ w: 1, h: 12, mx: 3, fill: "border-base" }), node]),
                 ]),
             ];
-            if (urgent.length > 0) {
-                const n = urgent[0];
-                row.push(
-                    chip(view, { key: "harness-need", label: n.text, shrink: true, minW: 0, onPress: () => list.toggle("harness-pill", n.id) }, [
-                        ui.box({ w: 3, h: 11, radius: 1, ml: 2, fill: n.level > 1 ? "status-danger" : "status-warning" }),
-                        ui.text(n.text, TEXT, { color: "text-chrome", truncate: true, shrink: true, minW: 0 }),
-                        urgent.length > 1 ? ui.text(t("need.more", { count: urgent.length - 1 }), TEXT, { color: "text-faint", noWrap: true }) : null,
-                    ].filter(Boolean))
-                );
-            }
+            const n = urgent[0];
+            row.push(
+                chip(view, { key: "harness-need", label: n ? n.text : t("trouble.none"), selected: wrong, shrink: true, minW: 0, onPress: () => trouble.toggle("harness-end") }, [
+                    ui.icon(n ? "warning" : "circle-check", { size: 15, color: !n ? "icon-weaker" : n.level > 1 ? "status-danger" : "status-warning" }),
+                    ui.text(n ? n.text : t("trouble.well"), TEXT, { color: n ? "text-chrome" : "text-faint", truncate: true, shrink: true, minW: 0, tabular: true }),
+                    urgent.length > 1 ? ui.text(t("need.more", { count: urgent.length - 1 }), TEXT, { color: "text-faint", noWrap: true }) : null,
+                ].filter(Boolean))
+            );
             if (away) {
                 row.unshift(
                     chip(view, { key: "harness-back", label: t("pill.back"), onPress: () => acts.back() }, [ui.icon("arrow-left", { size: 14, color: "icon-weak" }), ui.text(t("pill.back"), TEXT, { color: "text-chrome", noWrap: true })])
                 );
             }
+            // Where the warning opens: the end of the message box, which no figure in the pills can push.
+            row.push(ui.spacer({ minW: 0 }), ui.box({ key: "harness-end", w: 1, h: 32 }));
             return ui.row({ key: "harness-line", w: "full", gap: 6, pb: 8, align: "center" }, row);
         });
     };

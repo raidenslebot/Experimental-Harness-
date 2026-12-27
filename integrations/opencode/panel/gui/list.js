@@ -1,11 +1,10 @@
 // What the line above the message box opens: the crew as it stands, over the chat, for as long as
-// one looks. On top what needs the human, then who works for whom, then what is finished.
+// one looks: who works for whom, and what is finished. What is wrong has its own view (trouble.js).
 
 const ui = require("@opencode/ui");
 const coil = require("./coil.js");
 const crew = require("./crew.js");
 const words = require("./words.js");
-const needs = require("./needs.js");
 const { TEXT, SMALL } = require("./views.js");
 
 const WIDE = 640;
@@ -55,19 +54,6 @@ exports.create = function (ctx, feed, acts, views) {
         );
     }
 
-    function calls(view) {
-        const list = needs.list(feed.snap(), Date.now(), t, acts.who);
-        return list.slice(0, 4).map((n) =>
-            view.Memo(`need-${n.key}`, `${n.text}${n.why}${view.dark}`, () =>
-                ui.row({ key: `need-${n.key}`, role: "button", label: n.text, w: "full", h: 28, px: 8, gap: 8, align: "center", radius: 4, hover: "surface-hover", focusable: true, onPress: () => (n.id ? views.show(n.id) : null) }, [
-                    ui.box({ w: 3, h: 11, radius: 1, fill: n.level > 1 ? "status-danger" : "status-warning" }),
-                    ui.text(n.text, TEXT, { color: n.level > 1 ? "status-danger" : "text-chrome", noWrap: true }),
-                    n.why ? ui.text(n.why, SMALL, { color: "text-faint", truncate: true, shrink: true, minW: 0, dir: "auto" }) : null,
-                ].filter(Boolean))
-            )
-        );
-    }
-
     /** The last thing that came out, and the way on to the whole picture. */
     function foot(view) {
         const last = ((feed.snap() || {}).results || [])[0];
@@ -97,13 +83,11 @@ exports.create = function (ctx, feed, acts, views) {
             views.turned.Version();
             const here = Sessions.Routed();
             const none = feed.minds().length === 0;
-            const called = none ? [] : calls(view);
             return ui.col({ key: "harness-list", w: wide ? WIDE : NARROW, pad: 4, radius: 10, fill: "surface-1", shadow: "floating" }, [
                 none ? null : head(view, wide),
                 feed.from() === "own" && !none
                     ? ui.col({ px: 8, pb: 8, gap: 2 }, [ui.text(t("off.title"), SMALL, { color: "status-warning" }), ui.text(t("off.text"), SMALL, { color: "text-faint" })])
                     : null,
-                called.length > 0 ? ui.col({ w: "full", pb: 6 }, called) : null,
                 none ? empty(feed.from()) : ui.frame({ key: "harness-rows", direction: "col", role: "list", focusGroup: true, w: "full", maxH: 420, scrollY: true, pb: 4 }, views.rows(view, wide, { sessionId: here ? here.id : "" })),
                 none || !(feed.snap().results || []).length ? null : foot(view),
             ].filter(Boolean));

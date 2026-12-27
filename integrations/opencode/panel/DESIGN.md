@@ -14,7 +14,8 @@ Every mind is a line that winds. Each real step winds it on by a notch, from the
 | Place | What the harness is there | Way in | State |
 |---|---|---|---|
 | Pill above the message box | The crew as a coil of dots, how many work, this hour's cost, what is left. Beside it, in another voice, what needs you | slot `composer.before` | **built** |
-| What it opens | Needs first; who works for whom; what each does now; cost; the finished folded into their lead; last words, facts, results; open, stop, continue, ask tier 1 | popover | **built** |
+| What it opens | Who works for whom; what each does now; cost; the finished folded into their lead; last words, facts, results; open, stop, continue, ask tier 1 | popover | **built** |
+| Warning beside the pill | Is something wrong? Always there, quiet while all is well. Opens a view of its own at the other end of the message box: tinted head, blocks instead of rows. Each problem with its cause, ask tier 1, open, stop, continue; the five most expensive at work with Stop; pause all except tier 1, let them go on. While it is open nothing changes its place, what is settled says so | popover | **built** |
 | Side area | The same picture with more room, wide: branches to both sides. Money with its course over the day as fine strokes, Claude up and DeepSeek down from one line. What came out, pictures as pictures. How good: accepted, returned, by whom | `AddPanel` | next |
 | Header, ring and cost | A second ring: what is left of each key, beside how full the conversation is | slot `session.header` | after |
 | Under each answer in the chat | What this request set in motion: who started, who came back, cost, proof | slot `session.message.footer` | after |
