@@ -1,5 +1,5 @@
 {
- "t": "2026-12-27T02:37:32.987Z",
+ "t": "2026-12-27T02:41:10.939Z",
  "checks": {
   "plugin.loaded": {
    "ok": true,
@@ -14,12 +14,12 @@
    "detail": {
     "shape": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
     "snap": {
-     "t": 1798339055653,
-     "pid": 8064,
+     "t": 1798339273654,
+     "pid": 11988,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "freeze.snapshot",
-     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
-     "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
+     "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+     "key": "ses_d4aa065b4ffenfB7gUOOhrHp5c:anthropic/claude-opus-5-6",
      "warm": true,
      "removedOwn": [
       "h"
@@ -91,12 +91,12 @@
      "1h"
     ],
     "rewrite": {
-     "t": 1798339063684,
-     "pid": 15188,
+     "t": 1798339282708,
+     "pid": 19064,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "ttl.rewrite",
-     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
-     "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
+     "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+     "key": "ses_d4aa065b4ffenfB7gUOOhrHp5c:anthropic/claude-opus-5-6",
      "to": "1h",
      "changed": 4
     }
@@ -105,24 +105,24 @@
   "ttl.rewriteLogged": {
    "ok": true,
    "detail": {
-    "t": 1798339063684,
-    "pid": 15188,
+    "t": 1798339282708,
+    "pid": 19064,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "ttl.rewrite",
-    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
-    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+    "key": "ses_d4aa065b4ffenfB7gUOOhrHp5c:anthropic/claude-opus-5-6",
     "to": "1h",
     "changed": 4
    }
   },
   "digest.read": {
-   "ok": false,
+   "ok": true,
    "detail": {
     "origTokens": 10009,
-    "digestTokens": 62,
-    "savedTokens": 9947,
-    "savedUsdAtOpusInputPerStep": 0.03979,
-    "footer": "[frame pointer] unchanged since the earlier read in this conversation (sha256 49837ebe4efbf7ed); same content is already above. Use an explicit offset/limit or: h more 49837ebe4efbf7edf8992a5e0c663de1135ad5f755e980dbe3a6013bf6e2fe4d 1-3 for slices.",
+    "digestTokens": 238,
+    "savedTokens": 9771,
+    "savedUsdAtOpusInputPerStep": 0.03908,
+    "footer": "full output saved to C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace\\.harness\\state\\out\\46abc1c4d5ddfb2c47c8d6646f9668091f6ab8e7a11b109a12df44dcf8562f5f.txt (redacted); slice with: h more 46abc1c4d5ddfb2c47c8d6646f9668091f6ab8e7a11b109a12df44dcf8562f5f <from>-<to> (1-3)",
     "outFiles": 1,
     "outFileLen": 40048
    }
@@ -149,22 +149,22 @@
    }
   },
   "pointer.clearedAtCompaction": {
-   "ok": false,
+   "ok": true,
    "detail": {
-    "pointerAfter": true,
-    "digestAgain": false,
-    "tail": "[frame pointer] unchanged since the earlier read in this conversation (sha256 49837ebe4efbf7ed); same content is already"
+    "pointerAfter": false,
+    "digestAgain": true,
+    "tail": "[frame digest read: 3 lines, 40048 chars, sha256 46abc1c4d5ddfb2c]\nhead:\nRead file big.txt, lines 1-2\n1: secret [key]\n2:"
    }
   },
   "b3.keyRefused": {
    "ok": true,
    "detail": {
     "log": {
-     "t": 1798339069478,
-     "pid": 15188,
+     "t": 1798339288728,
+     "pid": 19064,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "b3.refuse",
-     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+     "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
      "tool": "read",
      "guard": "keys-guard",
      "crashed": false
@@ -201,11 +201,11 @@
    "ok": true,
    "detail": {
     "log": {
-     "t": 1798339070878,
-     "pid": 15188,
+     "t": 1798339290428,
+     "pid": 19064,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "b2.refuse",
-     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+     "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
      "reason": "worker is a helper and may not run on anthropic/claude-opus-5-6; name anthropic/claude-haiku-5-5 on purpose or leave the model out to use deepseek/deepseek-flash#low."
     }
    }
@@ -250,21 +250,21 @@
   ],
   "digestRead": {
    "origTokens": 10009,
-   "digestTokens": 62,
-   "savedTokens": 9947,
-   "savedUsdAtOpusInputPerStep": 0.03979
+   "digestTokens": 238,
+   "savedTokens": 9771,
+   "savedUsdAtOpusInputPerStep": 0.03908
   },
   "b6JudgeSavedEstTokens": 3111
  },
  "log": {
   "warmLoad": {
    "snapshot": {
-    "t": 1798339055653,
-    "pid": 8064,
+    "t": 1798339273654,
+    "pid": 11988,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "freeze.snapshot",
-    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
-    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+    "key": "ses_d4aa065b4ffenfB7gUOOhrHp5c:anthropic/claude-opus-5-6",
     "warm": true,
     "removedOwn": [
      "h"
@@ -289,39 +289,36 @@
   },
   "ttl": {
    "frozen": {
-    "t": 1798339055656,
-    "pid": 8064,
+    "t": 1798339273660,
+    "pid": 11988,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "ttl.frozen",
-    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
-    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+    "key": "ses_d4aa065b4ffenfB7gUOOhrHp5c:anthropic/claude-opus-5-6",
     "ttl": "1h"
    },
    "lastRewrite": {
-    "t": 1798339063684,
-    "pid": 15188,
+    "t": 1798339282708,
+    "pid": 19064,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "ttl.rewrite",
-    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
-    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+    "key": "ses_d4aa065b4ffenfB7gUOOhrHp5c:anthropic/claude-opus-5-6",
     "to": "1h",
     "changed": 4
    },
    "failed": []
   },
   "b2": {
-   "t": 1798339070878,
-   "pid": 15188,
+   "t": 1798339290428,
+   "pid": 19064,
    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
    "kind": "b2.refuse",
-   "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+   "sessionID": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
    "reason": "worker is a helper and may not run on anthropic/claude-opus-5-6; name anthropic/claude-haiku-5-5 on purpose or leave the model out to use deepseek/deepseek-flash#low."
   }
  },
- "sid": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
- "failed": [
-  "digest.read",
-  "pointer.clearedAtCompaction"
- ],
- "pass": false
+ "sid": "ses_d4aa065b4ffenfB7gUOOhrHp5c",
+ "failed": [],
+ "pass": true
 }

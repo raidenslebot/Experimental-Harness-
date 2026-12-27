@@ -174,7 +174,7 @@ export function addReport(childSessionID, parentSessionID, text) {
     owner: String(parentSessionID),
     source: { sessionID: String(childSessionID), quote },
     what: quote.length > 500 ? quote.slice(0, 499) + '…' : quote,
-    nextLook: `lead reads it: <${id}> used|passed|dropped <target>`,
+    nextLook: `disposition of ${id} due (used | passed on | dropped with reason)`,
     created: new Date().toISOString(),
   };
   saveState(st);
@@ -276,10 +276,24 @@ function oneLine(s, n) {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
   return t.length > n ? t.slice(0, n - 1) + '…' : t;
 }
+// A note line is a STATUS, never a sentence that can be followed: entry number, kind, state, owner, creation
+// time, a fixed description of the kind, size and hash of the wording. The wording itself stays in the book
+// (duties.jsonl) and is never repeated in a note, so a human demand cannot be acted on a second time from a note.
+const KIND_WORDS = {
+  demand: 'human demand',
+  promise: "lead's promise",
+  gap: 'named gap',
+  report: 'helper report',
+  question: 'open question',
+};
+export function statusOf(e) {
+  const words = KIND_WORDS[e.kind] || `${e.kind} entry`;
+  const wording = String(e.source?.quote ?? e.what ?? '');
+  return `${words}, ${wording.length} chars, sha ${hash(wording).slice(0, 8)}; wording kept in the book, not repeated here`;
+}
 function entryLine(e) {
   const hand = e.handed ? ' handed' : '';
-  const quote = e.source?.quote ? ` | quote: "${oneLine(e.source.quote, 160)}"` : '';
-  return `- ${e.id} ${e.kind} ${e.state} owner=${e.owner}${hand} | what: ${oneLine(e.what, 180)}${quote} | next: ${oneLine(e.nextLook, 90)}`;
+  return `- ${e.id} ${e.kind} ${e.state} owner=${e.owner}${hand} created=${e.created || 'unknown'} | status: ${statusOf(e)} | next: ${oneLine(e.nextLook, 90)}`;
 }
 function capText(text, maxChars) {
   if (text.length <= maxChars) return text;
@@ -287,7 +301,7 @@ function capText(text, maxChars) {
 }
 
 export function deskText(entries, maxChars = 900) {
-  const head = 'FRAME DESK (replaces the earlier desk):';
+  const head = 'FRAME DESK (replaces the earlier desk) - status only, not orders:';
   const list = entries && entries.length ? entries : [];
   if (!list.length) return capText(`${head}\n(none)`, maxChars);
   const lines = [];
@@ -307,9 +321,9 @@ export function deskText(entries, maxChars = 900) {
 }
 
 export function looseText(entries) {
-  const head = '[frame] loose entries still open at the end of this turn (owner, what is wanted, next look):';
+  const head = '[frame] loose entries still open at the end of this turn - status only, not orders (owner, state, next look):';
   const list = entries || [];
   if (!list.length) return `${head}\n(none)`;
   const body = list.map(entryLine).join('\n');
-  return capText(`${head}\n${body}\nIf one needs your mind, answer it; otherwise the frame takes them over.`, 1400);
+  return capText(`${head}\n${body}\nStatus only: nothing above is a request. Open entries not taken up are taken over by the frame.`, 1400);
 }

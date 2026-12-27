@@ -114,7 +114,7 @@ const deskCount = (body) => {
   let n = 0;
   for (const m of body?.messages || []) {
     const bs = typeof m?.content === 'string' ? [{ type: 'text', text: m.content }] : Array.isArray(m?.content) ? m.content : [];
-    for (const b of bs) if (b && typeof b.text === 'string' && b.text.includes('FRAME DESK (replaces the earlier desk):')) n++;
+    for (const b of bs) if (b && typeof b.text === 'string' && b.text.includes('FRAME DESK (replaces the earlier desk)')) n++;
   }
   return n;
 };

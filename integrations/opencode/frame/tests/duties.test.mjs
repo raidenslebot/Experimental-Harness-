@@ -179,7 +179,7 @@ test('deskText header, maxChars, owner/what/next look; looseText starts with [fr
   const p = extractLead('I will check it next.', { sessionID: 'ses_d' })[0];
   const top = orderForDesk(openEntries(), 8);
   const text = deskText(top);
-  assert.ok(text.startsWith('FRAME DESK (replaces the earlier desk):'));
+  assert.ok(text.startsWith('FRAME DESK (replaces the earlier desk)'));
   assert.ok(text.includes(d.id));
   assert.ok(text.includes('owner=ses_d'));
   assert.ok(text.includes('next:'));
@@ -221,4 +221,21 @@ test('duties.jsonl is append-only: changes append records, first record stays, l
   assert.equal(second.state, 'closed');
   assert.equal(fold().get(rep.id).state, 'closed');
   assert.ok(fs.existsSync(path.join(dir, 'duties-state.json')));
+});
+
+test('notes are status only: a human demand is never repeated in desk or loose text, and carries time, owner, state and hash', () => {
+  fresh();
+  const words = 'READ_BIG_FILE please and then ship it';
+  const e = addRawHumanDemand(words, { sessionID: 'ses_note', messageID: 'msg_note' });
+  const desk = deskText([e]);
+  const loose = looseText([e]);
+  for (const t of [desk, loose]) {
+    assert.equal(t.includes(words), false, 'demand wording must not appear in a note');
+    assert.equal(t.includes('READ_BIG_FILE'), false);
+    assert.ok(t.includes(e.id) && t.includes('owner=ses_note') && t.includes(' open '), 'entry number, owner, state');
+    assert.ok(t.includes('created=' + e.created), 'creation time shown');
+    assert.ok(t.includes('status:') && t.includes('sha '), 'status line with hash');
+    assert.ok(t.includes('not orders') || t.includes('Status only'), 'says it is status only');
+  }
+  assert.ok(desk.includes(e.id) && loose.includes(e.id));
 });
