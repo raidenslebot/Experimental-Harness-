@@ -52,3 +52,6 @@ Open, talk to, stop or continue one mind or all; call /fixme; open and close mod
 Each stage is used in the running app as soon as it is accepted.
 
 It is accepted when somebody with fresh eyes, who has only this page and pictures of the real app with real records in every state, finds nothing missing, nothing untrue and nothing that looks out of place.
+
+## 9. It is an overhaul of the application, not an addition to it
+The harness runs through every place the app has: the pill of helpers and its list, the line at the message box, what helpers report inside the chat, the header with the fill of the conversation and its cost, tabs, the list of conversations, the first screen, the side area, notices, settings, and the large space. One idea carries all of them, from the smallest mark to the space. What the app already does well is the seed: always there, where one writes, quiet, live, one press, and something can be done with it. What a place can show, it shows about the harness as it really is: a clock is replaced by what is happening, a name by who works for whom, a sum by what it bought. Where the app's own means don't reach, the app is changed at its source.
