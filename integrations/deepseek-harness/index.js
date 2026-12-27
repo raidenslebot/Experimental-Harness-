@@ -115,11 +115,12 @@ export function apply(ctx, config = {}) {
   // It registers before authority so the authority guard remains the final
   // synchronous denial at the native tools.guard boundary.
   const nativeWork = options.nativeWork ? createNativeWork(ctx, options) : null;
-  // Tier 0.5, safe second design: a human-only /fixme command, a normal in-flow
-  // dock strip (never a frame-wide scrim) with an always-visible Cancel button,
-  // authenticated cancel endpoint, and hard step/token/wall-clock guards enforced
-  // in the Host. Fake-worker offline tests cover completion, cancel and both budgets.
-  const tier05 = options.tier05 === false ? null : createTier05Safe(ctx, options);
+  // Tier 0.5 is OFF by default until the UI is visibly reloaded and verified and
+  // the cost/routing redesign below is complete. The last real activation started
+  // correctly but its dock was inactive, so the human saw nothing while it spent
+  // 86,469 tokens in four steps. Require explicit opt-in (tier05: true) and never
+  // let an invisible or unverified controller spend again.
+  const tier05 = options.tier05 === true ? createTier05Safe(ctx, options) : null;
   // Non-optional when DSH exposes its real tools.guard. Register before any
   // attach listener so a new/resumed agent is resolved before attachment.
   const authority = applyDshAuthority(ctx, {
