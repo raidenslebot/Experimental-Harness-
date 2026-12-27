@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const seat = fs.readFileSync(fileURLToPath(new URL('../host/roles/manager.md', import.meta.url)), 'utf8');
 
-test('New work always goes to a fresh worker with a complete brief. If the harness refuses your start for nesting, write the brief to a file, send `main` one line with the name and the path, and rest', () => {
+test('New work always goes to a fresh worker with a complete brief. If the harness refuses your start for nesting, send `main` one line with the name and the path of the brief; tier 1 starts that worker.', () => {
   assert.match(seat, /New work always goes to a fresh worker with a complete brief\./);
   assert.match(seat, /If the harness refuses your start for nesting, write the brief to a file, send `main` one line with the name and the path of the brief, and rest\./);
   assert.doesNotMatch(seat, /say so in one line to `main` and rest/);

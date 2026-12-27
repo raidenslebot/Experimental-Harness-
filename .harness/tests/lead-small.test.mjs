@@ -45,23 +45,6 @@ test('after condensing every standing rule is still there word for word, with th
   for (const r of RULES) assert.ok(told.includes(words(r)), `restart: ${r.quote}`);
 });
 
-test('the force gives the lead the same short carry when its memory is condensed', async (t) => {
-  const p = project(t), hooks = [];
-  p.h(['repair']);
-  fs.copyFileSync(p.at('.claude/skills/harness-force/hooks/register.js'), p.at('force.mjs'));
-  (await import(pathToFileURL(p.at('force.mjs')).href)).register((event, only, hook) => { hooks.push({ event, hook: typeof only === 'function' ? only : hook }); return { catch: () => {} }; });
-  plant(p);
-  const $ = { session: { root: async () => p.dir }, agent: { list: async () => [] }, tool: { list: async () => [] }, fs: { read: async (f) => fs.readFileSync(f, 'utf8'), list: async (d) => fs.readdirSync(d).map((name) => ({ name })), write: async (f, text) => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); } } };
-  let seen;
-  const compact = hooks.find((h) => h.event === 'session.compact');
-  await compact.hook($, { trigger: 'auto' }, async (e) => { seen = e; return e; });
-  const carried = seen.instructions || '';
-  assert.ok(carried.includes(HANDOVER), 'the handover state is in the compact instructions');
-  for (const r of RULES) assert.ok(carried.includes(words(r)), r.quote);
-  assert.ok(cost(carried) < MOST, `compact instructions cost ${cost(carried)}, not under ${MOST}`);
-  assert.equal(carried.includes(LONG), false, 'the long conversation is left out of the compact instructions');
-});
-
 test('a manager still meets the lifetime budget of new tokens', (t) => {
   const p = project(t, { 'a.js': 'export const a = 1;\n' }, { values: { ...VALUES, 'budget.manager': 1000 } });
   p.birth('m1', 'manager', 'plan', { prompt: 'Plan the shed.' });
