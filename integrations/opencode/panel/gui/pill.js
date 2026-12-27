@@ -31,6 +31,8 @@ exports.create = function (ctx, feed, acts, list, trouble) {
                 if (k && typeof k.left === "number") out.push(ui.text(`${t(`money.${key}`)} ${t("pill.left", { money: words.money(k.left) })}`, TEXT, { color: "text-faint", tabular: true, noWrap: true }));
             }
         }
+        const five = wide ? words.plan(snap, "chatgpt", Date.now()) : null;
+        if (five && five.windows[0].used !== null) out.push(ui.text(t("pill.plan", { percent: words.percent(five.windows[0].used) }), TEXT, { color: "text-faint", tabular: true, noWrap: true }));
         return out;
     }
 
@@ -45,11 +47,11 @@ exports.create = function (ctx, feed, acts, list, trouble) {
         const away = mine !== null && mine.id !== props.sessionId;
         // What needs the human comes before the money when both want the room.
         const wide = urgent.length === 0 && !away && !Layout.Narrow();
-        const dots = crew.dots(minds.filter((m) => m.state !== "done"), 22, feed.fresh());
+        const dots = crew.dots(minds.filter((m) => m.state !== "done"), 30, feed.fresh());
         const shown = list.shown();
         const wrong = trouble.shown();
         const pay = snap && snap.money;
-        const v = [dots.map((d) => d.state.charAt(0) + (d.fresh ? "!" : "")).join(""), c.busy, feed.from(), pay ? JSON.stringify([pay.claude, pay.deepseek]) : "", urgent.map((n) => n.text).slice(0, 1).join(), urgent.length, away, shown, wrong, wide, view.dark, I18n.Locale().id].join("|");
+        const v = [dots.map((d) => d.state.charAt(0) + (d.fresh ? "!" : "")).join(""), c.busy, feed.from(), pay ? JSON.stringify([pay.claude, pay.deepseek, pay.chatgpt]) : "", urgent.map((n) => n.text).slice(0, 1).join(), urgent.length, away, shown, wrong, wide, view.dark, I18n.Locale().id].join("|");
         return view.Memo(`pill-${props.sessionId}`, v, () => {
             const label = feed.from() === "loading" ? t("pill.loading") : c.busy > 0 ? null : t("pill.idle");
             const row = [

@@ -127,6 +127,7 @@ function engine(m) {
     if (/claude|anthropic/i.test(id)) return { provider: "claude", name: `Claude ${name}` };
     if (/deepseek/i.test(id)) return { provider: "deepseek", name: /^deepseek/i.test(name) ? name : `DeepSeek ${name}` };
     if (/openai|gpt|codex/i.test(id)) return { provider: "chatgpt", name: /gpt/i.test(name) ? name : `GPT ${name}` };
+    if (/grok|xai/i.test(id)) return { provider: "grok", name: /grok/i.test(name) ? name : `Grok ${name}` };
     return { provider: null, name };
 }
 
@@ -154,6 +155,31 @@ function paced(snap, now) {
     return Object.assign({}, snap, { money });
 }
 
+/** Providers paid as a plan: what is used is a share of its windows, never dollars. */
+const PLANS = ["chatgpt", "grok"];
+
+/**
+ * A plan's two windows as `{ name, used, speed, resets }`: percent, percent an hour now, milliseconds
+ * until it starts anew; `null` where nobody has read it, with the reason in `note`.
+ */
+function plan(snap, key, now) {
+    const k = snap && snap.money && snap.money[key];
+    const num = (v) => (typeof v === "number" && isFinite(v) ? v : null);
+    const one = (name) => {
+        const w = (k && k[name]) || {};
+        return { name, used: num(w.usedPercent), speed: num(w.perHour), resets: w.resetsAt ? Math.max(0, Date.parse(w.resetsAt) - now) : null };
+    };
+    const windows = [one("fiveHour"), one("week")];
+    return { note: (k && k.note) || null, known: windows.some((w) => w.used !== null), windows };
+}
+
+/** A share of a plan, as fine as it has to be: "34%", "5.2%", "0.03%". */
+function percent(v) {
+    if (typeof v !== "number" || !isFinite(v)) return null;
+    if (v > 0 && v < 0.01) return "<0.01%";
+    return `${v >= 10 ? Math.round(v) : v >= 1 ? Math.round(v * 10) / 10 : Math.round(v * 100) / 100}%`;
+}
+
 /** A test run in words: `{ what, more }` names what was tested, from the command. */
 function tested(command) {
     const files = String(command || "").match(/[\w-][\w.-]*\.(?:test|spec)\.\w+|test_\w+\.py|[\w-]+\.(?:mjs|js|ts|py)\b/g) || [];
@@ -169,4 +195,4 @@ function role(m) {
 
 const count = (n) => (n >= 10000 ? `${Math.round(n / 1000)}k` : String(n));
 
-module.exports = { step, span, money, lasts, model, engine, pay, paced, tested, role, title, count, trim, base, outcome, sentence };
+module.exports = { step, span, money, lasts, model, engine, pay, plan, percent, PLANS, paced, tested, role, title, count, trim, base, outcome, sentence };

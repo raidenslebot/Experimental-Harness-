@@ -35,7 +35,7 @@ const iso = (ms) => (ms == null || !Number.isFinite(Number(ms)) ? null : new Dat
 const r6 = (n) => Math.round((Number(n) || 0) * 1e6) / 1e6;
 const clampText = (s, max) => {
   const t = String(s ?? "").replace(/\s+/g, " ").trim();
-  return t.length <= max ? t : `${t.slice(0, max - 1)}â€¦`;
+  return t.length <= max ? t : `${t.slice(0, max - 1)}\u2026`;
 };
 const baseName = (p) => String(p || "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || String(p || "");
 

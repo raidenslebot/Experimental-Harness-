@@ -13,12 +13,12 @@ const TEXT = Object.freeze({ size: 13, lineHeight: 16, tracking: -0.04 });
 const SMALL = Object.freeze({ size: 12, lineHeight: 16 });
 const ROOM = [11.5, 10.5, 9.5, 7.5];
 
-/** The provider as a tile and never by colour alone: Claude a rounded square with C, DeepSeek a disc with D, ChatGPT a sharp square with G. */
+/** The provider as a tile and never by colour alone: Claude a rounded square with C, DeepSeek a disc with D, ChatGPT a sharp square with G, Grok a dark one with X. */
 function tile(provider, size, quiet) {
     if (!provider) return null;
-    const [letter, ink, radius] = { claude: ["C", "avatar-orange", 3.5], deepseek: ["D", "avatar-blue", size / 2], chatgpt: ["G", "avatar-green", 0] }[provider];
+    const [letter, ink, radius] = { claude: ["C", "avatar-orange", 3.5], deepseek: ["D", "avatar-blue", size / 2], chatgpt: ["G", "avatar-green", 0], grok: ["X", "icon-strong", 0] }[provider];
     return ui.box({ w: size, h: size, radius, center: true, fill: quiet ? "icon-weaker" : ink }, [
-        ui.text(letter, { size: size - 5, weight: "bold", lineHeight: size, color: "avatar-text" }),
+        ui.text(letter, { size: size - 5, weight: "bold", lineHeight: size, color: provider === "grok" && !quiet ? "bg-base" : "avatar-text" }),
     ]);
 }
 
@@ -118,6 +118,20 @@ exports.create = function (ctx, feed, acts) {
         return { top, low: low.join(", "), why: null };
     }
 
+    /** What a mind or a team has used: dollars, or its share of a plan's two windows, or both. */
+    const shared = (p) => t("plan.share", { five: words.percent(p.five), week: words.percent(p.week) });
+    function spent(m) {
+        if (!words.PLANS.includes(words.engine(m).provider)) return words.money(m.cost) || "\u2014";
+        const p = crew.share(null, m.plan);
+        return p ? shared(p) : t("plan.shareUnknown");
+    }
+    function together(team) {
+        const parts = [];
+        if (team.cost > 0 || !team.plan) parts.push(words.money(team.cost));
+        if (team.plan) parts.push(shared(team.plan));
+        return parts.join("  ");
+    }
+
     const figure = (text, props) => ui.text(text, SMALL, Object.assign({ color: "text-faint", tabular: true, noWrap: true, textAlign: "end" }, props));
     function top(b) {
         if (typeof b.top === "string") return figure(b.top, { help: b.why || undefined });
@@ -132,9 +146,12 @@ exports.create = function (ctx, feed, acts) {
     }
 
     function mindRow(view, row, now, wide, props) {
-        const { node, lane, from, trunks, more, line, slim } = row;
+        const { node, lane, from, trunks, more, line } = row;
         const m = node.mind;
         const does = doing(m, now);
+        // In a crowd whoever leads nobody and has no trouble takes one line; what it does stands behind it.
+        const brief = !row.slim && row.dense && wide && !line && does.state === "working" && lane > 1;
+        const slim = row.slim || brief;
         const age = ago(does.age);
         const lit = !!feed.fresh()[m.id];
         const shown = detail === m.id;
@@ -142,12 +159,13 @@ exports.create = function (ctx, feed, acts) {
         const team = row.past ? null : crew.team(feed.built(), m.id);
         const got = brought(m.output);
         const key = `row-${row.key}`;
-        const v = [m.steps, does.state, does.text, age, m.cost, m.name, m.task, m.tier, m.model, m.effort, team ? team.cost : "", got ? JSON.stringify(got) : "", here, lane, from, trunks.join("."), more, line, slim, shown, lit, sure === `stop-${m.id}`, sure === `go-${m.id}`, wide, view.dark, I18n.Locale().id].join("|");
+        const v = [m.steps, does.state, does.text, age, m.cost, JSON.stringify(m.plan || 0), team && team.plan ? team.plan.five : "", m.name, m.task, m.tier, m.model, m.effort, team ? team.cost : "", got ? JSON.stringify(got) : "", here, lane, from, trunks.join("."), more, line, slim, brief, shown, lit, sure === `stop-${m.id}`, sure === `go-${m.id}`, wide, view.dark, I18n.Locale().id].join("|");
         return view.Memo(key, v, () => {
             const h = slim ? SLIM : ROW;
             const cx = place(lane, wide);
+            const soft = slim && !brief;
             const cy = slim ? h / 2 : wide ? 15 : 14;
-            const max = slim ? 6.5 : wide ? ROOM[Math.min(3, lane)] : Math.min(8.5, ROOM[Math.min(3, lane)]);
+            const max = brief ? 7.5 : slim ? 6.5 : wide ? ROOM[Math.min(3, lane)] : Math.min(8.5, ROOM[Math.min(3, lane)]);
             const body = coil.mind(cx, cy, max, m.steps, does.state, "surface-1");
             const shapes = coil.threads(h, trunks.map((l) => place(l, wide)), from === null ? null : place(from, wide), body.at, more, crew.ACTIVE[m.state]);
             if (line) shapes.push({ kind: "line", from: [cx, cy + body.radius + 1.5], to: [cx, h], color: coil.THREAD, width: 1 });
@@ -156,14 +174,13 @@ exports.create = function (ctx, feed, acts) {
             const leads = lane < 3 && !slim;
             const [first, second] = words.title(m);
             const title = second && (wide || !slim)
-                ? ui.rich([{ text: first, color: slim ? "text-muted" : "text-chrome", weight: leads ? "semibold" : "medium" }, { text: `  ${second}`, color: slim ? "text-faint" : "text-muted" }], TEXT, { truncate: true, shrink: true, minW: 0 })
-                : ui.text(first, TEXT, { color: slim ? "text-faint" : "text-chrome", weight: leads ? "semibold" : "regular", truncate: true, shrink: true, minW: 0 });
+                ? ui.rich([{ text: first, color: soft ? "text-muted" : "text-chrome", weight: leads ? "semibold" : "medium" }, { text: `  ${second}`, color: soft ? "text-faint" : "text-muted" }], TEXT, { truncate: true, shrink: true, minW: 0 })
+                : ui.text(first, TEXT, { color: soft ? "text-faint" : "text-chrome", weight: leads ? "semibold" : "regular", truncate: true, shrink: true, minW: 0 });
             const tag = ui.row({ shrink: false }, [ui.badge({ text: t(words.role(m)), highContrast: leads && lane < 2 })]);
-            // A plan is paid by the month: no dollars belong to one conversation.
-            const cost = figure(words.engine(m).provider === "chatgpt" && !m.cost ? t("out.plan") : words.money(m.cost) || "\u2014", { color: slim ? "text-faint" : "text-chrome" });
-            const label = `${t(words.role(m))} ${who(m)}. ${words.engine(m).name || ""} ${m.effort || ""}. ${does.text} ${age}. ${words.money(m.cost) || ""}`;
+            const cost = figure(spent(m), { color: soft ? "text-faint" : "text-chrome" });
+            const label = `${t(words.role(m))} ${who(m)}. ${words.engine(m).name || ""} ${m.effort || ""}. ${does.text} ${age}. ${spent(m)}`;
             const left = slim
-                ? ui.row({ grow: 1, shrink: true, minW: 0, gap: 6, align: "center" }, [tag, title, ui.spacer({ minW: 4 }), wide ? runs(m, true, true) : null].filter(Boolean))
+                ? ui.row({ grow: 1, shrink: true, minW: 0, gap: 6, align: "center" }, [tag, title, ui.spacer({ minW: 4 }), wide ? runs(m, soft, true) : null].filter(Boolean))
                 : ui.col({ grow: 1, shrink: true, minW: 0, gap: 2 }, [
                     ui.row({ w: "full", gap: 6, align: "center", h: 18 }, [tag, title]),
                     ui.row({ w: "full", gap: 8, align: "center", h: 16 }, [
@@ -173,10 +190,20 @@ exports.create = function (ctx, feed, acts) {
                     ].filter(Boolean)),
                 ]);
             const right = [];
-            if (got && (wide || slim)) right.push(ui.col({ w: slim ? 84 : 128, align: "end", gap: 2 }, [top(got), slim || !got.low ? null : figure(got.low)].filter(Boolean)));
-            right.push(ui.col({ w: wide ? 78 : 66, align: "end", gap: 2 }, [cost, slim ? null : !wide && got ? top(got) : team ? figure(t("out.team", { money: words.money(team.cost) })) : null].filter(Boolean)));
+            const money = wide ? 116 : words.PLANS.includes(words.engine(m).provider) ? 112 : 66;
+            const teamed = team && wide && !slim ? figure(t("out.team", { money: together(team) })) : null;
+            if (teamed) {
+                // A lead's second line belongs to its team, across both columns.
+                right.push(ui.col({ align: "end", gap: 2 }, [
+                    ui.row({ gap: 8 }, [got && got.low ? figure(got.low.split(",")[0]) : null, got ? top(got) : null, ui.row({ w: money, justify: "end" }, [cost])].filter(Boolean)),
+                    teamed,
+                ]));
+            } else {
+                if (got && (wide || slim)) right.push(ui.col({ w: slim ? 78 : 128, align: "end", gap: 2 }, [top(got), slim || !got.low ? null : figure(got.low)].filter(Boolean)));
+                right.push(ui.col({ w: money, align: "end", gap: 2 }, [cost, !slim && !wide && got ? top(got) : null].filter(Boolean)));
+            }
             return ui.row(
-                { key, role: "button", label, w: "full", h, pr: 8, gap: 8, align: "center", radius: 6, selected: here, hover: "surface-hover", press: "surface-press", hoverGroup: true, focusable: true, onPress: () => acts.open(m.id) },
+                { key, role: "button", label, help: brief ? `${does.text}  ${age}` : undefined, w: "full", h, pr: 8, gap: 8, align: "center", radius: 6, selected: here, hover: "surface-hover", press: "surface-press", hoverGroup: true, focusable: true, onPress: () => acts.open(m.id) },
                 [
                     ui.canvas({ key: "coil", w: gutter, h, viewBox: [gutter, h], shapes: shapes.concat(body.shapes), mr: -8 }),
                     ui.box({ w: 0 }),
@@ -228,7 +255,7 @@ exports.create = function (ctx, feed, acts) {
                 ui.col({ w: "full", pl: place(row.lane, wide) + 18, pr: 10, pt: 2, pb: 10, gap: 6 }, [
                     ui.text(m.said || t("more.nothingSaid"), { size: 13, lineHeight: 19, color: m.said ? "text-chrome" : "text-faint", maxLines: 4, selectable: true, dir: "auto" }),
                     ui.text(facts.join("  \u00b7  "), SMALL, { color: "text-faint", tabular: true, wrap: true, w: "full" }),
-                    team ? ui.row({ gap: 8 }, [ui.text(t("out.teamAll", { money: words.money(team.cost) }), SMALL, { color: "text-muted", tabular: true }), all ? top(all) : null, all && all.low ? figure(all.low) : null].filter(Boolean)) : null,
+                    team ? ui.row({ gap: 8 }, [ui.text(t("out.teamAll", { money: together(team) }), SMALL, { color: "text-muted", tabular: true }), all ? top(all) : null, all && all.low ? figure(all.low) : null].filter(Boolean)) : null,
                     m.output && m.output.unknown ? ui.text(t("out.why", { why: m.output.unknown }), SMALL, { color: "text-faint", wrap: true, w: "full" }) : null,
                     ...list.map((r, i) => ui.row({ key: `made-${i}`, gap: 6, align: "center", w: "full" }, [mark(r), ui.text(made(r), SMALL, { color: "text-muted", truncate: true, shrink: true, minW: 0 })])),
                     ui.row({ gap: 6, pt: 2, wrap: true }, [
@@ -274,13 +301,17 @@ exports.create = function (ctx, feed, acts) {
         },
         made,
         mark,
+        spent,
         /** The key of the button that asks once more, if one does. */
         sure: () => sure,
         /** Every row of the picture, ready to be put into a list. */
         rows(view, wide, props) {
             const now = Date.now();
             const out = [];
-            for (const row of crew.rows(feed.built(), now, open)) {
+            const all = crew.rows(feed.built(), now, open);
+            const dense = all.filter((r) => r.kind === "mind" && !r.past).length > 12;
+            for (const row of all) {
+                row.dense = dense;
                 if (row.kind === "fold") out.push(foldRow(view, row));
                 else {
                     out.push(mindRow(view, row, now, wide, props));

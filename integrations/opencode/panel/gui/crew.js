@@ -95,13 +95,20 @@ function rows(built, now, open) {
     return out;
 }
 
+/** Two shares of a plan's windows added up; null while neither is known. */
+function share(sum, more) {
+    if (!more || typeof more.fiveHourPercent !== "number") return sum;
+    return { five: (sum ? sum.five : 0) + more.fiveHourPercent, week: (sum ? sum.week : 0) + (more.weekPercent || 0) };
+}
+
 /** Cost and people by tier, the tiers in their order, only those that are there. */
 function tiers(minds) {
     const sums = {};
     for (const m of minds) {
         const k = tierOf(m);
-        sums[k] = sums[k] || { mind: m, cost: 0, busy: 0 };
+        sums[k] = sums[k] || { mind: m, cost: 0, busy: 0, plan: null };
         sums[k].cost += m.cost || 0;
+        sums[k].plan = share(sums[k].plan, m.plan);
         if (ACTIVE[m.state]) sums[k].busy++;
     }
     return ["0.5", "1", "1.5", "2", "3", "artist", "teacher"].filter((k) => sums[k]).map((k) => sums[k]);
@@ -111,15 +118,15 @@ function tiers(minds) {
 function team(built, id) {
     const node = built.nodes[id];
     if (node.kids.length === 0) return null;
-    const given = node.mind.rollup;
-    if (given) return given;
     let cost = 0;
+    let plan = null;
     const walk = (at) => {
         cost += built.nodes[at].mind.cost || 0;
+        plan = share(plan, built.nodes[at].mind.plan);
         built.nodes[at].kids.forEach(walk);
     };
     walk(id);
-    return { cost, output: null };
+    return Object.assign({ cost, output: null }, node.mind.rollup, { plan });
 }
 
 /** The counts every place shows, always of the same minds. */
@@ -154,4 +161,4 @@ function home(built, id, project) {
     return tops.length > 0 ? tops[0].mind : null;
 }
 
-module.exports = { tree, rows, tiers, team, lane, counts, dots, home, time, tierOf, ACTIVE };
+module.exports = { tree, rows, tiers, team, share, lane, counts, dots, home, time, tierOf, ACTIVE };

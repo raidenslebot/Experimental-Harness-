@@ -93,7 +93,7 @@ exports.create = function (ctx, feed, acts, views) {
                 tile(words.engine(m).provider, 13, !live),
                 ui.text(second ? `${first}: ${second}` : first, TEXT, { color: live ? "text-chrome" : "text-faint", truncate: true, shrink: true, minW: 0, grow: 1 }),
                 wide ? ui.box({ w: 72, h: 4, radius: 2, fill: "surface-3" }, [ui.box({ w: Math.round(72 * share), h: 4, radius: 2, fill: live ? "icon-base" : "icon-weaker" })]) : null,
-                ui.text(words.money(m.cost) || "\u2014", TEXT, { color: "text-muted", tabular: true, noWrap: true, w: 52, textAlign: "end" }),
+                ui.text(views.spent(m), TEXT, { color: "text-muted", tabular: true, noWrap: true, w: 52, textAlign: "end" }),
                 ui.row({ w: 68, justify: "end" }, [live ? views.careful(`m-stop-${id}`, t("act.stop"), t("act.stopSure"), () => acts.stop(m), true) : ui.text(t(m.state === "failed" ? "state.failed" : "trouble.quiet"), SMALL, { color: "text-faint", noWrap: true })]),
             ].filter(Boolean));
         });
