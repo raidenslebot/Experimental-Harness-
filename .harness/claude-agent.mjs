@@ -125,8 +125,16 @@ for (let step = 1; step <= maxSteps; step++) {
     if (text.trim()) console.error(`[claude-agent] interim text: ${clip(text.trim(), 1000)}`);
     continue;
   }
+  if (!text.trim() && r.stop_reason === 'max_tokens') {
+    // A long Extra-high reasoning pass can exhaust one response's output ceiling
+    // before emitting any text/tool call. That is not a terminal failure: keep the
+    // conversation and continue in the next response instead of killing the run.
+    console.error(`[claude-agent] response ${step} reached max_tokens during thinking only; continuing the same run in a new response`);
+    if (Array.isArray(r.content) && r.content.length) messages.push({ role: 'assistant', content: r.content });
+    messages.push({ role: 'user', content: [{ type: 'text', text: '[CONTINUATION REQUIRED] Your previous response exhausted its per-response output ceiling during reasoning and emitted no action. Continue the same task from where you left off. Now take the next concrete tool action or give the final answer; do not restart your analysis.' }] });
+    continue;
+  }
   answer = text;
-  if (!answer.trim() && r.stop_reason === 'max_tokens') { console.error(`[claude-agent] truncated: the whole ${maxTokens}-token budget went before any visible answer; increase maxTokens`); console.error(`__USAGE__ ${JSON.stringify({ model: modelId, steps: step, total })}`); process.exit(2); }
   break;
 }
 if (!answer.trim()) { console.error('[claude-agent] no final answer within max steps'); console.error(`__USAGE__ ${JSON.stringify({ model: modelId, steps: maxSteps, total })}`); process.exit(3); }
