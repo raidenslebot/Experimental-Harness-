@@ -31,8 +31,10 @@ export function createTier05Safe(ctx, options = {}) {
   const persist = (a) => { try { fs.writeFileSync(path.join(a.dir, 'done.json'), JSON.stringify({ id: a.id, ended: new Date(a.endedAt || Date.now()).toISOString(), exitCode: a.exitCode ?? null, state: a.state, why: a.error || a.stopReason || 'finished', limits, tokens: a.tokens, steps: a.steps }, null, 2), 'utf8'); } catch {} };
   function killTree(a) {
     if (!a.child || a.child.exitCode !== null) return;
-    try { a.child.kill(); } catch {}
+    // Kill the WHOLE tree while the parent PID is still alive: a worker's
+    // PowerShell tool children do not disappear merely because Node closes.
     if (process.platform === 'win32' && a.pid) { try { spawnSync('taskkill', ['/PID', String(a.pid), '/T', '/F'], { windowsHide: true, timeout: 10000 }); } catch {} }
+    try { if (a.child.exitCode === null) a.child.kill(); } catch {}
   }
   function stop(reason, state = 'cancelled') {
     const a = current; if (!a || a.state !== 'running') return false;

@@ -40,13 +40,18 @@ test('fake worker completes under budget and produces a persisted report', async
   assert.equal(done.state, 'completed'); assert.equal(done.tokens.input, 300); assert.match(fs.readFileSync(path.join(stateDir, a.id, 'report.md'), 'utf8'), /FAKE CONTROLLER FINAL/);
 });
 test('human Cancel stops a running worker immediately and persist state cancelled', async (t) => {
-  process.env.FAKE_T05_MODE = 'hang'; const { m, commands, routes, stateDir } = harness(t);
+  process.env.FAKE_T05_MODE = 'hang'; const pidfile = path.join(os.tmpdir(), `aha-tier05-grandchild-${process.pid}-${Date.now()}.txt`); process.env.FAKE_T05_PIDFILE = pidfile; t.after(() => { try { fs.rmSync(pidfile, { force: true }); } catch {} });
+  const { m, commands, routes, stateDir } = harness(t);
   commands[0].handler({ rawInput: 'hang-test' }); await until(() => m.snapshot().activation.steps >= 1);
+  await until(() => fs.existsSync(pidfile) && fs.readFileSync(pidfile, 'utf8').trim() !== '');
+  const grandchildPid = Number(fs.readFileSync(pidfile, 'utf8'));
+  t.after(() => { try { process.kill(grandchildPid); } catch {} });
   const a = m.snapshot().activation; assert.equal(a.state, 'running');
   const res = invoke({}, 'POST'); routes.get('/api/agnostic-harness/tier05/cancel').handler({ method: 'POST' }, res);
   assert.equal(res.status, 200); const body = JSON.parse(res.body); assert.equal(body.stopped, true); assert.equal(body.activation.state, 'cancelled'); assert.equal(m.snapshot().active, false);
   const done = JSON.parse(fs.readFileSync(path.join(stateDir, a.id, 'done.json'), 'utf8'));
   assert.equal(done.state, 'cancelled'); assert.match(done.why, /cancelled by the human/);
+  await until(() => { try { process.kill(grandchildPid, 0); return false; } catch { return true; } }, 3000);
 });
 test('token budget kills the worker tree before another model step', async (t) => {
   process.env.FAKE_T05_MODE = 'hang'; const { m, commands } = harness(t, { maxTotalTokens: 50 });
