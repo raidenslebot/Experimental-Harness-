@@ -852,6 +852,8 @@ window.__ModuleLoader__.load({
       const [draft, setDraft] = useState('');
       const [sending, setSending] = useState(false);
       const [sendError, setSendError] = useState('');
+      const [attachments, setAttachments] = useState([]);
+      const fileInputRef = useRef(null);
       const load = useCallback(() => { fetch(TIER05_ENDPOINT, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => setPayload(j)).catch(() => {}); }, []);
       useEffect(() => { load(); const timer = setInterval(load, 750); return () => clearInterval(timer); }, [load]);
       useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
@@ -875,14 +877,23 @@ window.__ModuleLoader__.load({
       const interims = rawLog.split(/\r?\n/).map((line) => { const m = /^\[claude-agent\] interim text: (.*)$/.exec(line); return m ? m[1] : ''; }).filter(Boolean);
       const activity = interims.length ? interims.slice(-2) : ['Starting the controller and reading the real state on disk…'];
       const messages = Array.isArray(act.messages) ? act.messages : [];
+      const addFiles = (fileList) => {
+        for (const file of Array.from(fileList || [])) {
+          if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type) || file.size > 4.5 * 1024 * 1024) { setSendError('Attach PNG, JPEG, WebP or GIF images up to 4.5 MB each.'); continue; }
+          const reader = new FileReader();
+          reader.onload = () => { const data = String(reader.result || '').split(',')[1] || ''; setAttachments((prev) => prev.length >= 4 ? prev : [...prev, { name: file.name || 'screenshot', mediaType: file.type, data }]); };
+          reader.onerror = () => setSendError('Could not read that image.');
+          reader.readAsDataURL(file);
+        }
+      };
       const cancel = () => { if (busy) return; setBusy(true); fetch(TIER05_CANCEL_ENDPOINT, { method: 'POST' }).then((r) => r.json()).then((j) => setPayload(j)).catch(() => {}).finally(() => setBusy(false)); };
       const sendMessage = (event) => {
         if (event && event.preventDefault) event.preventDefault();
-        const text = draft.trim(); if (!text || sending || !act.canMessage) return;
+        const text = draft.trim(); if ((!text && !attachments.length) || sending || !act.canMessage) return;
         setSending(true); setSendError('');
-        fetch(TIER05_MESSAGE_ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
+        fetch(TIER05_MESSAGE_ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text, attachments }) })
           .then(async (r) => ({ ok: r.ok, body: await r.json() }))
-          .then(({ ok, body }) => { if (ok) { setPayload(body); setDraft(''); } else setSendError(body.text || 'Message was not delivered.'); })
+          .then(({ ok, body }) => { if (ok) { setPayload(body); setDraft(''); setAttachments([]); } else setSendError(body.text || 'Message was not delivered.'); })
           .catch((error) => setSendError(String(error?.message || error))).finally(() => setSending(false));
       };
       const statusLabel = running ? (state === 'starting' ? 'STARTING' : 'IN CONTROL') : good ? 'COMPLETE' : state === 'cancelled' ? 'STOPPED' : state === 'budget-stopped' ? 'BUDGET STOP' : state === 'ui-lost' ? 'INTERRUPTED' : 'NEEDS ATTENTION';
@@ -902,16 +913,19 @@ window.__ModuleLoader__.load({
           h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, `Steps · ${act.steps} of ${act.maxSteps}`), h('span', null, `${stepPct}%`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Controller steps', 'aria-valuemin': 0, 'aria-valuemax': act.maxSteps, 'aria-valuenow': act.steps }, h('div', { className: 't05d-fill', style: { width: `${stepPct}%` } }))),
           h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, 'Tokens processed vs hard budget'), h('span', null, `${fmt(used)} / ${fmt(act.budget?.total)}`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Token budget', 'aria-valuemin': 0, 'aria-valuemax': act.budget?.total || 1000000, 'aria-valuenow': used }, h('div', { className: 't05d-fill', style: { width: `${usedPct}%` } })))) : null,
         running ? h('div', { className: 't05d-convo', 'aria-live': 'polite' },
-          messages.slice(-6).map((m, i) => h('div', { className: 't05d-you', key: `h-${m.at}-${i}` }, h('strong', { className: 't05d-wholabel' }, 'You · delivered to controller'), m.text)),
+          messages.slice(-6).map((m, i) => h('div', { className: 't05d-you', key: `h-${m.at}-${i}` }, h('strong', { className: 't05d-wholabel' }, 'You · delivered to controller'), m.text || '', Array.isArray(m.attachments) && m.attachments.length ? ` [${m.attachments.map((a) => a.name || 'screenshot').join(', ')}]` : '')),
           activity.map((line, i) => h('div', { className: 't05d-from', key: `a-${i}` }, h('strong', { className: 't05d-wholabel' }, 'Opus 5.6 · latest update'), line))) : null,
+        running && attachments.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '6px' } }, attachments.map((a, i) => h('span', { key: `${a.name}-${i}`, className: 't05d-pill' }, `${a.name} · ${Math.round(a.data.length * 3 / 4 / 1024)} KB`))) : null,
         running ? h('form', { className: 't05d-composer', onSubmit: sendMessage },
-          h('input', { className: 't05d-input', type: 'text', value: draft, onChange: (e) => setDraft(e.target.value), disabled: sending || !act.canMessage, maxLength: 16000, 'aria-label': 'Talk to the Tier 0.5 controller while it works', placeholder: 'Talk to Opus 5.6 while it works… it receives your message at its next step' }),
-          h('button', { type: 'submit', className: 't05d-send', disabled: sending || !draft.trim() || !act.canMessage }, sending ? 'Sending…' : 'Send')) : null,
+          h('input', { ref: fileInputRef, type: 'file', accept: 'image/png,image/jpeg,image/webp,image/gif', multiple: true, style: { display: 'none' }, onChange: (e) => { addFiles(e.target.files); e.target.value = ''; } }),
+          h('button', { type: 'button', className: 't05d-ghost', onClick: () => fileInputRef.current && fileInputRef.current.click(), disabled: sending || !act.canMessage || attachments.length >= 4, title: 'Attach up to four screenshots (4.5 MB each)' }, 'Attach screenshot'),
+          h('input', { className: 't05d-input', type: 'text', value: draft, onChange: (e) => setDraft(e.target.value), onPaste: (e) => { if (e.clipboardData && e.clipboardData.files && e.clipboardData.files.length) addFiles(e.clipboardData.files); }, disabled: sending || !act.canMessage, maxLength: 16000, 'aria-label': 'Talk to the Tier 0.5 controller while it works', placeholder: 'Talk to Opus 5.6 while it works… attach or paste a screenshot, then Send' }),
+          h('button', { type: 'submit', className: 't05d-send', disabled: sending || (!draft.trim() && !attachments.length) || !act.canMessage }, sending ? 'Sending…' : 'Send')) : null,
         sendError ? h('div', { className: 't05d-note t05d-err', role: 'alert' }, `Message not delivered: ${sendError}`) : null,
         running ? h('div', { className: 't05d-foot' }, h('span', null, 'Keep using DSH normally. Written messages are steering, not commands to stop. Stop worker is only an emergency brake.'), h('button', { type: 'button', className: 't05d-ghost', 'aria-expanded': logOpen, onClick: () => setLogOpen((v) => !v) }, logOpen ? 'Hide technical log' : 'View technical log')) : null,
         !running ? h('div', { className: `t05d-note ${good ? '' : 't05d-err'}` }, good ? `Finished in ${clock}. ${fmt(act.tokens.input)} input · ${fmt(act.tokens.output)} output processed.` : `Ended after ${clock}: ${act.error || act.why || state}`) : null,
         !running && logOpen ? h('pre', { className: 't05d-log', tabIndex: 0 }, rawLog.trim() || 'No technical log was captured.') : null,
-        !running && good && act.report ? h('pre', { className: 't05d-report', tabIndex: 0 }, act.report) : null,
+        !running && good && act.report ? h('pre', { className: 't05d-report', tabIndex: 0 }, String(act.report).replace(/\*\*/g, '').replace(/^#{1,6}\s+/gm, '').replace(/^>\s?/gm, '')) : null,
         !running && good && !act.report ? h('div', { className: 't05d-note' }, 'Completed without a final report.') : null,
         running && logOpen ? h('pre', { className: 't05d-log', tabIndex: 0 }, rawLog.trim() || 'Waiting for the controller to begin…') : null);
     }

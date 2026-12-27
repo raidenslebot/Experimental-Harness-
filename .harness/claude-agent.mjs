@@ -80,17 +80,21 @@ function drainHumanMessages() {
   for (const line of chunk.slice(0, lastNl).split('\n')) {
     if (!line.trim()) continue;
     let msg; try { msg = JSON.parse(line); } catch { continue; }
-    const text = String(msg?.text ?? '').trim(); if (!text) continue;
-    const block = { type: 'text', text: `[HUMAN TIER 0 DIRECT MESSAGE — sent while you were working; authoritative steering]\n${text}` };
+    const text = String(msg?.text ?? '').trim();
+    const pictures = Array.isArray(msg?.attachments) ? msg.attachments.filter((x) => x && /^image\/(png|jpeg|webp|gif)$/.test(x.mediaType || '') && typeof x.data === 'string' && x.data.length < 7000000).slice(0, 4) : [];
+    if (!text && !pictures.length) continue;
+    const blocks = [{ type: 'text', text: `[HUMAN TIER 0 DIRECT MESSAGE — sent while you were working; authoritative steering]\n${text || '(See attached screenshot(s).)'}` }];
+    for (const pic of pictures) blocks.push({ type: 'image', source: { type: 'base64', media_type: pic.mediaType, data: pic.data } });
     const last = messages[messages.length - 1];
-    if (last && last.role === 'user' && Array.isArray(last.content)) last.content.push(block);
-    else messages.push({ role: 'user', content: [block] });
-    console.error(`[claude-agent] human message received and delivered to controller: ${clip(text, 300)}`);
+    if (last && last.role === 'user' && Array.isArray(last.content)) last.content.push(...blocks);
+    else messages.push({ role: 'user', content: blocks });
+    console.error(`[claude-agent] human message received and delivered to controller: ${clip(text || '(screenshot)', 300)}${pictures.length ? ` [+${pictures.length} screenshot(s)]` : ''}`);
   }
 }
 let answer = '', modelId = want;
 for (let step = 1; step <= maxSteps; step++) {
   drainHumanMessages();
+  if (tierMode) fs.writeSync(2, `[claude-agent] waiting step ${step}/${maxSteps} for Opus model response\n`);
   // One ephemeral prompt-cache breakpoint at the end of the growing prefix. Earlier
   // turns/tools become cache reads on the next step instead of full-price input.
   // Markers are applied only to this request copy so they never accumulate past

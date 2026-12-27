@@ -33,7 +33,7 @@ export function createTier05Safe(ctx, options = {}) {
       id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: SAFE_EFFORT,
       tokens: { ...a.tokens }, steps: a.steps, maxSteps: limits.maxSteps, budget: { used: a.tokens.input + a.tokens.output, total: limits.maxTotalTokens, wallMs: limits.maxWallMs },
       logTail: a.log.slice(-12000), error: a.error || null, report: a.state === 'completed' ? a.answer.slice(-12000) : null, pid: a.pid || null,
-      messages: (a.humanMessages || []).slice(-50), canMessage: a.state === 'running',
+      messages: (a.humanMessages || []).slice(-50), canMessage: a.state === 'running', phase: a.phase || 'starting', phaseAt: a.phaseAt || a.startedAt, lastProgressAt: a.lastProgressAt || a.startedAt,
     } };
   };
   const persist = (a) => { try { fs.writeFileSync(path.join(a.dir, 'done.json'), JSON.stringify({ id: a.id, ended: new Date(a.endedAt || Date.now()).toISOString(), exitCode: a.exitCode ?? null, state: a.state, why: a.error || a.stopReason || 'finished', limits, tokens: a.tokens, steps: a.steps }, null, 2), 'utf8'); } catch {} };
@@ -61,8 +61,8 @@ export function createTier05Safe(ctx, options = {}) {
     const dir = path.join(stateDir, id); fs.mkdirSync(dir, { recursive: true });
     const promptFile = path.join(dir, 'prompt.md');
     const directive = String(invocation?.rawInput || '').trim();
-    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nHARD SAFETY LIMITS FOR THIS ACTIVATION: max ${limits.maxSteps} model steps, max ${limits.maxOutputTokens} output tokens per response, max ${limits.maxTotalTokens} total input+output tokens, max ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. The human can Cancel at any time and the worker tree is killed. Prefer concise tool outputs and act early; do not merely reread the same material.\n\nLIVE HUMAN CHANNEL: The human can keep using DSH and send you direct messages while you work. They arrive between your steps as user messages tagged [HUMAN TIER 0 DIRECT MESSAGE]. They are authoritative steering: read and follow them, adjust your plan, and never ignore them because of your original prompt.\n`, 'utf8');
-    const a = { id, state: 'starting', startedAt: Date.now(), endedAt: 0, root, tokens: { input: 0, output: 0, thinking: 0 }, steps: 0, log: '', answer: '', error: '', stopReason: '', stopState: '', dir, child: null, pid: 0, exitCode: null, humanMessages: [] };
+    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nRUNTIME TRUTH: You are running through a direct Anthropic Messages API call using the supplied API key, not Claude Desktop and not a Claude Code or Claude subscription allowance. Do not inspect or report Claude subscription/weekly allowance as a constraint on this run. Your own token usage is the direct API usage reported in [claude-agent] step lines. Work on the human's actual problem and produce changes/results.\n\nCURRENT BUDGET FOR THIS ACTIVATION: up to ${limits.maxSteps} model steps, ${limits.maxOutputTokens} output tokens per response, ${limits.maxTotalTokens} processed input+output tokens total, ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. These are circuit breakers, not a target: do not stop early because you merely anticipate a limit. Keep tool observations concise and act early.\n\nLIVE HUMAN CHANNEL: The human can keep using DSH and send you direct messages while you work. They arrive between your steps as user messages tagged [HUMAN TIER 0 DIRECT MESSAGE], possibly with screenshots as image blocks. They are authoritative steering: read and follow them, adjust your plan, and never ignore them because of your original prompt.\n`, 'utf8');
+    const a = { id, state: 'starting', startedAt: Date.now(), endedAt: 0, root, tokens: { input: 0, output: 0, thinking: 0 }, steps: 0, log: '', answer: '', error: '', stopReason: '', stopState: '', dir, child: null, pid: 0, exitCode: null, humanMessages: [], phase: 'starting', phaseAt: Date.now(), lastProgressAt: Date.now() };
     fs.writeFileSync(path.join(dir, 'human.jsonl'), '', 'utf8');
     current = a;
     let child;
@@ -79,11 +79,13 @@ export function createTier05Safe(ctx, options = {}) {
       const lines = partial.split(/\r?\n/); partial = lines.pop() || '';
       for (const line of lines) {
         if (/^Anthropic \d+:/.test(line)) a.error = line.slice(0, 1000);
+        if (/^\[claude-agent\] waiting step \d+\/\d+.* model response/.test(line)) { a.phase = 'waiting_model'; a.phaseAt = Date.now(); }
         const m = /^\[claude-agent\] step (\d+)\/\d+/.exec(line);
         if (m) {
           const field = (name) => { const hit = new RegExp(`(?:^| )${name}=(\\d+)`).exec(line); return hit ? Number(hit[1]) : 0; };
           a.steps = Math.max(a.steps, Number(m[1]) || 0);
           a.tokens.input += field('in'); a.tokens.output += field('out'); a.tokens.thinking += field('thinking');
+          a.phase = 'processing'; a.phaseAt = Date.now(); a.lastProgressAt = Date.now();
         }
         if (a.state === 'running' && a.tokens.input + a.tokens.output > limits.maxTotalTokens) stop(`token budget exceeded (${a.tokens.input + a.tokens.output} > ${limits.maxTotalTokens})`, 'budget-stopped');
         if (a.state === 'running' && a.steps > limits.maxSteps) stop(`step budget exceeded (${a.steps} > ${limits.maxSteps})`, 'budget-stopped');
@@ -103,15 +105,27 @@ export function createTier05Safe(ctx, options = {}) {
     try { fs.appendFileSync(path.join(stateDir, 'launches.jsonl'), `${JSON.stringify({ id, at: new Date(a.startedAt).toISOString(), root, model: MODEL_ID, effort: SAFE_EFFORT, state: 'running', via: 'deepseek-harness-command-safe', limits, dir })}\n`, 'utf8'); } catch {}
     return { ok: true, text: `Tier 0.5 active — Opus 5.6 Extra high (xhigh), capped at ${limits.maxSteps} steps / ${limits.maxTotalTokens} tokens / ${Math.round(limits.maxWallMs / 60000)} min. A compact non-blocking strip with a direct message box appears in the composer dock. Activation ${id}.` };
   }
-  function message(text) {
+  function message(text, attachments = []) {
     const a = current; const raw = String(text ?? '').trim();
     if (!a || a.state !== 'running') return { ok: false, code: 409, text: 'No running Tier 0.5 controller to message.' };
-    if (!raw) return { ok: false, code: 400, text: 'Message is empty.' };
+    if (!Array.isArray(attachments)) return { ok: false, code: 400, text: 'Attachments must be an array.' };
+    if (attachments.length > 4) return { ok: false, code: 400, text: 'At most four screenshots per message.' };
+    const allowed = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    const clean = []; let totalBytes = 0;
+    for (const item of attachments) {
+      const mediaType = String(item?.mediaType || ''); const data = String(item?.data || '');
+      if (!allowed.has(mediaType)) return { ok: false, code: 400, text: 'Screenshots must be PNG, JPEG, WebP or GIF.' };
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(data)) return { ok: false, code: 400, text: 'Invalid image encoding.' };
+      const bytes = Math.floor(data.length * 3 / 4); if (bytes > 4.5 * 1024 * 1024) return { ok: false, code: 400, text: 'Each screenshot must be 4.5 MB or smaller.' };
+      totalBytes += bytes; if (totalBytes > 8 * 1024 * 1024) return { ok: false, code: 400, text: 'Screenshots total more than 8 MB.' };
+      clean.push({ name: String(item?.name || 'screenshot').slice(0, 120), mediaType, data });
+    }
+    if (!raw && !clean.length) return { ok: false, code: 400, text: 'Message is empty.' };
     if (raw.length > 16000) return { ok: false, code: 400, text: 'Message exceeds 16,000 characters.' };
-    const entry = { role: 'human', at: Date.now(), text: raw };
-    fs.appendFileSync(path.join(a.dir, 'human.jsonl'), `${JSON.stringify({ at: entry.at, text: raw })}\n`, 'utf8');
+    const entry = { role: 'human', at: Date.now(), text: raw, attachments: clean.map((x) => ({ name: x.name, mediaType: x.mediaType })) };
+    fs.appendFileSync(path.join(a.dir, 'human.jsonl'), `${JSON.stringify({ at: entry.at, text: raw, attachments: clean })}\n`, 'utf8');
     a.humanMessages.push(entry);
-    const line = `\n[HUMAN TIER 0 → CONTROLLER] ${raw}\n`;
+    const line = `\n[HUMAN TIER 0 → CONTROLLER] ${raw}${clean.length ? ` [+${clean.length} screenshot${clean.length === 1 ? '' : 's'}: ${clean.map((x) => x.name).join(', ')}]` : ''}\n`;
     a.log = (a.log + line).slice(-60000);
     try { fs.appendFileSync(path.join(a.dir, 'transcript.log'), line, 'utf8'); } catch {}
     return { ok: true, ...snapshot() };
@@ -141,8 +155,8 @@ export function createTier05Safe(ctx, options = {}) {
       const send = (status, value) => { const body = JSON.stringify(value); res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(body); };
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
       try {
-        let raw = ''; for await (const chunk of req) { raw += chunk; if (raw.length > 65536) throw new Error('request too large'); }
-        const parsed = JSON.parse(raw || '{}'); const result = message(parsed.text);
+        let raw = ''; for await (const chunk of req) { raw += chunk; if (raw.length > 12000000) throw new Error('request too large'); }
+        const parsed = JSON.parse(raw || '{}'); const result = message(parsed.text, parsed.attachments || []);
         if (!result.ok) { const { ok, code, text } = result; send(code || 400, { ok, text }); return; }
         send(200, result);
       } catch (error) { send(400, { ok: false, text: `Could not deliver message: ${error?.message || error}` }); }
