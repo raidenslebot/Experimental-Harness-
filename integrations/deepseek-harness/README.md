@@ -1,5 +1,16 @@
 # Agnostic Harness bridge for DeepSeek Harness
 
+## Retired (2026-12-26)
+
+The DeepSeek Harness application is retired: `/fixme` and the OpenCode integration live in `integrations/opencode`. Nothing of this path was thrown away; the kernel-side files it used (`.harness/claude-agent.mjs`, `lead/anthropic.mjs`, `lead/tier05.mjs`) moved here under `lib/`, and the kernel tests that imported this folder moved here under `tests/` (`native-work.test.mjs`, which passes; `dsh-bridge.test.mjs` runs `bridge.test.mjs`). The kernel no longer imports anything from this folder.
+
+Known red in `tests/bridge.test.mjs` (11 of 18), from the Tier 0.5 work that added a third client registration and extra routes to `index.js`/`lib/tier05-guard.mjs`; they are not maintained while the application is retired:
+
+- lines 101, 436: registration/route counts and `ctx.routes[0]` assume the state route is the first registered and that there are two client registrations (now three).
+- lines 505, 557, 633, 733, 841, 974, 1127: same route assumption, the state route is no longer `ctx.routes[0]`.
+- line 606: runs `h now` in the repository and expects `STATE`; a clean checkout without a ledger answers `Nothing recorded yet.`
+- line 1101: copies the package to a temp folder and imports it; `lib/tier05-guard.mjs` -> `lib/tier05.mjs` imports `../../../.harness/core/util.mjs`, which an installed package does not carry.
+
 This package connects a DeepSeek Harness (`dsh`) Agent to the Agnostic Harness installed at the root of its workspace. It is generic: no project names, private records, API keys or model-provider logic live here.
 
 ## Install

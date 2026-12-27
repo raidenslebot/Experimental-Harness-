@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createNativeWork, nativeWorkBrief, nativeWorkStatus } from '../../integrations/deepseek-harness/lib/native-work.mjs';
-import { WorkLedger } from '../lead/work.mjs';
+import { createNativeWork, nativeWorkBrief, nativeWorkStatus } from '../lib/native-work.mjs';
+import { WorkLedger } from '../../../.harness/lead/work.mjs';
 
 class FakeContext {
   constructor() {

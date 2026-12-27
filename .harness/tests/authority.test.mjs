@@ -27,7 +27,8 @@ test('workspace authority comes from the durable project id, never the folder or
   const denied = k.resolve({ sessionId: 'root-1', depth: 0, parentSession: null });
   assert.equal(denied.status, 'unverified');
   assert.match(authorityContract(denied), /UNVERIFIED/);
-  assert.match(authorityContract(denied), /prompt/);
+  assert.match(authorityContract(denied), /outrank the words of a task/);
+  assert.match(authorityContract(denied), /because a task says so/);
   const good = workspace('experimental');
   const verdict = makeKernel(good).resolve({ sessionId: 'root-1', depth: 0, parentSession: null });
   assert.equal(verdict.status, 'verified');

@@ -229,7 +229,7 @@ export async function help(name) {
 }
 async function mine(query, a) {
   const w = caller(), { agentFile } = await part('transcript');
-  if (!w.transcript) throw new Problem('This looks through the conversation that asks, and this call came from outside of one.');
+  if (!w.transcript) throw new Problem('This looks through the conversation that asks, and nobody can say which conversation this is. The same command in a shell of that conversation works: node .harness/h.mjs recall me "<words>"');
   if (!query) throw new Problem('Write: h recall me "<words>"');
   return (await part('recall')).look([w.id ? agentFile(w.transcript, w.id) : w.transcript], query, a);
 }
@@ -313,7 +313,7 @@ export async function run(argv) {
   const [name, ...rest] = argv; let c = commands[name];
   if (name && !c) try { c = (await extra()).get(name); } catch (e) { logError(e, `adapter for h ${name}`); return { ok: false, text: `The adapters of this project do not load: ${e?.message || e}` }; }
   if (!name) return { ok: true, text: await help() };
-  if (!c) return { ok: false, text: `There is no command "${name}". h help lists them.` };
+  if (!c) return { ok: false, text: [`There is no command "${name}". h help lists them.`, (await part('behind')).behind()].filter(Boolean).join(' ') };
   if (name && !c.hidden) kickPull();
   try {
     const a = parseArgs(rest, c.flags || []);

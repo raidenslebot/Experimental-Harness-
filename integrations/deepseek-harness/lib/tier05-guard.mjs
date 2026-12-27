@@ -8,9 +8,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { DIR, promptFor, MODEL_ID } from '../../../.harness/lead/tier05.mjs';
+import { DIR, promptFor, MODEL_ID } from './tier05.mjs';
 
-const AGENT = path.resolve(import.meta.dirname, '../../../.harness/claude-agent.mjs');
+const AGENT = path.resolve(import.meta.dirname, './claude-agent.mjs');
 // The human explicitly chose Extra high for Tier 0.5, which is the API's `xhigh`
 // effort (a distinct level from both `high` and `max`). Never silently upgrade it.
 export const SAFE_EFFORT = 'xhigh';
