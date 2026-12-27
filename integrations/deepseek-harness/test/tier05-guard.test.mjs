@@ -29,7 +29,7 @@ test('registers a human /fixme command, read-only state route and authenticated 
   assert.ok(routes.has('/api/agnostic-harness/tier05/state')); assert.ok(routes.has('/api/agnostic-harness/tier05/cancel')); assert.ok(routes.has('/api/agnostic-harness/tier05/message'));
   assert.equal(routes.get('/api/agnostic-harness/tier05/cancel').auth, 'required');
   assert.equal(routes.get('/api/agnostic-harness/tier05/message').auth, 'required');
-  assert.equal(DEFAULT_LIMITS.maxTotalTokens, 0); assert.equal(DEFAULT_LIMITS.maxWallMs, 0); assert.equal(DEFAULT_LIMITS.maxSteps, 0); assert.equal(DEFAULT_LIMITS.maxOutputTokens, 32000);
+  assert.equal(DEFAULT_LIMITS.maxTotalTokens, 0); assert.equal(DEFAULT_LIMITS.maxWallMs, 0); assert.equal(DEFAULT_LIMITS.maxSteps, 0); assert.equal(DEFAULT_LIMITS.maxOutputTokens, 128000);
   assert.equal(SAFE_EFFORT, 'xhigh');
 });
 test('refuses to launch any paid worker when the real UI has not polled; no launch row or state is created', (t) => {

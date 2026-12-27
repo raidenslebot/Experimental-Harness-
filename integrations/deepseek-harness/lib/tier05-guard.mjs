@@ -14,9 +14,10 @@ const AGENT = path.resolve(import.meta.dirname, '../../../.harness/claude-agent.
 // The human explicitly chose Extra high for Tier 0.5, which is the API's `xhigh`
 // effort (a distinct level from both `high` and `max`). Never silently upgrade it.
 export const SAFE_EFFORT = 'xhigh';
-// Zero artificial budgets: 0 means unbounded for steps/tokens/time. maxOutputTokens
-// is the API-required per-response ceiling, set high enough for long Opus work.
-export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 0, maxOutputTokens: 32000, maxTotalTokens: 0, maxWallMs: 0 });
+// Zero artificial budgets: 0 means unbounded for steps/tokens/time. max_tokens is
+// required by the API; 128000 is Claude Opus 5.6's documented maximum per response
+// (https://platform.claude.com/docs/en/models/opus-5-6/overview), not a lowered guess.
+export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 0, maxOutputTokens: 128000, maxTotalTokens: 0, maxWallMs: 0 });
 
 export function createTier05Safe(ctx, options = {}) {
   const limits = { ...DEFAULT_LIMITS, ...(options.tier05Limits || {}) };
