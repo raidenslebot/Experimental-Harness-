@@ -1,0 +1,25 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  // Claude is for quality control and for what is seen. Everything else runs on DeepSeek.
+  "model": "deepseek/deepseek-flash",
+  // Condense at 60 % of the window: 600,000 of 1,000,000.
+  "compaction": { "auto": true, "buffer": "40%", "keep": { "tokens": 24000 } },
+  "agents": {
+    "title": { "model": "deepseek/deepseek-flash#low" },
+    "explore": { "model": "deepseek/deepseek-flash#high" },
+    // Without a model of its own it would inherit the dearest one, the lead's.
+    "general": { "model": "deepseek/deepseek-flash#high" }
+  },
+  "providers": {
+    "deepseek": { "settings": { "apiKey": "@DEEPSEEK_KEY@" } },
+    // The app's own catalogue says 432,000; the provider's documented window is 1,000,000.
+    // Leads wait for workers: after five minutes the whole conversation would be paid as new again. An hour costs less.
+    "anthropic": {
+      "models": {
+        "claude-opus-5-6": { "settings": { "cache": { "ttl": "1h" } }, "limit": { "context": 1000000, "input": 1000000, "output": 128000 } },
+        "claude-sonnet-5-6": { "settings": { "cache": { "ttl": "1h" } }, "limit": { "context": 1000000, "input": 1000000, "output": 128000 } },
+        "claude-haiku-5-5": { "limit": { "context": 1000000, "input": 1000000, "output": 128000 } }
+      }
+    }
+  }
+}
