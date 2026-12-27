@@ -182,7 +182,7 @@ export default Plugin.define({
           if (!text.trim()) return
           try { baselineMsg.set(String(event.sessionID), lastAssistantId(String(event.sessionID))) } catch {}
           const trimmed = text.trimStart()
-          if (/^\[frame/i.test(trimmed) || trimmed.startsWith("FRAME DESK (replaces the earlier desk)")) return
+          if (/^\[frame/i.test(trimmed) || trimmed.startsWith("FRAME DESK (current")) return
           if (text.startsWith("You are a subagent spawned by another session.")) return
           const meta: any = event?.metadata || {}
           if (meta?.sessionOrigin || meta?.frame) return
@@ -234,27 +234,21 @@ export default Plugin.define({
       })
     } catch (e: any) { log("hook.register.error", { hook: "experimental.idle", error: String(e?.message || e) }) }
 
-    // ---------------- experimental.step: desk only when the top open entries changed ----------------
-    try {
-      await ctx.session.hook("experimental.step", (event: any) => {
-        try {
-          const sessionID = String(event?.sessionID || "")
-          if (!sessionID) return
-          const top = orderForDesk(openEntries(), 8)
-          const sig = signatureOf(top)
-          const prev = deskSig(sessionID)
-          if (!top.length && prev == null) { setDeskSig(sessionID, sig); return }
-          if (prev === sig) return
-          const text = deskText(top)
-          if (!Array.isArray(event.messages)) event.messages = []
-          event.messages.push({ text, description: "frame desk" })
-          setDeskSig(sessionID, sig)
-          log("desk.push", { sessionID, sig: short(sig, 16), count: top.length, ids: top.map((e: any) => e.id), textChars: text.length })
-        } catch (e: any) {
-          log("guard.error", { guard: "duties.step", error: String(e?.message || e) })
-        }
-      })
-    } catch (e: any) { log("hook.register.error", { hook: "experimental.step", error: String(e?.message || e) }) }
+    // The desk is written only into the outgoing request, once, as its last message (see addFrameDesk in
+    // session.context). It is never pushed into the conversation, so earlier messages never change.
+    const addFrameDesk = (event: any) => {
+      try {
+        const sessionID = String(event?.sessionID || "")
+        if (!sessionID || !Array.isArray(event.messages)) return
+        const top = orderForDesk(openEntries(), 8)
+        if (!top.length) return
+        const text = deskText(top)
+        event.messages.push({ role: "user", content: [{ type: "text", text }] })
+        log("desk.end", { sessionID, count: top.length, ids: top.map((e: any) => e.id), textChars: text.length })
+      } catch (e: any) {
+        log("guard.error", { guard: "duties.desk", error: String(e?.message || e) })
+      }
+    }
 
     // ---------------- session.context: freeze + B6 ----------------
     try {
@@ -270,6 +264,7 @@ export default Plugin.define({
           sessionLoc.set(event.sessionID, dir)
           if (!ownsSession(event.sessionID)) return
           lastModel.set(event.sessionID, { model: event.model, agent: event.agent })
+          addFrameDesk(event)
           const key = beginKey(event.sessionID, event.model)
           const store = loadSession(paths.beginningsDir, event.sessionID)
           const existing = store.models[key]

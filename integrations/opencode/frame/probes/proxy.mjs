@@ -40,7 +40,9 @@ function blocks(content) {
 }
 function lastUser(body) {
   const msgs = Array.isArray(body?.messages) ? body.messages : [];
-  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i]?.role === 'user') return msgs[i];
+  // The frame desk is the last message of a request but is not what the user said: skip it.
+  const isDesk = (m) => /^FRAME DESK/.test(blocks(m?.content).map((b) => (b?.type === 'text' ? String(b.text || '') : '')).join('').trimStart());
+  for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i]?.role === 'user' && !isDesk(msgs[i])) return msgs[i];
   return null;
 }
 function decide(body) {

@@ -39,7 +39,7 @@ test('addRawHumanDemand: whole message verbatim, owner session, open, dedupe by 
   assert.equal(again.id, e.id);
   assert.equal(allEntries().length, 1);
   assert.equal(addRawHumanDemand('[frame] loose entries', { sessionID: 'ses_root', messageID: 'm2' }), null);
-  assert.equal(addRawHumanDemand('FRAME DESK (replaces the earlier desk):\n- x', { sessionID: 'ses_root', messageID: 'm3' }), null);
+  assert.equal(addRawHumanDemand('FRAME DESK (current:\n- x', { sessionID: 'ses_root', messageID: 'm3' }), null);
   assert.equal(isFrameText('[frame] anything'), true);
   assert.equal(isFrameText('normal human words'), false);
 });
@@ -70,7 +70,7 @@ test('extractLead: promise and gap candidates with verbatim sentence quotes; nev
   assert.equal(m.size, 3);
   // frame notes / synthetic text are never a source
   assert.equal(extractLead('[frame] I will do it next', { sessionID: 'ses_1' }).length, 0);
-  assert.equal(extractLead('FRAME DESK (replaces the earlier desk):\nnot verified', { sessionID: 'ses_1' }).length, 0);
+  assert.equal(extractLead('FRAME DESK (current:\nnot verified', { sessionID: 'ses_1' }).length, 0);
   // plain text: no entry
   assert.equal(extractLead('All good here.', { sessionID: 'ses_1' }).length, 0);
 });
@@ -179,7 +179,7 @@ test('deskText header, maxChars, owner/what/next look; looseText starts with [fr
   const p = extractLead('I will check it next.', { sessionID: 'ses_d' })[0];
   const top = orderForDesk(openEntries(), 8);
   const text = deskText(top);
-  assert.ok(text.startsWith('FRAME DESK (replaces the earlier desk)'));
+  assert.ok(text.startsWith('FRAME DESK (current'));
   assert.ok(text.includes(d.id));
   assert.ok(text.includes('owner=ses_d'));
   assert.ok(text.includes('next:'));

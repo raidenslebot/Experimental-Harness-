@@ -28,7 +28,7 @@ export function isFrameText(text) {
   const t = String(text ?? '').trimStart();
   if (!t) return false;
   if (/^\[frame/i.test(t)) return true;
-  if (/^FRAME DESK \(replaces the earlier desk\)/i.test(t)) return true;
+  if (/^FRAME DESK \(current/i.test(t)) return true;
   if (/^FRAME LOOSE/i.test(t)) return true;
   return false;
 }
@@ -301,7 +301,7 @@ function capText(text, maxChars) {
 }
 
 export function deskText(entries, maxChars = 900) {
-  const head = 'FRAME DESK (replaces the earlier desk) - status only, not orders:';
+  const head = 'FRAME DESK (current: the only desk in this request, at its end; any FRAME DESK text earlier in the conversation is out of date) - status only, not orders:';
   const list = entries && entries.length ? entries : [];
   if (!list.length) return capText(`${head}\n(none)`, maxChars);
   const lines = [];
