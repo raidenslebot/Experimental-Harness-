@@ -46,21 +46,28 @@ export class WorkLedger {
     const events = this.events(), ids = [...new Set(events.map((e) => e.workId))], rows = [];
     for (const id of ids) {
       const own = events.filter((e) => e.workId === id), dispatch = own.find((e) => e.type === 'dispatch'), spawn = own.filter((e) => e.type === 'spawned').at(-1), exit = own.filter((e) => e.type === 'exit').at(-1), result = own.filter((e) => e.type === 'result').at(-1);
+      const attached = own.filter((e) => e.type === 'agent-attached').at(-1), statuses = own.filter((e) => e.type === 'agent-status'), status = statuses.at(-1), nativeRunning = status?.status === 'running', everRunning = statuses.some((e) => e.status === 'running');
       const alive = spawn ? processAlive(spawn.pid) : false, marker = readDoneMarker(spawn?.runDir);
-      let state = 'unverified', reason = 'no execution evidence observed; instruction sent is not running evidence', started = Boolean(spawn), running = false, verified = false;
+      let state = 'unverified', reason = 'no execution evidence observed; instruction sent is not running evidence', started = Boolean(spawn) || Boolean(attached), running = false, verified = false;
       if (exit && ((exit.exitCode !== null && exit.exitCode !== 0) || exit.signal) || result && result.ok === false || marker.bad) {
         state = 'failed'; reason = marker.bad ? 'done marker reports failure or bad tests' : exit ? `process exited abnormally (code ${exit.exitCode ?? 'null'}${exit.signal ? `, signal ${exit.signal}` : ''})` : 'tool/worker result reported failure';
       } else if (marker.good && (!alive || (exit && exit.exitCode === 0)) || result && result.ok === true) {
         state = 'completed'; verified = true; running = false; reason = result?.ok === true ? 'tool/worker execution result verified' : 'process done marker is good and exit is good';
       } else if (spawn && alive) {
         state = 'running'; running = true; verified = false; reason = `actual OS process ${spawn.pid} is alive`;
+      } else if (nativeRunning) {
+        state = 'running'; running = true; started = true; verified = false; reason = `DSH reports native session ${status.sessionId || 'unknown'} running`;
       } else if (exit) {
         state = 'unverified'; verified = false; reason = exit.exitCode === 0 ? 'exit 0 observed but no independently good done/verified result; cannot call completed' : 'terminal evidence malformed';
       } else if (spawn && !alive) {
         state = 'unverified'; verified = false; reason = 'spawned process is no longer alive but no terminal result/done marker was observed';
-      } else if (dispatch) { state = 'queued'; reason = 'dispatch/instruction recorded; no OS PID or execution receipt'; }
-      const display = state === 'queued' ? 'QUEUED — not started' : state === 'running' ? `RUNNING — PID ${spawn.pid}` : state === 'completed' ? 'COMPLETED — verified' : state === 'failed' ? `FAILED — ${reason}` : 'UNVERIFIED — not proven';
-      rows.push({ workId: id, title: dispatch?.title ?? id, owner: dispatch?.owner ?? null, state, display, started, running, completed: state === 'completed', verified, failed: state === 'failed', queued: state === 'queued', unverified: state === 'unverified', pid: spawn?.pid ?? null, pidAlive: alive, runDir: spawn?.runDir ?? null, dispatchedAt: dispatch?.at ?? null, startedAt: spawn?.startedAt ?? null, endedAt: exit?.at ?? result?.at ?? null, reason, evidence: { dispatch: Boolean(dispatch), pid: spawn ? { pid: spawn.pid, alive } : null, terminal: exit ? { exitCode: exit.exitCode, signal: exit.signal } : null, toolResult: result ? { ok: result.ok, kind: result.kind } : null, doneMarker: marker }, observedAt: now });
+      } else if ((attached || status) && everRunning) {
+        state = 'unverified'; verified = false; reason = `native session ${status?.sessionId || attached?.sessionId || 'unknown'} is ${status?.status || 'not running'} after running; no verified task result was observed`;
+      } else if (attached) {
+        state = 'queued'; reason = 'native child session attached; running has not been observed yet';
+      } else if (dispatch) { state = 'queued'; reason = 'dispatch/instruction recorded; no OS PID or native running receipt'; }
+      const display = state === 'queued' ? (attached ? 'QUEUED — attached; running not yet observed' : 'QUEUED — not started') : state === 'running' ? (spawn && alive ? `RUNNING — PID ${spawn.pid}` : `RUNNING — DSH session ${status?.sessionId || 'unknown'}`) : state === 'completed' ? 'COMPLETED — verified' : state === 'failed' ? `FAILED — ${reason}` : 'UNVERIFIED — not proven';
+      rows.push({ workId: id, title: dispatch?.title ?? id, owner: dispatch?.owner ?? null, state, display, started, running, completed: state === 'completed', verified, failed: state === 'failed', queued: state === 'queued', unverified: state === 'unverified', pid: spawn?.pid ?? null, pidAlive: alive, runDir: spawn?.runDir ?? null, sessionId: status?.sessionId ?? attached?.sessionId ?? null, dispatchedAt: dispatch?.at ?? null, startedAt: spawn?.startedAt ?? attached?.at ?? null, endedAt: exit?.at ?? result?.at ?? null, reason, evidence: { dispatch: Boolean(dispatch), pid: spawn ? { pid: spawn.pid, alive } : null, native: attached || status ? { attached: Boolean(attached), sessionId: status?.sessionId ?? attached?.sessionId ?? null, childSession: attached?.sessionId ?? null, status: status?.status ?? null, statusAt: status?.at ?? null } : null, terminal: exit ? { exitCode: exit.exitCode, signal: exit.signal } : null, toolResult: result ? { ok: result.ok, kind: result.kind } : null, doneMarker: marker }, observedAt: now });
     }
     const counts = { total: rows.length, queued: 0, running: 0, completed: 0, failed: 0, unverified: 0 }; for (const r of rows) counts[r.state] += 1;
     return { version: 1, observedAt: new Date(now).toISOString(), truth: rows.length ? (counts.running ? 'EVIDENCE_OBSERVED' : counts.completed || counts.failed ? 'TERMINAL_EVIDENCE_ONLY' : counts.queued ? 'QUEUED_ONLY' : 'UNVERIFIED') : 'UNVERIFIED', counts, works: rows };

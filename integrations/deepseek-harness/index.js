@@ -14,6 +14,7 @@ import {
 } from './lib/harness.js';
 // Packaged from the single canonical .harness/lead/authority.mjs by scripts/sync-authority.mjs.
 import { applyDshAuthority } from './lib/authority.mjs';
+import { createNativeWork } from './lib/native-work.mjs';
 
 export const name = 'agnostic-harness-dsh-bridge';
 // The status route is optional (headless Hosts have no webServer). Requiring
@@ -109,6 +110,10 @@ export function apply(ctx, config = {}) {
   const allowed = Array.isArray(options.allowedRoots) ? options.allowedRoots.filter((p) => typeof p === 'string' && p.trim()) : [];
   const attached = new Map();
   const namedCache = new Map();
+  // Opt-in rollout: the installed workspace bundle enables this explicitly.
+  // It registers before authority so the authority guard remains the final
+  // synchronous denial at the native tools.guard boundary.
+  const nativeWork = options.nativeWork ? createNativeWork(ctx, options) : null;
   // Non-optional when DSH exposes its real tools.guard. Register before any
   // attach listener so a new/resumed agent is resolved before attachment.
   const authority = applyDshAuthority(ctx, {
@@ -336,6 +341,18 @@ export function apply(ctx, config = {}) {
         return harnessBrief(entry.project);
       },
     }), 'agnostic-harness: prompt guidance');
+  }
+
+  if (nativeWork && options.prompt) {
+    ctx.effect(() => ctx.systemPrompt.section({
+      name: 'agnostic-harness:native-work',
+      order: 655,
+      interpolate: false,
+      text: ({ agent }) => {
+        const entry = agent ? attached.get(agent.id) : undefined;
+        return entry ? nativeWork.brief(entry.root) : '';
+      },
+    }), 'agnostic-harness: native work truth prompt');
   }
 
   if (options.accounting) {

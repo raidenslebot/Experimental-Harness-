@@ -10,3 +10,7 @@
         # Remove allowedRoots (default []) to attach every project with .harness.
         allowedRoots:
           - C:/Games/Experimental Harness
+        # Automatic QUEUED/RUNNING receipts from native dispatch tools and
+        # synchronous worker-budget admission at tools.guard. The active
+        # desktop profile is not modified until this bundle is rolled out.
+        nativeWork: true
