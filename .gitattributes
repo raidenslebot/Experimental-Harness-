@@ -1,0 +1,2 @@
+# The bridge carries byte-identical copies of parent files, so it is checked out with the same line ends as .harness.
+integrations/** text=auto eol=lf
