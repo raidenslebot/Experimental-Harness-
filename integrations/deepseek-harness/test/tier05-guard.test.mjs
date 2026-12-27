@@ -8,7 +8,7 @@ import { Readable } from 'node:stream';
 import { createTier05Safe, DEFAULT_LIMITS, SAFE_EFFORT } from '../lib/tier05-guard.mjs';
 
 const fake = path.resolve(import.meta.dirname, 'tier05-fake-worker.mjs');
-function harness(t, limits = {}) {
+function harness(t, limits = {}, pollUi = true) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aha-tier05-test-'));
   t.after(() => { try { fs.rmSync(stateDir, { recursive: true, force: true }); } catch {} });
   const commands = [], routes = new Map(), effects = [];
@@ -17,6 +17,7 @@ function harness(t, limits = {}) {
     effect(fn) { effects.push(fn()); },
   };
   const m = createTier05Safe(ctx, { tier05StateDir: stateDir, tier05AgentScript: fake, tier05Limits: limits });
+  if (pollUi) { const res = invoke({}, 'GET'); routes.get('/api/agnostic-harness/tier05/state').handler({ method: 'GET' }, res); assert.equal(res.status, 200); }
   return { m, commands, routes, effects, stateDir };
 }
 async function until(fn, ms = 5000) { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error('condition timed out'); }
@@ -30,6 +31,13 @@ test('registers a human /fixme command, read-only state route and authenticated 
   assert.equal(routes.get('/api/agnostic-harness/tier05/message').auth, 'required');
   assert.equal(DEFAULT_LIMITS.maxTotalTokens, 300000); assert.equal(DEFAULT_LIMITS.maxWallMs, 600000);
   assert.equal(SAFE_EFFORT, 'xhigh');
+});
+test('refuses to launch any paid worker when the real UI has not polled; no launch row or state is created', (t) => {
+  const { commands, stateDir } = harness(t, {}, false);
+  const reply = commands[0].handler({ rawInput: 'must-not-launch' });
+  assert.equal(reply.kind, 'error'); assert.match(reply.text, /No worker was started and no API tokens were spent/);
+  assert.equal(fs.existsSync(path.join(stateDir, 'launches.jsonl')), false);
+  assert.deepEqual(fs.readdirSync(stateDir), []);
 });
 test('fake worker completes under budget and produces a persisted report', async (t) => {
   process.env.FAKE_T05_MODE = 'success'; const argsfile = path.join(os.tmpdir(), `aha-tier05-args-${process.pid}-${Date.now()}.json`); process.env.FAKE_T05_ARGSFILE = argsfile; t.after(() => { try { fs.rmSync(argsfile, { force: true }); } catch {} });

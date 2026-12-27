@@ -22,6 +22,8 @@ export function createTier05Safe(ctx, options = {}) {
   const stateDir = options.tier05StateDir || DIR;
   let current = null;
   let hardTimer = null;
+  let lastUiPoll = 0;
+  const UI_HEARTBEAT_MS = 5000;
   const snapshot = () => {
     if (!current) return { version: 2, generatedAt: Date.now(), active: false, activation: null };
     const a = current, recent = a.endedAt && Date.now() - a.endedAt < 12000;
@@ -47,6 +49,10 @@ export function createTier05Safe(ctx, options = {}) {
   }
   function start(invocation) {
     if (current && current.state === 'running') return { ok: false, text: `Tier 0.5 ${current.id} is already active. Cancel it first.` };
+    // Zero-token safety gate: never launch paid Opus work unless the real Client UI
+    // has polled the state route recently. The 18:23 activation spent 86,469 tokens
+    // while its dock was inactive and the human saw nothing; this makes that impossible.
+    if (Date.now() - lastUiPoll > UI_HEARTBEAT_MS) return { ok: false, text: 'Tier 0.5 UI is not connected: no live state poll in the last 5 seconds. No worker was started and no API tokens were spent. Reload the DSH window and confirm the Tier 0.5 dock is present before trying again.' };
     let root = path.resolve(process.env.HARNESS_ROOT || 'C:/Games/Experimental Harness');
     try { const wd = ctx.get?.('workingDirectory') || ctx.workingDirectory; const candidate = wd?.get?.(invocation?.agent?.session ?? invocation?.agent?.id ?? invocation?.agent); if (typeof candidate === 'string' && candidate.trim()) root = candidate; } catch {}
     const id = `fixme-${new Date().toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)}-${crypto.randomBytes(3).toString('hex')}`;
@@ -116,6 +122,7 @@ export function createTier05Safe(ctx, options = {}) {
   if (webServer?.register) {
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/agnostic-harness/tier05/state', auth: 'required', handler(req, res) {
       if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405, { allow: 'GET, HEAD' }).end(); return; }
+      lastUiPoll = Date.now();
       const body = JSON.stringify(snapshot()); res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(req.method === 'HEAD' ? undefined : body);
     } }), 'agnostic-harness: tier 0.5 state');
     ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/agnostic-harness/tier05/cancel', auth: 'required', handler(req, res) {
@@ -134,6 +141,8 @@ export function createTier05Safe(ctx, options = {}) {
       } catch (error) { send(400, { ok: false, text: `Could not deliver message: ${error?.message || error}` }); }
     } }), 'agnostic-harness: tier 0.5 live message');
   }
-  ctx.effect(() => () => { try { if (current?.state === 'running') { current.stopReason = 'plugin unloading'; killTree(current); } } catch {} }, 'agnostic-harness: tier 0.5 cleanup');
+  const uiWatch = setInterval(() => { if (current?.state === 'running' && Date.now() - lastUiPoll > 15000) stop('UI heartbeat lost for 15 seconds', 'ui-lost'); }, 2000);
+  uiWatch.unref?.();
+  ctx.effect(() => () => { try { clearInterval(uiWatch); if (current?.state === 'running') { current.stopReason = 'plugin unloading'; killTree(current); } } catch {} }, 'agnostic-harness: tier 0.5 cleanup');
   return { snapshot, start, message, stop: () => stop('cancelled by the human'), limits, effort: SAFE_EFFORT };
 }

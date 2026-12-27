@@ -15,6 +15,16 @@ const allowWrite = flags.has('--write'), allowShell = flags.has('--shell');
 const maxTokens = Number(maxTokArg), maxSteps = Number(maxStepsArg), effort = effortArg === 'none' ? undefined : effortArg;
 const inside = (p) => roots.some((root) => { const rel = path.relative(root, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); });
 const clip = (s, n) => s.length > n ? `${s.slice(0, n)}\n...[truncated ${s.length - n} chars]` : s;
+// Tier 0.5 mode: bound each observation and keep its diagnostic tail, instead of
+// dumping tens of KB of raw logs into every following request. Other users of this
+// helper keep the original behavior.
+const tierMode = Boolean(process.env.TIER05_INBOX);
+const OBSERVATION_CHARS = tierMode ? 9000 : 30000;
+const boundObservation = (s, n = OBSERVATION_CHARS) => {
+  if (!tierMode || s.length <= n) return clip(s, n);
+  const head = Math.floor(n * 0.62), tail = Math.floor(n * 0.30);
+  return `${s.slice(0, head)}\n...[Tier 0.5 compacted ${s.length - head - tail} middle chars; tail follows]\n${s.slice(-tail)}`;
+};
 
 const tools = [
   { name: 'read_file', description: 'Read a UTF-8 text file. Returns line-numbered text.', input_schema: { type: 'object', properties: { path: { type: 'string' }, offset: { type: 'integer', description: '1-based first line' }, limit: { type: 'integer', description: 'maximum lines, default 300' } }, required: ['path'] } },
@@ -34,8 +44,8 @@ function tool(name, input) {
       return { blocks: [{ type: 'image', source: { type: 'base64', media_type, data: b.toString('base64') } }, { type: 'text', text: `Image from ${abs} (${b.length} bytes, ${media_type}); read it visually.` }] };
     }
     if (name === 'read_file') {
-      const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/), at = Math.max(1, Number(input.offset) || 1), count = Math.max(1, Number(input.limit) || 300);
-      return clip(lines.slice(at - 1, at - 1 + count).map((l, i) => `${at + i}: ${l}`).join('\n'), 30000);
+      const lines = fs.readFileSync(abs, 'utf8').split(/\r?\n/), at = Math.max(1, Number(input.offset) || 1), count = Math.max(1, Number(input.limit) || (tierMode ? 120 : 300));
+      return boundObservation(lines.slice(at - 1, at - 1 + count).map((l, i) => `${at + i}: ${l}`).join('\n'));
     }
     if (name === 'write_file') {
       if (!allowWrite) return 'ERROR: this worker is read-only';
@@ -45,7 +55,7 @@ function tool(name, input) {
     if (name === 'run_shell') {
       if (!allowShell) return 'ERROR: this worker has no shell';
       const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String(input.command ?? '')], { cwd: roots[0], encoding: 'utf8', timeout: Math.min(Number(input.timeout_ms) || 120000, 600000), windowsHide: true, maxBuffer: 10 * 1024 * 1024 });
-      return clip(`exit=${r.status}${r.error ? ` error=${r.error.message}` : ''}\n${r.stdout || ''}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}`, 30000) || `exit=${r.status}`;
+      return boundObservation(`exit=${r.status}${r.error ? ` error=${r.error.message}` : ''}\n${r.stdout || ''}${r.stderr ? `\n[stderr]\n${r.stderr}` : ''}`) || `exit=${r.status}`;
     }
     return `ERROR: unknown tool ${name}`;
   } catch (e) { return `ERROR: ${e?.message || e}`; }
@@ -81,10 +91,22 @@ function drainHumanMessages() {
 let answer = '', modelId = want;
 for (let step = 1; step <= maxSteps; step++) {
   drainHumanMessages();
-  const r = await converse({ model: want, effort, messages, maxTokens, tools });
+  // One ephemeral prompt-cache breakpoint at the end of the growing prefix. Earlier
+  // turns/tools become cache reads on the next step instead of full-price input.
+  // Markers are applied only to this request copy so they never accumulate past
+  // Anthropic's per-request breakpoint limit.
+  let requestMessages = messages;
+  if (tierMode) {
+    requestMessages = structuredClone(messages);
+    const last = requestMessages[requestMessages.length - 1];
+    if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
+    if (Array.isArray(last.content) && last.content.length) last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
+  }
+  const r = await converse({ model: want, effort, messages: requestMessages, maxTokens, tools });
   if (!r.ok) { console.error(`Anthropic ${r.status}: ${r.error}`); process.exit(1); }
   modelId = r.model; add(r.usage);
-  console.error(`[claude-agent] step ${step}/${maxSteps} ${r.model} stop=${r.stop_reason} in=${r.usage?.input_tokens} out=${r.usage?.output_tokens} thinking=${r.usage?.output_tokens_details?.thinking_tokens ?? 0} ${r.ms}ms`);
+  const processedInput = (Number(r.usage?.input_tokens) || 0) + (Number(r.usage?.cache_read_input_tokens) || 0) + (Number(r.usage?.cache_creation_input_tokens) || 0);
+  console.error(`[claude-agent] step ${step}/${maxSteps} ${r.model} stop=${r.stop_reason} in=${processedInput} fresh=${r.usage?.input_tokens ?? 0} cache_read=${r.usage?.cache_read_input_tokens ?? 0} cache_write=${r.usage?.cache_creation_input_tokens ?? 0} out=${r.usage?.output_tokens} thinking=${r.usage?.output_tokens_details?.thinking_tokens ?? 0} ${r.ms}ms`);
   const uses = r.content.filter((b) => b.type === 'tool_use');
   const text = r.content.filter((b) => b.type === 'text').map((b) => b.text).join('');
   if (uses.length) {
