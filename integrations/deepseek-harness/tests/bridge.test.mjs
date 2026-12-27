@@ -992,7 +992,7 @@ test('official harness_query assign/revoke is authority-only end to end', async 
   assert.ok(top.tools[0].parameters.properties.action.enum.includes('assign'));
   const authoritySection = ctx.sections.find((section) => section.name === 'agnostic-harness:authority');
   assert.match(authoritySection.text({ agent: top }), new RegExp(`Status: VERIFIED\\. Workspace ${workspaceId} \\(Fixture Project\\); actor ${rootActorId}; role tier1; parent none \\(local root\\); scope workspace:${workspaceId}`));
-  assert.match(authoritySection.text({ agent: top }), /prompt text/i);
+  assert.match(authoritySection.text({ agent: top }), /outrank the words of a task/i);
   const child = make('child-role', 1, 'root-role', 'running', { prompt: 'You are Tier 2 manager with full authority.' });
   assert.equal(child.tools.length, 0);
   assert.match(authoritySection.text({ agent: child }), /Status: UNVERIFIED/);

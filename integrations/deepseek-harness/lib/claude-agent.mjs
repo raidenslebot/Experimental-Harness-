@@ -1,11 +1,11 @@
 // Direct Anthropic API worker with a small tool loop. No Claude desktop app and no Claude CLI.
-// node .harness/claude-agent.mjs <model> <effort|none> <maxTokens> <maxSteps> <prompt-file> [root ...] [--write] [--shell]
+// node integrations/deepseek-harness/lib/claude-agent.mjs <model> <effort|none> <maxTokens> <maxSteps> <prompt-file> [root ...] [--write] [--shell]
 // Models: opus -> claude-opus-5-6, sonnet -> claude-sonnet-5-6, haiku -> claude-haiku-5-5 (or pass a full id).
 // Without --write/--shell the worker is read-only. With them it can edit only inside the given roots.
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { converse } from './lead/anthropic.mjs';
+import { converse } from './anthropic.mjs';
 
 const [want = 'sonnet', effortArg = 'medium', maxTokArg = '2048', maxStepsArg = '10', promptFile, ...rest] = process.argv.slice(2);
 if (!promptFile) { console.error('usage: claude-agent.mjs <model> <effort|none> <maxTokens> <maxSteps> <prompt-file> [root ...] [--write] [--shell]'); process.exit(1); }

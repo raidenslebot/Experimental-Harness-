@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { ROOT, STATE } from '../core/util.mjs';
+import { ROOT, STATE } from '../../../.harness/core/util.mjs';
 
 export const DIR = path.join(STATE, 'tier05');
 export const MODEL = 'opus', MODEL_ID = 'claude-opus-5-6', EFFORT = 'xhigh', MAX_TOKENS = 24000, MAX_STEPS = 80;
