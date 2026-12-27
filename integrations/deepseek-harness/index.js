@@ -115,12 +115,10 @@ export function apply(ctx, config = {}) {
   // It registers before authority so the authority guard remains the final
   // synchronous denial at the native tools.guard boundary.
   const nativeWork = options.nativeWork ? createNativeWork(ctx, options) : null;
-  // Tier 0.5 is OFF by default until the UI is visibly reloaded and verified and
-  // the cost/routing redesign below is complete. The last real activation started
-  // correctly but its dock was inactive, so the human saw nothing while it spent
-  // 86,469 tokens in four steps. Require explicit opt-in (tier05: true) and never
-  // let an invisible or unverified controller spend again.
-  const tier05 = options.tier05 === true ? createTier05Safe(ctx, options) : null;
+  // Tier 0.5 safe second design. The live client dock is verified mounted before
+  // enabling; the Host heartbeat gate additionally refuses to spend unless that
+  // real client polled within 5 s. xhigh is the human-selected Extra high effort.
+  const tier05 = options.tier05 === false ? null : createTier05Safe(ctx, options);
   // Non-optional when DSH exposes its real tools.guard. Register before any
   // attach listener so a new/resumed agent is resolved before attachment.
   const authority = applyDshAuthority(ctx, {
