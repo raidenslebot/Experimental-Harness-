@@ -111,7 +111,8 @@ function judge(id, { worth, changed, outside } = {}) {
   for (const x of ['ledger', 'lessons', 'library', 'project.json', 'base.json']) tryGit(ROOT, ['reset', '-q', '--', `.harness/${x}`]);
   const general = allLessons().filter((l) => l.scope === 'agnostic' && l.status === 'trusted' && !privateIn(format(l)).length).map((l) => path.relative(ROOT, l.file).replaceAll('\\', '/'));
   if (general.length) git(ROOT, ['add', '-f', '--', ...general]);
-  git(ROOT, ['-c', 'user.name=harness', '-c', 'user.email=harness@localhost', 'commit', '-q', '-m', `${c.id} ${c.weak}\n\nExpected: ${c.expect}\n${[...r.notes, describe(r)].join('\n')}`]);
+  // Work that was committed before it was examined is already in the history: there is nothing left to commit, only to accept.
+  if (git(ROOT, ['diff', '--cached', '--name-only'])) git(ROOT, ['-c', 'user.name=harness', '-c', 'user.email=harness@localhost', 'commit', '-q', '-m', `${c.id} ${c.weak}\n\nExpected: ${c.expect}\n${[...r.notes, describe(r)].join('\n')}`]);
   const commit = git(ROOT, ['rev-parse', 'HEAD']);
   accept(ROOT, commit); publish(ROOT, commit);
   put({ t: 'accept', id: c.id, commit, numbers: r.numbers.new });
