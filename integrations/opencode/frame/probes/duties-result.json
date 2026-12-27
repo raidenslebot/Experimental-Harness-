@@ -1,5 +1,5 @@
 {
- "t": "2026-12-27T02:31:38.750Z",
+ "t": "2026-12-27T02:36:12.672Z",
  "checks": {
   "plugin.loaded": {
    "ok": true,
@@ -13,8 +13,8 @@
    "detail": {
     "report": {
      "id": "D-0001",
-     "owner": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
-     "sourceSession": "ses_d4aa918a7ffeLMIAWeSS0AjAU5",
+     "owner": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
+     "sourceSession": "ses_d4aa4ea56ffer4kIwscgwzmwg2",
      "quote": "Child report: widget built."
     },
     "childDemand": null,
@@ -25,9 +25,9 @@
    "ok": true,
    "detail": {
     "id": "D-0002",
-    "messageID": "msg_2b556eadc001tF1d2dcAZqPv9W",
-    "created": "2026-12-27T02:31:42.046Z",
-    "firstCapT": "2026-12-27T02:31:42.059Z",
+    "messageID": "msg_2b55b192a001w3aooZiNVIwZtw",
+    "created": "2026-12-27T02:36:16.043Z",
+    "firstCapT": "2026-12-27T02:36:16.059Z",
     "beforeWork": true,
     "finalOwner": "frame",
     "handed": true
@@ -61,11 +61,11 @@
     },
     "log": [
      {
-      "t": 1798338702309,
-      "pid": 8124,
+      "t": 1798338976279,
+      "pid": 15040,
       "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
       "kind": "duties.disposition",
-      "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+      "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
       "ids": [
        "D-0001"
       ]
@@ -206,33 +206,33 @@
  "log": {
   "demand": [
    {
-    "t": 1798338702047,
-    "pid": 8124,
+    "t": 1798338976044,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.demand",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
-    "messageID": "msg_2b556eadc001tF1d2dcAZqPv9W",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
+    "messageID": "msg_2b55b192a001w3aooZiNVIwZtw",
     "id": "D-0002"
    }
   ],
   "report": [
    {
-    "t": 1798338701418,
-    "pid": 8124,
+    "t": 1798338975405,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.report",
-    "child": "ses_d4aa918a7ffeLMIAWeSS0AjAU5",
-    "parent": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "child": "ses_d4aa4ea56ffer4kIwscgwzmwg2",
+    "parent": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "id": "D-0001"
    }
   ],
   "lead": [
    {
-    "t": 1798338702309,
-    "pid": 8124,
+    "t": 1798338976279,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.lead",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "ids": [
      "D-0003",
      "D-0004"
@@ -245,11 +245,11 @@
   ],
   "disposition": [
    {
-    "t": 1798338702309,
-    "pid": 8124,
+    "t": 1798338976279,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.disposition",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "ids": [
      "D-0001"
     ]
@@ -257,11 +257,11 @@
   ],
   "loose": [
    {
-    "t": 1798338701646,
-    "pid": 8124,
+    "t": 1798338975641,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.loose.inject",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "signature": "ea22dffad27894d9",
     "ids": [
      "D-0001"
@@ -269,11 +269,11 @@
     "count": 1
    },
    {
-    "t": 1798338702311,
-    "pid": 8124,
+    "t": 1798338976281,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.loose.inject",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "signature": "d27e0665ebe143e6",
     "ids": [
      "D-0002",
@@ -285,22 +285,22 @@
   ],
   "takeover": [
    {
-    "t": 1798338701739,
-    "pid": 8124,
+    "t": 1798338975743,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.takeover",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "ids": [
      "D-0001"
     ],
     "count": 1
    },
    {
-    "t": 1798338702537,
-    "pid": 8124,
+    "t": 1798338976534,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "duties.takeover",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "ids": [
      "D-0002",
      "D-0003",
@@ -311,11 +311,11 @@
   ],
   "desk": [
    {
-    "t": 1798338701427,
-    "pid": 8124,
+    "t": 1798338975416,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "desk.push",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "sig": "ea22dffad27894d9",
     "count": 1,
     "ids": [
@@ -324,11 +324,11 @@
     "textChars": 233
    },
    {
-    "t": 1798338702053,
-    "pid": 8124,
+    "t": 1798338976051,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "desk.push",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "sig": "6d17a8c906b075dc",
     "count": 2,
     "ids": [
@@ -338,11 +338,11 @@
     "textChars": 407
    },
    {
-    "t": 1798338702314,
-    "pid": 8124,
+    "t": 1798338976285,
+    "pid": 15040,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\duties\\work\\workspace",
     "kind": "desk.push",
-    "sessionID": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
+    "sessionID": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
     "sig": "d27e0665ebe143e6",
     "count": 3,
     "ids": [
@@ -354,8 +354,8 @@
    }
   ]
  },
- "sid": "ses_d4aa920d8ffeAOQ1cdDZAdRGje",
- "childId": "ses_d4aa918a7ffeLMIAWeSS0AjAU5",
+ "sid": "ses_d4aa4f2cdffeP9AAG4KVoNWV1h",
+ "childId": "ses_d4aa4ea56ffer4kIwscgwzmwg2",
  "failed": [],
  "pass": true
 }

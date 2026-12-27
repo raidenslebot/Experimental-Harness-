@@ -267,11 +267,11 @@ try {
   });
   result.numbers.b6JudgeSavedEstTokens = b6 ? b6.beforeEstTokens - b6.afterEstTokens : null;
 
-  // 10. B2 subagent rewrite (live): worker subagent requested on Claude -> model rewritten to deepseek
+  // 10. B2 subagent refusal (live): worker subagent named on Claude Opus -> refused with one sentence, no call made
   await api('POST', `/api/session/${sid}/prompt`, { text: 'B2_SUBAGENT now' });
   await sleep(3500);
-  const b2 = pluginLog().find((e) => e.kind === 'b2.rewrite' && e.agent === 'worker');
-  need('b2.rewritten', !!b2 && /deepseek/.test(b2.to || '') && /anthropic/.test(b2.from || ''), { log: b2 || { error: 'no b2.rewrite log' } });
+  const b2 = pluginLog().find((e) => e.kind === 'b2.refuse' && /may not run on anthropic\/claude-opus-5-6/.test(e.reason || ''));
+  need('b2.refused', !!b2 && !pluginLog().some((e) => e.kind === 'b2.rewrite' && e.agent === 'worker'), { log: b2 || { error: 'no b2.refuse log' } });
   result.log.b2 = b2;
 
   // 11. state root + timer lock

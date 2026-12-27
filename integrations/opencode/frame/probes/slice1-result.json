@@ -1,5 +1,5 @@
 {
- "t": "2026-12-27T02:31:51.358Z",
+ "t": "2026-12-27T02:37:32.987Z",
  "checks": {
   "plugin.loaded": {
    "ok": true,
@@ -14,12 +14,12 @@
    "detail": {
     "shape": "fc52bec8d369f98ca5ee879f6adb81bf51c45d9ac7fb65b0488a7fe422ace64b",
     "snap": {
-     "t": 1798338714141,
-     "pid": 27784,
+     "t": 1798339055653,
+     "pid": 8064,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "freeze.snapshot",
-     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-     "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+     "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
      "warm": true,
      "removedOwn": [
       "h"
@@ -91,12 +91,12 @@
      "1h"
     ],
     "rewrite": {
-     "t": 1798338722367,
-     "pid": 28244,
+     "t": 1798339063684,
+     "pid": 15188,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "ttl.rewrite",
-     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-     "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+     "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
      "to": "1h",
      "changed": 4
     }
@@ -105,12 +105,12 @@
   "ttl.rewriteLogged": {
    "ok": true,
    "detail": {
-    "t": 1798338722367,
-    "pid": 28244,
+    "t": 1798339063684,
+    "pid": 15188,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "ttl.rewrite",
-    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
     "to": "1h",
     "changed": 4
    }
@@ -160,11 +160,11 @@
    "ok": true,
    "detail": {
     "log": {
-     "t": 1798338728210,
-     "pid": 28244,
+     "t": 1798339069478,
+     "pid": 15188,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
      "kind": "b3.refuse",
-     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
      "tool": "read",
      "guard": "keys-guard",
      "crashed": false
@@ -197,18 +197,16 @@
     }
    }
   },
-  "b2.rewritten": {
+  "b2.refused": {
    "ok": true,
    "detail": {
     "log": {
-     "t": 1798338729652,
-     "pid": 28244,
+     "t": 1798339070878,
+     "pid": 15188,
      "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
-     "kind": "b2.rewrite",
-     "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-     "agent": "worker",
-     "from": "anthropic/claude-opus-5-6",
-     "to": "deepseek/deepseek-flash#low"
+     "kind": "b2.refuse",
+     "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+     "reason": "worker is a helper and may not run on anthropic/claude-opus-5-6; name anthropic/claude-haiku-5-5 on purpose or leave the model out to use deepseek/deepseek-flash#low."
     }
    }
   },
@@ -261,12 +259,12 @@
  "log": {
   "warmLoad": {
    "snapshot": {
-    "t": 1798338714141,
-    "pid": 27784,
+    "t": 1798339055653,
+    "pid": 8064,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "freeze.snapshot",
-    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
     "warm": true,
     "removedOwn": [
      "h"
@@ -291,38 +289,36 @@
   },
   "ttl": {
    "frozen": {
-    "t": 1798338714147,
-    "pid": 27784,
+    "t": 1798339055656,
+    "pid": 8064,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "ttl.frozen",
-    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
     "ttl": "1h"
    },
    "lastRewrite": {
-    "t": 1798338722367,
-    "pid": 28244,
+    "t": 1798339063684,
+    "pid": 15188,
     "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
     "kind": "ttl.rewrite",
-    "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-    "key": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V:anthropic/claude-opus-5-6",
+    "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+    "key": "ses_d4aa3b917ffelFCmCjnsIHhjBN:anthropic/claude-opus-5-6",
     "to": "1h",
     "changed": 4
    },
    "failed": []
   },
   "b2": {
-   "t": 1798338729652,
-   "pid": 28244,
+   "t": 1798339070878,
+   "pid": 15188,
    "location": "C:\\Users\\ADMINI~1\\AppData\\Local\\Temp\\opencode\\frame-test\\slice1\\work\\workspace",
-   "kind": "b2.rewrite",
-   "sessionID": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
-   "agent": "worker",
-   "from": "anthropic/claude-opus-5-6",
-   "to": "deepseek/deepseek-flash#low"
+   "kind": "b2.refuse",
+   "sessionID": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
+   "reason": "worker is a helper and may not run on anthropic/claude-opus-5-6; name anthropic/claude-haiku-5-5 on purpose or leave the model out to use deepseek/deepseek-flash#low."
   }
  },
- "sid": "ses_d4aa8ef83ffeuP8Q6jIUnAKp2V",
+ "sid": "ses_d4aa3b917ffelFCmCjnsIHhjBN",
  "failed": [
   "digest.read",
   "pointer.clearedAtCompaction"

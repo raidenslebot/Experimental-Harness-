@@ -2,14 +2,46 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { CLAUDE_AGENTS, HELPER_MODEL, isAnthropic, allowsClaude, forcedModel, rewriteSubagent, rewriteSessionCreate, guardCall } from '../core/policy.mjs';
 
-test('rewriteSubagent: worker with Claude model is rewritten to deepseek low', () => {
-  const r = rewriteSubagent({ agent: 'worker', model: 'anthropic/claude-opus-5-6' });
-  assert.equal(r.changed, true);
-  assert.equal(r.agent, 'worker');
-  assert.equal(r.input.model, 'deepseek/deepseek-flash#low');
-  assert.equal(r.from, 'anthropic/claude-opus-5-6');
-  assert.equal(r.to, 'deepseek/deepseek-flash#low');
-  assert.equal(r.refuse, undefined);
+test('rewriteSubagent: worker named on Claude Opus is refused with one sentence naming the alternative', () => {
+  const input = { agent: 'worker', model: 'anthropic/claude-opus-5-6' };
+  const r = rewriteSubagent(input);
+  assert.equal(r.changed, false);
+  assert.equal(r.input, input);
+  assert.equal(r.guard, 'claude-policy');
+  assert.match(r.reason, /^worker is a helper and may not run on anthropic\/claude-opus-5-6;/);
+  assert.match(r.reason, /anthropic\/claude-haiku-5-5/);
+  assert.match(r.reason, /deepseek\/deepseek-flash#low/);
+  assert.equal(r.reason.split('. ').length, 1, 'the reason is one sentence');
+  assert.ok(r.reason.endsWith('.'));
+});
+
+test('rewriteSubagent: a helper named on claude-haiku-5-5 on purpose runs on it unchanged', () => {
+  const input = { agent: 'worker', model: 'anthropic/claude-haiku-5-5' };
+  const r = rewriteSubagent(input);
+  assert.equal(r.changed, false);
+  assert.equal(r.reason, undefined);
+  assert.equal(r.input.model, 'anthropic/claude-haiku-5-5');
+  const hi = rewriteSubagent({ agent: 'scout', model: 'anthropic/claude-haiku-5-5#high' });
+  assert.equal(hi.reason, undefined);
+});
+
+test('rewriteSubagent: Sonnet and Fable are refused for helpers too', () => {
+  for (const m of ['anthropic/claude-sonnet-5-6', 'anthropic/claude-fable-5']) {
+    const r = rewriteSubagent({ agent: 'manager', model: m });
+    assert.equal(r.changed, false);
+    assert.ok(r.reason, `${m} refused`);
+  }
+});
+
+test('rewriteSubagent: a free offer is refused for every agent, judge included', () => {
+  for (const agent of ['worker', 'judge', 'deepseek']) {
+    const r = rewriteSubagent({ agent, model: 'opencode/big-pickle-free' });
+    assert.equal(r.changed, false);
+    assert.equal(r.guard, 'free-model');
+    assert.match(r.reason, /^opencode\/big-pickle-free is a free offer and is refused; use deepseek\/deepseek-flash#high instead\.$/);
+  }
+  const priced = rewriteSubagent({ agent: 'worker', model: { providerID: 'x', id: 'y', cost: { input: 0, output: 0 } } });
+  assert.equal(priced.guard, 'free-model', 'a price of 0 is free too');
 });
 
 test('rewriteSubagent: worker with no model gets the deepseek model set', () => {
@@ -33,8 +65,8 @@ test('rewriteSubagent: deepseek agent gets deepseek high', () => {
   assert.equal(r1.changed, true);
   assert.equal(r1.input.model, 'deepseek/deepseek-flash#high');
   const r2 = rewriteSubagent({ agent: 'deepseek', model: 'anthropic/claude-opus-5-6' });
-  assert.equal(r2.changed, true);
-  assert.equal(r2.input.model, 'deepseek/deepseek-flash#high');
+  assert.equal(r2.changed, false);
+  assert.ok(r2.reason, 'Opus named on a helper is refused, not rewritten');
 });
 
 test('rewriteSubagent: artist is forced to claude opus max when different', () => {
@@ -65,7 +97,7 @@ test('rewriteSubagent: fixme is refused with guard claude-policy', () => {
   const input = { agent: 'fixme', model: 'anthropic/claude-opus-5-6' };
   const r = rewriteSubagent(input);
   assert.equal(r.changed, false);
-  assert.ok(r.refuse, 'refuse is truthy');
+  assert.ok(r.reason, 'refuse is truthy');
   assert.equal(r.guard, 'claude-policy');
   assert.equal(r.input, input);
 });
@@ -84,15 +116,21 @@ test('policy constants and helpers', () => {
   assert.ok(forcedModel('fixme', undefined).refuse, 'fixme is refused');
 });
 
-test('rewriteSessionCreate: deepseek agent with an anthropic model becomes a deepseek model object', () => {
+test('rewriteSessionCreate: deepseek agent with an anthropic Opus model is refused, the input is left alone', () => {
   const input = { agent: 'deepseek', model: { providerID: 'anthropic', id: 'claude-opus-5-6' } };
   const r = rewriteSessionCreate(input);
-  assert.equal(r.changed, true);
-  assert.equal(r.agent, 'deepseek');
-  assert.equal(r.to, 'deepseek/deepseek-flash#high');
-  assert.deepEqual(r.input.model, { providerID: 'deepseek', id: 'deepseek-flash', variant: 'high' });
+  assert.equal(r.changed, false);
+  assert.equal(r.guard, 'claude-policy');
+  assert.match(r.reason, /may not run on anthropic\/claude-opus-5-6/);
   // original input is not mutated
   assert.deepEqual(input.model, { providerID: 'anthropic', id: 'claude-opus-5-6' });
+  // a deepseek agent with no model gets its own model object
+  const own = rewriteSessionCreate({ agent: 'deepseek' });
+  assert.equal(own.changed, true);
+  assert.deepEqual(own.input.model, { providerID: 'deepseek', id: 'deepseek-flash', variant: 'high' });
+  // a free session model is refused whatever the agent
+  const free = rewriteSessionCreate({ agent: 'judge', model: { providerID: 'opencode', id: 'some-free' } });
+  assert.equal(free.guard, 'free-model');
   // no agent: unchanged
   const noAgent = { model: { providerID: 'anthropic', id: 'claude-opus-5-6' } };
   const r2 = rewriteSessionCreate(noAgent);
@@ -114,7 +152,7 @@ test('guardCall: claude-policy and keys-guard crash closed with refuse true', ()
 test('guardCall: digest-guard crash is reported without refuse', () => {
   const r = guardCall('digest-guard', () => { throw new Error('nope'); });
   assert.equal(r.crashed, true);
-  assert.equal(r.refuse, undefined);
+  assert.equal(r.reason, undefined);
   assert.equal('refuse' in r, false);
   assert.equal(r.guard, 'digest-guard');
   assert.match(r.error, /nope/);

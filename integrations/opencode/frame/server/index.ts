@@ -11,7 +11,7 @@ import { appendLine, hash, short, estTokens, writeAtomic, within } from "../core
 import { beginKey, snapshot, restore, revalidate, deleteOwnTools, loadSession, saveSession } from "../core/beginning.mjs"
 import { shouldDigest, digest, capSlice, isSlice, readKey, modelKind, DEFAULTS } from "../core/digest.mjs"
 import { isB6Agent, smallStart } from "../core/context.mjs"
-import { guardCall, rewriteSubagent, rewriteSessionCreate } from "../core/policy.mjs"
+import { guardCall, rewriteSubagent, rewriteSessionCreate, freeRefusal } from "../core/policy.mjs"
 import { secretRequest, redact, loadSecrets, denyPathMatches } from "../core/keys.mjs"
 import { initDuties, addRawHumanDemand, extractLead, addReport, parseDispositions, openEntries, looseFor, takeOver, deskText, looseText, orderForDesk, signatureOf, deskSig, setDeskSig, isFrameText } from "../core/duties.mjs"
 
@@ -259,6 +259,13 @@ export default Plugin.define({
     // ---------------- session.context: freeze + B6 ----------------
     try {
       await ctx.session.hook("context", async (event: any) => {
+        // A free offer is refused for every conversation, a hand start included: the request never leaves.
+        let freeMsg: string | null = null
+        try { freeMsg = freeRefusal(event.model) } catch (e: any) { log("guard.error", { guard: "free-model", error: String(e?.message || e) }) }
+        if (freeMsg) {
+          log("b2.refuse", { sessionID: event.sessionID, guard: "free-model", model: String(event.model?.id ?? "") })
+          throw new Error(`FRAME free-model: ${freeMsg}`)
+        }
         try {
           sessionLoc.set(event.sessionID, dir)
           if (!ownsSession(event.sessionID)) return
@@ -371,7 +378,12 @@ export default Plugin.define({
           }
         } else if (String(event.tool).startsWith("opencode_session_create")) {
           const res: any = guardCall("claude-policy", rewriteSessionCreate, event.input)
-          if (res.changed) { event.input = res.input; log("b2.rewrite", { sessionID: event.sessionID, tool: event.tool, agent: res.agent, to: res.to }) }
+          if (res.refuse) {
+            log("b2.refuse", { sessionID: event.sessionID, tool: event.tool, guard: res.guard || "claude-policy" })
+            throw new Error(`FRAME ${res.guard || "claude-policy"}: ${res.reason}`)
+          }
+          if (res.crashed) log("guard.error", { guard: "claude-policy", error: res.error })
+          else if (res.changed) { event.input = res.input; log("b2.rewrite", { sessionID: event.sessionID, tool: event.tool, agent: res.agent, to: res.to }) }
         }
         const k: any = guardCall("keys-guard", secretRequest, event.tool, event.input)
         if (k.refuse) {
