@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { WorkLedger, safeWorkProjection, workText } from '../lead/work.mjs';
 import { ROOT } from '../core/util.mjs';
 import { Lake } from '../lead/lake.mjs';
@@ -57,7 +57,9 @@ test('safe projection also reports real repository HEAD and never marks empty re
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ah-work-git-'));
   try {
     const empty = safeWorkProjection({ dir, repos: [] }); assert.equal(empty.truth, 'UNVERIFIED'); assert.equal(empty.works.length, 0);
-    const p = safeWorkProjection({ dir, repos: [ROOT] }), repo = p.repositories[0];
+    const git = path.join(dir, 'repo'); fs.mkdirSync(git); const run = (...a) => { const r = spawnSync('git', a, { cwd: git, encoding: 'utf8', windowsHide: true }); assert.equal(r.status, 0, r.stderr); };
+    run('init', '-q'); run('-c', 'user.name=t', '-c', 'user.email=t@localhost', 'commit', '-q', '--allow-empty', '-m', 'one');
+    const p = safeWorkProjection({ dir, repos: [git] }), repo = p.repositories[0];
     assert.equal(repo.verified, true); assert.match(repo.head, /^[0-9a-f]{40}$/); assert.ok(repo.committedAt); assert.match(workText(p), /UNVERIFIED — no work receipts observed/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
