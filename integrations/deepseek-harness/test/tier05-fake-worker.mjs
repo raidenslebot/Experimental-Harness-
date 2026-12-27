@@ -2,6 +2,7 @@
 import fs from 'node:fs';
 import { spawn } from 'node:child_process';
 const mode = process.env.FAKE_T05_MODE || 'success';
+if (process.env.FAKE_T05_ARGSFILE) fs.writeFileSync(process.env.FAKE_T05_ARGSFILE, JSON.stringify(process.argv.slice(2)), 'utf8');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const step = (n, input, output) => process.stderr.write(`[claude-agent] step ${n}/12 claude-opus-5-6 stop=tool_use in=${input} out=${output} thinking=5 1ms\n`);
 if (mode === 'success') {

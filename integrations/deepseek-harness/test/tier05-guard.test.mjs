@@ -32,10 +32,12 @@ test('registers a human /fixme command, read-only state route and authenticated 
   assert.equal(SAFE_EFFORT, 'xhigh');
 });
 test('fake worker completes under budget and produces a persisted report', async (t) => {
-  process.env.FAKE_T05_MODE = 'success'; const { m, commands, routes, stateDir } = harness(t);
+  process.env.FAKE_T05_MODE = 'success'; const argsfile = path.join(os.tmpdir(), `aha-tier05-args-${process.pid}-${Date.now()}.json`); process.env.FAKE_T05_ARGSFILE = argsfile; t.after(() => { try { fs.rmSync(argsfile, { force: true }); } catch {} });
+  const { m, commands, routes, stateDir } = harness(t);
   const reply = commands[0].handler({ rawInput: 'success-test' }); assert.equal(reply.kind, 'success');
   await until(() => m.snapshot().activation.state === 'completed');
   const a = m.snapshot().activation;
+  assert.equal(a.effort, 'xhigh'); const args = JSON.parse(fs.readFileSync(argsfile, 'utf8')); assert.equal(args[0], 'opus'); assert.equal(args[1], 'xhigh');
   assert.deepEqual(a.tokens, { input: 300, output: 30, thinking: 15 }); assert.equal(a.steps, 3); assert.match(a.report, /FAKE CONTROLLER FINAL/);
   const res = invoke({}, 'GET'); routes.get('/api/agnostic-harness/tier05/state').handler({ method: 'GET' }, res);
   assert.equal(res.status, 200); assert.equal(JSON.parse(res.body).activation.state, 'completed');
