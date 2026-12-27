@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 
 const FRAME = path.resolve(import.meta.dirname, '..');
 const BASE = path.join(os.homedir(), 'AppData', 'Local', 'Temp', 'opencode', 'frame-gates');
@@ -86,9 +87,9 @@ const env = {
   OPENCODE_CLIENT: 'frame-gates',
 };
 let server = null, url = '';
-const startServer = () => new Promise((resolve, reject) => {
+const startServer = ({ cwd = WS, serverEnv = env, stderr = path.join(BASE, 'server.stderr.log') } = {}) => new Promise((resolve, reject) => {
   server = spawn(EXE, ['serve', '--stdio', '--port', '0'], {
-    cwd: WS, env, stdio: ['pipe', 'pipe', fs.openSync(path.join(BASE, 'server.stderr.log'), 'a')], windowsHide: true,
+    cwd, env: serverEnv, stdio: ['pipe', 'pipe', fs.openSync(stderr, 'a')], windowsHide: true,
   });
   try { os.setPriority(server.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch {}
   let line = '';
@@ -144,6 +145,29 @@ const newSession = async (id = 'claude-opus-5-6') => {
 };
 const asText = (m) => (Array.isArray(m?.content) ? m.content : []).filter((p) => p?.type === 'text').map((p) => p.text).join('\n');
 const mainReq = (items) => items.filter((c) => Array.isArray(c.body?.tools) && c.body.tools.length);
+const configFor = (configDir, withPlugin) => {
+  fs.mkdirSync(configDir, { recursive: true });
+  if (withPlugin) {
+    copyDir(path.join(FRAME, 'core'), path.join(configDir, 'plugins', 'frame', 'core'));
+    copyDir(path.join(FRAME, 'server'), path.join(configDir, 'plugins', 'frame', 'server'));
+    fs.copyFileSync(path.join(FRAME, 'index.ts'), path.join(configDir, 'plugins', 'frame', 'index.ts'));
+  }
+  fs.writeFileSync(path.join(configDir, 'opencode.jsonc'), JSON.stringify(config, null, 2) + '\n');
+};
+const readLog = (file) => {
+  try { return fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(Boolean).map((x) => JSON.parse(x)); }
+  catch { return []; }
+};
+const createEnv = (root, configDir) => ({
+  ...env,
+  XDG_CONFIG_HOME: configDir,
+  XDG_DATA_HOME: path.join(root, 'data'),
+  XDG_CACHE_HOME: path.join(root, 'cache'),
+  XDG_STATE_HOME: path.join(root, 'state'),
+  APPDATA: path.join(root, 'appdata'),
+  LOCALAPPDATA: path.join(root, 'localappdata'),
+});
+const oneConfig = (baseDir, plugin) => configFor(path.join(baseDir, 'config', 'opencode'), plugin);
 
 let failure = null;
 try {
@@ -161,6 +185,71 @@ try {
   const ok = first.length > 0 && second.length > 0 && earlierDesk && looseNotes.length === 0 && looseLog.length === 0 && takeover.length > 0;
   out('GATE1', JSON.stringify({ pass: ok, oneDeskAtEnd: earlierDesk, looseNotes: looseNotes.length, syntheticLoose: looseLog.length, takeovers: takeover.length }));
   if (!ok) failure = 'point 1 failed';
+
+  // Prepare one warm, ~550k-atom conversation in an isolated stand-in database, then replay the
+  // exact same next prompt against identical DB copies with and without the plugin.
+  await stopServer();
+  const warm = path.join(BASE, 'warm');
+  const seedRoot = path.join(warm, 'seed');
+  const plainRoot = path.join(warm, 'plain');
+  const framedRoot = path.join(warm, 'framed');
+  const warmWS = path.join(warm, 'workspace');
+  fs.mkdirSync(path.join(warmWS, '.harness'), { recursive: true });
+  fs.writeFileSync(path.join(warmWS, '.harness', 'h.mjs'), "console.log('stand-in')\n");
+  oneConfig(seedRoot, false);
+  await startServer({ cwd: warmWS, serverEnv: createEnv(seedRoot, path.join(seedRoot, 'config')), stderr: path.join(warm, 'seed.stderr.log') });
+  await api('GET', '/api/session');
+  const warmSID = await newSession();
+  await prompt(warmSID, 'Warm the stand-in conversation.');
+  await stopServer();
+
+  const dbSeed = path.join(seedRoot, 'data', 'opencode', 'opencode.db');
+  const db = new DatabaseSync(dbSeed);
+  const atoms = 550000;
+  const huge = Array(atoms).fill('x').join(' ');
+  const current = db.prepare('SELECT MAX(seq) AS seq FROM session_message WHERE session_id = ?').get(warmSID);
+  const seq = Number(current?.seq || 0) + 1;
+  const now = Date.now();
+  db.prepare('INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run('msg_frame_gate_550k', warmSID, 'user', seq, now, now, JSON.stringify({ time: { created: now }, text: huge }));
+  db.prepare('UPDATE session_v2 SET time_updated = ? WHERE id = ?').run(now, warmSID);
+  db.close();
+  for (const root of [plainRoot, framedRoot]) {
+    fs.mkdirSync(path.join(root, 'data', 'opencode'), { recursive: true });
+    fs.copyFileSync(dbSeed, path.join(root, 'data', 'opencode', 'opencode.db'));
+  }
+  oneConfig(plainRoot, false);
+  oneConfig(framedRoot, true);
+
+  await startServer({ cwd: warmWS, serverEnv: createEnv(plainRoot, path.join(plainRoot, 'config')), stderr: path.join(warm, 'plain.stderr.log') });
+  await api('GET', '/api/session');
+  const plainCapture = await prompt(warmSID, '[frame-probe] same next request.');
+  const plainBody = mainReq(plainCapture).at(-1)?.body;
+  await stopServer();
+  await startServer({ cwd: warmWS, serverEnv: createEnv(framedRoot, path.join(framedRoot, 'config')), stderr: path.join(warm, 'framed.stderr.log') });
+  await api('GET', '/api/session');
+  const framedCapture = await prompt(warmSID, '[frame-probe] same next request.');
+  const framedBody = mainReq(framedCapture).at(-1)?.body;
+  const framedLog = readLog(path.join(framedRoot, 'config', 'opencode', 'frame', 'log', 'plugin.jsonl'));
+  const warmSnapshot = framedLog.find((e) => e.kind === 'freeze.snapshot' && e.sessionID === warmSID);
+  const same = !!plainBody && !!framedBody &&
+    JSON.stringify(plainBody.system) === JSON.stringify(framedBody.system) &&
+    JSON.stringify(plainBody.tools) === JSON.stringify(framedBody.tools) &&
+    JSON.stringify(plainBody.messages) === JSON.stringify(framedBody.messages);
+  const giantMessage = framedBody?.messages?.find((m) => asText(m).split(/\s+/).length === atoms);
+  const warmOK = same && warmSnapshot?.warm === true && !!giantMessage && !framedBody.tools.some((t) => t.name === 'h');
+  out('GATE2', JSON.stringify({
+    pass: warmOK,
+    generatedAtoms: atoms,
+    bytes: Buffer.byteLength(huge),
+    systemSame: !!plainBody && JSON.stringify(plainBody.system) === JSON.stringify(framedBody?.system),
+    toolsSame: !!plainBody && JSON.stringify(plainBody.tools) === JSON.stringify(framedBody?.tools),
+    earlierMessagesSame: same,
+    warmSnapshot: warmSnapshot?.warm ?? null,
+    ownToolAbsent: !!framedBody && !framedBody.tools.some((t) => t.name === 'h'),
+  }));
+  if (!warmOK) failure ||= 'point 2 failed';
+  await stopServer();
 } catch (e) {
   failure = String(e?.stack || e);
 } finally {
