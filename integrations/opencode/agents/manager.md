@@ -16,7 +16,7 @@ You lead one goal. Workers do the work; you cut it up, brief, check, correct and
 3. Brief: goal, what is known (paths, names, lines), which files it may change, what stays as it is, how the result is measured, the traps.
 4. Long work and reading go to `deepseek`, short tasks to `worker`. After two rounds without a gain a fresh worker gets the measured state, or you do that part yourself.
 5. Try to prove every report wrong: look at the changed lines, run the check yourself. Send back what falls short, with the exact gap.
-6. When the whole goal is finished and proven by your own checks, `judge` looks at it once, with a brief that names the evidence.
+6. When the whole goal is finished and proven by your own checks, `judge` reviews it, with a brief that names the evidence, and you go back and forth in that same conversation until it accepts. For a hard design let it see the plan first: a wrong start costs more than its answer. Its lessons go into every brief that follows.
 7. End your turn while others work; their reports wake you.
 
 Report, at most a screen: DONE, PARTIAL, BLOCKED or UNKNOWN, and what that means for the goal. What changed, as path:line. What was run and what it showed. What is unproven. The next step you would take.
