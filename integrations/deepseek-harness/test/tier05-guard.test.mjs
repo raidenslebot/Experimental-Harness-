@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createTier05Safe, DEFAULT_LIMITS } from '../lib/tier05-guard.mjs';
+import { Readable } from 'node:stream';
+import { createTier05Safe, DEFAULT_LIMITS, SAFE_EFFORT } from '../lib/tier05-guard.mjs';
 
 const fake = path.resolve(import.meta.dirname, 'tier05-fake-worker.mjs');
 function harness(t, limits = {}) {
@@ -24,9 +25,11 @@ function invoke(res, method, body) { res.status = 200; res.headers = {}; res.wri
 test('registers a human /fixme command, read-only state route and authenticated cancel route; no overlay', (t) => {
   const { commands, routes } = harness(t);
   assert.equal(commands.length, 1); assert.equal(commands[0].name, 'fixme');
-  assert.ok(routes.has('/api/agnostic-harness/tier05/state')); assert.ok(routes.has('/api/agnostic-harness/tier05/cancel'));
+  assert.ok(routes.has('/api/agnostic-harness/tier05/state')); assert.ok(routes.has('/api/agnostic-harness/tier05/cancel')); assert.ok(routes.has('/api/agnostic-harness/tier05/message'));
   assert.equal(routes.get('/api/agnostic-harness/tier05/cancel').auth, 'required');
+  assert.equal(routes.get('/api/agnostic-harness/tier05/message').auth, 'required');
   assert.equal(DEFAULT_LIMITS.maxTotalTokens, 300000); assert.equal(DEFAULT_LIMITS.maxWallMs, 600000);
+  assert.equal(SAFE_EFFORT, 'xhigh');
 });
 test('fake worker completes under budget and produces a persisted report', async (t) => {
   process.env.FAKE_T05_MODE = 'success'; const { m, commands, routes, stateDir } = harness(t);
@@ -66,4 +69,18 @@ test('wall-clock budget stops a hung worker', async (t) => {
 test('GET-only state route, POST-only cancel route', (t) => {
   const { routes } = harness(t); const a = invoke({}, 'POST'); routes.get('/api/agnostic-harness/tier05/state').handler({ method: 'POST' }, a); assert.equal(a.status, 405);
   const b = invoke({}, 'GET'); routes.get('/api/agnostic-harness/tier05/cancel').handler({ method: 'GET' }, b); assert.equal(b.status, 405);
+});
+test('human can talk to the running controller without cancelling it', async (t) => {
+  process.env.FAKE_T05_MODE = 'hang'; process.env.FAKE_T05_PIDFILE = ''; const { m, commands, routes, stateDir } = harness(t);
+  t.after(() => { try { m.stop(); } catch {} });
+  commands[0].handler({ rawInput: 'message-test' }); await until(() => m.snapshot().activation.steps >= 1);
+  const id = m.snapshot().activation.id;
+  const req = Readable.from([JSON.stringify({ text: 'Stop investigating X. Fix Y first, then report.' })]); req.method = 'POST';
+  const res = invoke({}, 'POST'); await routes.get('/api/agnostic-harness/tier05/message').handler(req, res);
+  assert.equal(res.status, 200); const body = JSON.parse(res.body); assert.equal(body.ok, true, res.body); assert.equal(body.activation.canMessage, true);
+  assert.equal(body.activation.messages.at(-1).text, 'Stop investigating X. Fix Y first, then report.');
+  const lines = fs.readFileSync(path.join(stateDir, id, 'human.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(lines.length, 1); assert.equal(lines[0].text, 'Stop investigating X. Fix Y first, then report.');
+  assert.equal(m.snapshot().activation.canMessage, true); assert.match(m.snapshot().activation.logTail, /HUMAN TIER 0/);
+  m.stop();
 });

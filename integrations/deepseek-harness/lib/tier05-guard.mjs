@@ -8,9 +8,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
-import { DIR, promptFor, MODEL_ID, EFFORT } from '../../../.harness/lead/tier05.mjs';
+import { DIR, promptFor, MODEL_ID } from '../../../.harness/lead/tier05.mjs';
 
 const AGENT = path.resolve(import.meta.dirname, '../../../.harness/claude-agent.mjs');
+// The human explicitly chose Extra high for Tier 0.5, which is the API's `xhigh`
+// effort (a distinct level from both `high` and `max`). Never silently upgrade it.
+export const SAFE_EFFORT = 'xhigh';
 export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 12, maxOutputTokens: 12000, maxTotalTokens: 300000, maxWallMs: 10 * 60 * 1000 });
 
 export function createTier05Safe(ctx, options = {}) {
@@ -23,9 +26,10 @@ export function createTier05Safe(ctx, options = {}) {
     if (!current) return { version: 2, generatedAt: Date.now(), active: false, activation: null };
     const a = current, recent = a.endedAt && Date.now() - a.endedAt < 12000;
     return { version: 2, generatedAt: Date.now(), active: a.state === 'running' || a.state === 'starting' || (a.state === 'completed' && recent), activation: {
-      id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: EFFORT,
+      id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: SAFE_EFFORT,
       tokens: { ...a.tokens }, steps: a.steps, maxSteps: limits.maxSteps, budget: { used: a.tokens.input + a.tokens.output, total: limits.maxTotalTokens, wallMs: limits.maxWallMs },
       logTail: a.log.slice(-12000), error: a.error || null, report: a.state === 'completed' ? a.answer.slice(-12000) : null, pid: a.pid || null,
+      messages: (a.humanMessages || []).slice(-50), canMessage: a.state === 'running',
     } };
   };
   const persist = (a) => { try { fs.writeFileSync(path.join(a.dir, 'done.json'), JSON.stringify({ id: a.id, ended: new Date(a.endedAt || Date.now()).toISOString(), exitCode: a.exitCode ?? null, state: a.state, why: a.error || a.stopReason || 'finished', limits, tokens: a.tokens, steps: a.steps }, null, 2), 'utf8'); } catch {} };
@@ -49,12 +53,13 @@ export function createTier05Safe(ctx, options = {}) {
     const dir = path.join(stateDir, id); fs.mkdirSync(dir, { recursive: true });
     const promptFile = path.join(dir, 'prompt.md');
     const directive = String(invocation?.rawInput || '').trim();
-    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nHARD SAFETY LIMITS FOR THIS ACTIVATION: max ${limits.maxSteps} model steps, max ${limits.maxOutputTokens} output tokens per response, max ${limits.maxTotalTokens} total input+output tokens, max ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. The human can Cancel at any time and the worker tree is killed. Prefer concise tool outputs and act early; do not merely reread the same material.\n`, 'utf8');
-    const a = { id, state: 'starting', startedAt: Date.now(), endedAt: 0, root, tokens: { input: 0, output: 0, thinking: 0 }, steps: 0, log: '', answer: '', error: '', stopReason: '', stopState: '', dir, child: null, pid: 0, exitCode: null };
+    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nHARD SAFETY LIMITS FOR THIS ACTIVATION: max ${limits.maxSteps} model steps, max ${limits.maxOutputTokens} output tokens per response, max ${limits.maxTotalTokens} total input+output tokens, max ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. The human can Cancel at any time and the worker tree is killed. Prefer concise tool outputs and act early; do not merely reread the same material.\n\nLIVE HUMAN CHANNEL: The human can keep using DSH and send you direct messages while you work. They arrive between your steps as user messages tagged [HUMAN TIER 0 DIRECT MESSAGE]. They are authoritative steering: read and follow them, adjust your plan, and never ignore them because of your original prompt.\n`, 'utf8');
+    const a = { id, state: 'starting', startedAt: Date.now(), endedAt: 0, root, tokens: { input: 0, output: 0, thinking: 0 }, steps: 0, log: '', answer: '', error: '', stopReason: '', stopState: '', dir, child: null, pid: 0, exitCode: null, humanMessages: [] };
+    fs.writeFileSync(path.join(dir, 'human.jsonl'), '', 'utf8');
     current = a;
     let child;
     try {
-      child = spawn(options.nodeExecutable || process.execPath, [agent, 'opus', 'max', String(limits.maxOutputTokens), String(limits.maxSteps), promptFile, root, '--write', '--shell'], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      child = spawn(options.nodeExecutable || process.execPath, [agent, 'opus', SAFE_EFFORT, String(limits.maxOutputTokens), String(limits.maxSteps), promptFile, root, '--write', '--shell'], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TIER05_INBOX: dir } });
     } catch (error) { a.state = 'error'; a.error = `could not start worker: ${error?.message || error}`; a.endedAt = Date.now(); persist(a); return { ok: false, text: `Tier 0.5 ${id}: ${a.error}` }; }
     a.child = child; a.pid = child.pid; a.state = 'running';
     const append = (text) => { a.log = (a.log + text).slice(-60000); try { fs.appendFileSync(path.join(dir, 'transcript.log'), text, 'utf8'); } catch {} };
@@ -78,12 +83,25 @@ export function createTier05Safe(ctx, options = {}) {
       if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
       if (a.state !== 'running') return; // stopped by Cancel/budget; stop() already set final state
       a.exitCode = code; a.endedAt = Date.now(); a.answer = out.trim();
-      if (code === 0 && a.answer) { a.state = 'completed'; try { fs.writeFileSync(path.join(dir, 'report.md'), `# Tier 0.5 controller report\n\nActivation: ${id}\nRoot: ${root}\nModel: ${MODEL_ID}, effort ${EFFORT}\nLimits: ${JSON.stringify(limits)}\nTokens: ${JSON.stringify(a.tokens)}\n\n--- CONTROLLER FINAL ANSWER ---\n\n${a.answer}\n`, 'utf8'); } catch {} }
+      if (code === 0 && a.answer) { a.state = 'completed'; try { fs.writeFileSync(path.join(dir, 'report.md'), `# Tier 0.5 controller report\n\nActivation: ${id}\nRoot: ${root}\nModel: ${MODEL_ID}, effort ${SAFE_EFFORT}\nLimits: ${JSON.stringify(limits)}\nTokens: ${JSON.stringify(a.tokens)}\n\n--- CONTROLLER FINAL ANSWER ---\n\n${a.answer}\n`, 'utf8'); } catch {} }
       else { a.state = 'error'; a.error = a.error || (code === 0 ? 'worker exited without a final answer' : `worker exited with code ${code}`); }
       persist(a);
     });
-    try { fs.appendFileSync(path.join(stateDir, 'launches.jsonl'), `${JSON.stringify({ id, at: new Date(a.startedAt).toISOString(), root, model: MODEL_ID, effort: EFFORT, state: 'running', via: 'deepseek-harness-command-safe', limits, dir })}\n`, 'utf8'); } catch {}
-    return { ok: true, text: `Tier 0.5 active — Opus 5.6 max, capped at ${limits.maxSteps} steps / ${limits.maxTotalTokens} tokens / ${Math.round(limits.maxWallMs / 60000)} min. A compact non-blocking strip appears above the composer with a Cancel button. Activation ${id}.` };
+    try { fs.appendFileSync(path.join(stateDir, 'launches.jsonl'), `${JSON.stringify({ id, at: new Date(a.startedAt).toISOString(), root, model: MODEL_ID, effort: SAFE_EFFORT, state: 'running', via: 'deepseek-harness-command-safe', limits, dir })}\n`, 'utf8'); } catch {}
+    return { ok: true, text: `Tier 0.5 active — Opus 5.6 Extra high (xhigh), capped at ${limits.maxSteps} steps / ${limits.maxTotalTokens} tokens / ${Math.round(limits.maxWallMs / 60000)} min. A compact non-blocking strip with a direct message box appears in the composer dock. Activation ${id}.` };
+  }
+  function message(text) {
+    const a = current; const raw = String(text ?? '').trim();
+    if (!a || a.state !== 'running') return { ok: false, code: 409, text: 'No running Tier 0.5 controller to message.' };
+    if (!raw) return { ok: false, code: 400, text: 'Message is empty.' };
+    if (raw.length > 16000) return { ok: false, code: 400, text: 'Message exceeds 16,000 characters.' };
+    const entry = { role: 'human', at: Date.now(), text: raw };
+    fs.appendFileSync(path.join(a.dir, 'human.jsonl'), `${JSON.stringify({ at: entry.at, text: raw })}\n`, 'utf8');
+    a.humanMessages.push(entry);
+    const line = `\n[HUMAN TIER 0 → CONTROLLER] ${raw}\n`;
+    a.log = (a.log + line).slice(-60000);
+    try { fs.appendFileSync(path.join(a.dir, 'transcript.log'), line, 'utf8'); } catch {}
+    return { ok: true, ...snapshot() };
   }
   const commands = (() => { try { return ctx.get?.('commands') || ctx.commands; } catch { return undefined; } })();
   if (commands?.register) {
@@ -105,7 +123,17 @@ export function createTier05Safe(ctx, options = {}) {
       const stopped = stop('cancelled by the human');
       const body = JSON.stringify({ ok: true, stopped, ...snapshot() }); res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(body);
     } }), 'agnostic-harness: tier 0.5 cancel');
+    ctx.effect(() => webServer.register({ kind: 'exact', path: '/api/agnostic-harness/tier05/message', auth: 'required', handler: async (req, res) => {
+      const send = (status, value) => { const body = JSON.stringify(value); res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-length': Buffer.byteLength(body) }); res.end(body); };
+      if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST' }).end(); return; }
+      try {
+        let raw = ''; for await (const chunk of req) { raw += chunk; if (raw.length > 65536) throw new Error('request too large'); }
+        const parsed = JSON.parse(raw || '{}'); const result = message(parsed.text);
+        if (!result.ok) { const { ok, code, text } = result; send(code || 400, { ok, text }); return; }
+        send(200, result);
+      } catch (error) { send(400, { ok: false, text: `Could not deliver message: ${error?.message || error}` }); }
+    } }), 'agnostic-harness: tier 0.5 live message');
   }
   ctx.effect(() => () => { try { if (current?.state === 'running') { current.stopReason = 'plugin unloading'; killTree(current); } } catch {} }, 'agnostic-harness: tier 0.5 cleanup');
-  return { snapshot, start, stop: () => stop('cancelled by the human'), limits };
+  return { snapshot, start, message, stop: () => stop('cancelled by the human'), limits, effort: SAFE_EFFORT };
 }

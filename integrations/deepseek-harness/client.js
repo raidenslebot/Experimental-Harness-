@@ -798,12 +798,16 @@ window.__ModuleLoader__.load({
     // It occupies only its own row, never a scrim/portal/fixed overlay, so every
     // other control in DSH stays clickable. Cancel is always present while running.
     const TIER05_CANCEL_ENDPOINT = '/api/agnostic-harness/tier05/cancel';
+    const TIER05_MESSAGE_ENDPOINT = '/api/agnostic-harness/tier05/message';
     function Tier05Dock() {
       const [payload, setPayload] = useState(null);
       const [open, setOpen] = useState(false);
       const [hidden, setHidden] = useState('');
       const [busy, setBusy] = useState(false);
       const [now, setNow] = useState(Date.now());
+      const [draft, setDraft] = useState('');
+      const [sending, setSending] = useState(false);
+      const [sendError, setSendError] = useState('');
       const load = useCallback(() => { fetch(TIER05_ENDPOINT, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => setPayload(j)).catch(() => {}); }, []);
       useEffect(() => { load(); const timer = setInterval(load, 750); return () => clearInterval(timer); }, [load]);
       useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
@@ -818,18 +822,33 @@ window.__ModuleLoader__.load({
       const clock = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
       const used = Number(act.tokens.input || 0) + Number(act.tokens.output || 0);
       const cancel = () => { if (busy) return; setBusy(true); fetch(TIER05_CANCEL_ENDPOINT, { method: 'POST' }).then((r) => r.json()).then((j) => setPayload(j)).catch(() => {}).finally(() => setBusy(false)); };
+      const sendMessage = (event) => {
+        if (event && event.preventDefault) event.preventDefault();
+        const text = draft.trim(); if (!text || sending || !act.canMessage) return;
+        setSending(true); setSendError('');
+        fetch(TIER05_MESSAGE_ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
+          .then(async (r) => ({ ok: r.ok, body: await r.json() }))
+          .then(({ ok, body }) => { if (ok) { setPayload(body); setDraft(''); } else { setSendError(body.text || 'Message was not delivered.'); } })
+          .catch((error) => setSendError(String(error?.message || error))).finally(() => setSending(false));
+      };
+      const inputStyle = { flex: '1 1 280px', minWidth: '180px', boxSizing: 'border-box', padding: '5px 9px', borderRadius: '8px', border: `1px solid ${border}`, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '12px', lineHeight: '18px' };
       const muted = 'var(--dsw-alias-label-secondary)', border = 'var(--dsw-alias-border-l1)', surface = 'var(--dsw-alias-bg-layer-1)';
       const btn = { border: `1px solid ${border}`, borderRadius: '7px', padding: '2px 9px', background: surface, color: 'var(--dsw-alias-label-primary)', font: 'inherit', fontSize: '12px', lineHeight: '18px', cursor: 'pointer' };
       return h('div', { 'data-agnostic-harness-tier05': 'dock', style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: '6px', padding: '4px 0 0', maxWidth: '100%', minWidth: 0, fontSize: '12px', lineHeight: '18px', textAlign: 'left' } },
         h('div', { role: 'status', style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '7px', padding: '4px 8px', borderRadius: '10px', border: `1px solid ${border}`, background: surface, color: muted, maxWidth: '100%' } },
           h('span', { 'aria-hidden': true, style: { width: '7px', height: '7px', borderRadius: '999px', background: running ? 'var(--dsw-alias-state-error-primary)' : good ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-state-warn-primary)' } }),
-          h('strong', { style: { fontWeight: 600 } }, 'Tier 0.5'), h('span', null, running ? `Opus 5.6 max · ${state === 'starting' ? 'starting' : `step ${act.steps}/${act.maxSteps}`}` : good ? 'Completed' : state === 'cancelled' ? 'Cancelled' : state === 'budget-stopped' ? 'Stopped by budget' : 'Ended with error'),
+          h('strong', { style: { fontWeight: 600 } }, 'Tier 0.5'), h('span', null, running ? `Opus 5.6 Extra high · ${state === 'starting' ? 'starting' : `step ${act.steps}/${act.maxSteps}`}` : good ? 'Completed' : state === 'cancelled' ? 'Stopped' : state === 'budget-stopped' ? 'Stopped by budget' : 'Ended with error'),
           h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, `${used.toLocaleString('en-US')} / ${act.budget.total.toLocaleString('en-US')} tokens · ${clock}`),
           h('button', { type: 'button', style: btn, 'aria-expanded': open, onClick: () => setOpen((v) => !v) }, open ? 'Hide log' : 'View log'),
-          running ? h('button', { type: 'button', onClick: cancel, disabled: busy, style: { ...btn, borderColor: 'var(--dsw-alias-state-error-primary)', color: 'var(--dsw-alias-state-error-primary)', fontWeight: 600 } }, busy ? 'Cancelling…' : 'Cancel') : h('button', { type: 'button', style: btn, onClick: () => setHidden(act.id) }, 'Dismiss')),
-        running && !open ? h('span', { style: { color: muted, paddingLeft: '4px' } }, 'You can keep using DSH normally. Cancel stops the worker immediately.') : null,
+          running ? h('button', { type: 'button', onClick: cancel, disabled: busy, title: 'Emergency stop only — use the message box to steer the controller', 'aria-label': 'Emergency stop controller worker', style: { ...btn, borderColor: border, color: muted } }, busy ? 'Stopping…' : 'Stop worker') : h('button', { type: 'button', style: btn, onClick: () => setHidden(act.id) }, 'Dismiss')),
+        running ? h('form', { onSubmit: sendMessage, style: { display: 'flex', flexWrap: 'wrap', gap: '6px', alignItems: 'center', width: '100%', maxWidth: 'min(860px, 100%)' } },
+          h('input', { type: 'text', value: draft, onChange: (e) => setDraft(e.target.value), disabled: sending || !act.canMessage, maxLength: 16000, 'aria-label': 'Talk to the Tier 0.5 controller while it works', placeholder: 'Talk to Opus 5.6 while it works… delivered at its next step', style: inputStyle }),
+          h('button', { type: 'submit', disabled: sending || !draft.trim() || !act.canMessage, style: { ...btn, fontWeight: 600, cursor: sending || !draft.trim() ? 'default' : 'pointer' } }, sending ? 'Sending…' : 'Send to controller')) : null,
+        running && sendError ? h('span', { role: 'alert', style: { color: 'var(--dsw-alias-state-error-primary)', paddingLeft: '4px' } }, sendError) : null,
+        running ? h('span', { style: { color: muted, paddingLeft: '4px' } }, 'Keep using DSH normally. Your message is real steering: the controller receives it at its next step. Stop worker is only an emergency brake.') : null,
         open ? h('div', { style: { width: '100%', maxWidth: 'min(860px, 100%)', boxSizing: 'border-box' } },
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '10px', color: muted, marginBottom: '5px' } }, h('span', null, act.id), h('span', null, `input ${Number(act.tokens.input).toLocaleString('en-US')} · output ${Number(act.tokens.output).toLocaleString('en-US')} · thinking ${Number(act.tokens.thinking).toLocaleString('en-US')}`), act.error ? h('span', { style: { color: 'var(--dsw-alias-state-error-primary)' } }, act.error) : null),
+          (act.messages || []).length ? h('div', { style: { marginBottom: '6px', display: 'flex', flexDirection: 'column', gap: '3px' } }, act.messages.slice(-8).map((m, i) => h('div', { key: `${m.at}-${i}`, style: { padding: '4px 8px', borderRadius: '8px', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)' } }, h('strong', null, 'You → controller: '), m.text))) : null,
           h('pre', { tabIndex: 0, 'aria-label': 'Tier 0.5 controller transcript', style: { margin: 0, maxHeight: '240px', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', padding: '10px 12px', borderRadius: '8px', border: `1px solid ${border}`, background: 'var(--dsw-alias-bg-base)', color: 'var(--dsw-alias-label-primary)', font: '11px/1.5 ui-monospace,Consolas,monospace' } }, good && act.report ? act.report : String(act.logTail || 'Waiting for the controller to begin…').trim())) : null);
     }
 
