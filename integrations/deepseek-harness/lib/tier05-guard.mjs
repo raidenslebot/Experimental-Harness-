@@ -14,7 +14,9 @@ const AGENT = path.resolve(import.meta.dirname, '../../../.harness/claude-agent.
 // The human explicitly chose Extra high for Tier 0.5, which is the API's `xhigh`
 // effort (a distinct level from both `high` and `max`). Never silently upgrade it.
 export const SAFE_EFFORT = 'xhigh';
-export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 12, maxOutputTokens: 12000, maxTotalTokens: 1000000, maxWallMs: 10 * 60 * 1000 });
+// Zero artificial budgets: 0 means unbounded for steps/tokens/time. maxOutputTokens
+// is the API-required per-response ceiling, set high enough for long Opus work.
+export const DEFAULT_LIMITS = Object.freeze({ maxSteps: 0, maxOutputTokens: 32000, maxTotalTokens: 0, maxWallMs: 0 });
 
 export function createTier05Safe(ctx, options = {}) {
   const limits = { ...DEFAULT_LIMITS, ...(options.tier05Limits || {}) };
@@ -30,7 +32,7 @@ export function createTier05Safe(ctx, options = {}) {
     // Keep every state of this activation visible to the client until the human
     // dismisses it (or reload clears memory). Errors/cancellations must never vanish silently.
     return { version: 2, generatedAt: Date.now(), active: true, activation: {
-      id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: SAFE_EFFORT,
+      id: a.id, state: a.state, startedAt: a.startedAt, endedAt: a.endedAt || null, root: a.root, model: MODEL_ID, effort: SAFE_EFFORT, unlimited: limits.maxSteps === 0 && limits.maxTotalTokens === 0 && limits.maxWallMs === 0,
       tokens: { ...a.tokens }, steps: a.steps, maxSteps: limits.maxSteps, budget: { used: a.tokens.input + a.tokens.output, total: limits.maxTotalTokens, wallMs: limits.maxWallMs },
       logTail: a.log.slice(-12000), error: a.error || null, report: a.state === 'completed' ? a.answer.slice(-12000) : null, pid: a.pid || null,
       messages: (a.humanMessages || []).slice(-50), canMessage: a.state === 'running', phase: a.phase || 'starting', phaseAt: a.phaseAt || a.startedAt, lastProgressAt: a.lastProgressAt || a.startedAt,
@@ -61,13 +63,13 @@ export function createTier05Safe(ctx, options = {}) {
     const dir = path.join(stateDir, id); fs.mkdirSync(dir, { recursive: true });
     const promptFile = path.join(dir, 'prompt.md');
     const directive = String(invocation?.rawInput || '').trim();
-    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nRUNTIME TRUTH: You are running through a direct Anthropic Messages API call using the supplied API key, not Claude Desktop and not a Claude Code or Claude subscription allowance. Do not inspect or report Claude subscription/weekly allowance as a constraint on this run. Your own token usage is the direct API usage reported in [claude-agent] step lines. Work on the human's actual problem and produce changes/results.\n\nCURRENT BUDGET FOR THIS ACTIVATION: up to ${limits.maxSteps} model steps, ${limits.maxOutputTokens} output tokens per response, ${limits.maxTotalTokens} processed input+output tokens total, ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. These are circuit breakers, not a target: do not stop early because you merely anticipate a limit. Keep tool observations concise and act early.\n\nLIVE HUMAN CHANNEL: The human can keep using DSH and send you direct messages while you work. They arrive between your steps as user messages tagged [HUMAN TIER 0 DIRECT MESSAGE], possibly with screenshots as image blocks. They are authoritative steering: read and follow them, adjust your plan, and never ignore them because of your original prompt.\n`, 'utf8');
+    fs.writeFileSync(promptFile, `${promptFor({ root, text: `/fixme ${directive}`.trim(), id })}\n\nRUNTIME TRUTH: You are running through a direct Anthropic Messages API call using the supplied API key, not Claude Desktop and not a Claude Code or Claude subscription allowance. Do not inspect or report Claude subscription/weekly allowance as a constraint on this run. Your own token usage is the direct API usage reported in [claude-agent] step lines. Work on the human's actual problem and produce changes/results.\n\n${limits.maxSteps || limits.maxTotalTokens || limits.maxWallMs ? `CURRENT CIRCUIT BREAKERS: up to ${limits.maxSteps} steps, ${limits.maxTotalTokens} processed tokens, ${Math.round(limits.maxWallMs / 60000)} minutes wall clock. Do not stop merely because you anticipate a limit; keep observations concise and act early.` : 'NO artificial step, token, or wall-clock cap is set. Work until the task is actually solved and verified; only the API per-response output ceiling and context window apply.'}\n\nLIVE HUMAN CHANNEL: The human can keep using DSH and send you direct messages while you work. They arrive between your steps as user messages tagged [HUMAN TIER 0 DIRECT MESSAGE], possibly with screenshots as image blocks. They are authoritative steering: read and follow them, adjust your plan, and never ignore them because of your original prompt.\n`, 'utf8');
     const a = { id, state: 'starting', startedAt: Date.now(), endedAt: 0, root, tokens: { input: 0, output: 0, thinking: 0 }, steps: 0, log: '', answer: '', error: '', stopReason: '', stopState: '', dir, child: null, pid: 0, exitCode: null, humanMessages: [], phase: 'starting', phaseAt: Date.now(), lastProgressAt: Date.now() };
     fs.writeFileSync(path.join(dir, 'human.jsonl'), '', 'utf8');
     current = a;
     let child;
     try {
-      child = spawn(options.nodeExecutable || process.execPath, [agent, 'opus', SAFE_EFFORT, String(limits.maxOutputTokens), String(limits.maxSteps), promptFile, root, '--write', '--shell'], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TIER05_INBOX: dir } });
+      child = spawn(options.nodeExecutable || process.execPath, [agent, 'opus', SAFE_EFFORT, String(limits.maxOutputTokens), String(limits.maxSteps || 100000), promptFile, root, '--write', '--shell'], { cwd: root, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', TIER05_INBOX: dir } });
     } catch (error) { a.state = 'error'; a.error = `could not start worker: ${error?.message || error}`; a.endedAt = Date.now(); persist(a); return { ok: false, text: `Tier 0.5 ${id}: ${a.error}` }; }
     a.child = child; a.pid = child.pid; a.state = 'running';
     const append = (text) => { a.log = (a.log + text).slice(-60000); try { fs.appendFileSync(path.join(dir, 'transcript.log'), text, 'utf8'); } catch {} };
@@ -87,12 +89,11 @@ export function createTier05Safe(ctx, options = {}) {
           a.tokens.input += field('in'); a.tokens.output += field('out'); a.tokens.thinking += field('thinking');
           a.phase = 'processing'; a.phaseAt = Date.now(); a.lastProgressAt = Date.now();
         }
-        if (a.state === 'running' && a.tokens.input + a.tokens.output > limits.maxTotalTokens) stop(`token budget exceeded (${a.tokens.input + a.tokens.output} > ${limits.maxTotalTokens})`, 'budget-stopped');
-        if (a.state === 'running' && a.steps > limits.maxSteps) stop(`step budget exceeded (${a.steps} > ${limits.maxSteps})`, 'budget-stopped');
+        if (a.state === 'running' && limits.maxTotalTokens > 0 && a.tokens.input + a.tokens.output > limits.maxTotalTokens) stop(`token budget exceeded (${a.tokens.input + a.tokens.output} > ${limits.maxTotalTokens})`, 'budget-stopped');
+        if (a.state === 'running' && limits.maxSteps > 0 && a.steps > limits.maxSteps) stop(`step budget exceeded (${a.steps} > ${limits.maxSteps})`, 'budget-stopped');
       }
     });
-    hardTimer = setTimeout(() => { if (current === a) stop(`wall-clock budget exceeded (${Math.round(limits.maxWallMs / 1000)} s)`, 'budget-stopped'); }, limits.maxWallMs);
-    hardTimer.unref?.();
+    if (limits.maxWallMs > 0) { hardTimer = setTimeout(() => { if (current === a) stop(`wall-clock budget exceeded (${Math.round(limits.maxWallMs / 1000)} s)`, 'budget-stopped'); }, limits.maxWallMs); hardTimer.unref?.(); }
     child.on('error', (error) => { a.error = error?.message || String(error); });
     child.on('close', (code) => {
       if (hardTimer) { clearTimeout(hardTimer); hardTimer = null; }
