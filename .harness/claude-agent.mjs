@@ -103,7 +103,7 @@ for (let step = 1; step <= maxSteps; step++) {
     if (Array.isArray(last.content) && last.content.length) last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
   }
   const r = await converse({ model: want, effort, messages: requestMessages, maxTokens, tools });
-  if (!r.ok) { console.error(`Anthropic ${r.status}: ${r.error}`); process.exit(1); }
+  if (!r.ok) { fs.writeSync(2, `Anthropic ${r.status}: ${r.error}\n`); process.exit(1); }
   modelId = r.model; add(r.usage);
   const processedInput = (Number(r.usage?.input_tokens) || 0) + (Number(r.usage?.cache_read_input_tokens) || 0) + (Number(r.usage?.cache_creation_input_tokens) || 0);
   console.error(`[claude-agent] step ${step}/${maxSteps} ${r.model} stop=${r.stop_reason} in=${processedInput} fresh=${r.usage?.input_tokens ?? 0} cache_read=${r.usage?.cache_read_input_tokens ?? 0} cache_write=${r.usage?.cache_creation_input_tokens ?? 0} out=${r.usage?.output_tokens} thinking=${r.usage?.output_tokens_details?.thinking_tokens ?? 0} ${r.ms}ms`);

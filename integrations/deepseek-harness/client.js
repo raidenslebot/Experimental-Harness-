@@ -802,6 +802,119 @@ window.__ModuleLoader__.load({
     // other control in DSH stays clickable. Cancel is always present while running.
     const TIER05_CANCEL_ENDPOINT = '/api/agnostic-harness/tier05/cancel';
     const TIER05_MESSAGE_ENDPOINT = '/api/agnostic-harness/tier05/message';
+    const TIER05_DOCK_CSS = `
+      .t05d{width:100%;max-width:min(860px,100%);box-sizing:border-box;display:flex;flex-direction:column;gap:10px;padding:14px 16px 12px;border-radius:16px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 24%,var(--dsw-alias-border-l2));background:linear-gradient(135deg,color-mix(in srgb,var(--dsw-alias-brand-primary) 7%,var(--dsw-alias-bg-layer-1)),var(--dsw-alias-bg-layer-1) 62%);color:var(--dsw-alias-label-primary);box-shadow:0 6px 22px color-mix(in srgb,var(--dsw-alias-bg-base) 35%,transparent);font:13px/1.5 var(--dsw-font-family,"Segoe UI",system-ui,sans-serif);text-align:left}
+      .t05d *{box-sizing:border-box}
+      .t05d-idle{flex-direction:row;align-items:center;gap:8px;width:auto;max-width:100%;padding:5px 11px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);box-shadow:none;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px;white-space:nowrap;overflow:hidden}
+      .t05d-idle strong{color:var(--dsw-alias-label-primary);font-weight:600}
+      .t05d-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap}
+      .t05d-kicker{display:flex;align-items:center;gap:7px;font:700 10.5px/1.2 ui-monospace,Consolas,monospace;letter-spacing:.8px;color:var(--dsw-alias-state-error-primary)}
+      .t05d-dot{width:8px;height:8px;border-radius:999px;background:currentColor;flex:none}
+      .t05d-live .t05d-dot{animation:t05dpulse 1.6s ease-in-out infinite;box-shadow:0 0 0 3px color-mix(in srgb,currentColor 16%,transparent)}
+      @keyframes t05dpulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.4;transform:scale(.78)}}
+      .t05d-title{margin-top:5px;font-size:16px;line-height:1.3;font-weight:650;letter-spacing:-.15px}
+      .t05d-meta{margin-top:2px;color:var(--dsw-alias-label-secondary);font-size:12px;line-height:18px}
+      .t05d-headright{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+      .t05d-pill{display:inline-flex;align-items:center;gap:6px;padding:3px 9px;border-radius:999px;border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 25%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-brand-primary) 8%,var(--dsw-alias-bg-layer-1));font:600 11px/18px ui-monospace,Consolas,monospace;font-variant-numeric:tabular-nums}
+      .t05d-ghost{appearance:none;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:3px 9px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:18px;cursor:pointer;transition:background 120ms ease,border-color 120ms ease,color 120ms ease}
+      .t05d-ghost:hover{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l2);color:var(--dsw-alias-label-primary)}
+      .t05d-ghost:focus-visible,.t05d-send:focus-visible,.t05d-input:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+      .t05d-ghost:disabled{opacity:.5;cursor:default}
+      .t05d-bars{display:flex;gap:16px;flex-wrap:wrap}
+      .t05d-meter{flex:1 1 180px;min-width:0}
+      .t05d-meterlabel{display:flex;justify-content:space-between;gap:8px;margin-bottom:4px;color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
+      .t05d-track{height:4px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);overflow:hidden}
+      .t05d-fill{height:100%;border-radius:inherit;background:var(--dsw-alias-brand-primary);transition:width 300ms ease}
+      .t05d-convo{display:flex;flex-direction:column;gap:6px}
+      .t05d-you{align-self:flex-end;max-width:88%;padding:6px 10px;border-radius:12px 12px 4px 12px;background:color-mix(in srgb,var(--dsw-alias-brand-primary) 14%,var(--dsw-alias-bg-layer-2));border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary) 22%,var(--dsw-alias-border-l1))}
+      .t05d-from{align-self:flex-start;max-width:94%;padding:6px 10px;border-radius:12px 12px 12px 4px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-primary)}
+      .t05d-wholabel{display:block;margin-bottom:1px;color:var(--dsw-alias-label-secondary);font-size:10.5px;font-weight:650;letter-spacing:.25px;text-transform:uppercase}
+      .t05d-composer{display:flex;align-items:center;gap:7px}
+      .t05d-input{flex:1 1 auto;min-width:0;height:36px;padding:6px 11px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;line-height:22px}
+      .t05d-input::placeholder{color:var(--dsw-alias-label-secondary)}
+      .t05d-send{appearance:none;flex:none;height:36px;padding:0 13px;border-radius:10px;border:1px solid transparent;background:var(--dsw-alias-brand-primary);color:var(--dsw-alias-bg-base);font:inherit;font-size:12.5px;font-weight:650;cursor:pointer}
+      .t05d-send:disabled{opacity:.45;cursor:default}
+      .t05d-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--dsw-alias-label-secondary);font-size:11.5px;line-height:17px}
+      .t05d-note{padding:7px 10px;border-radius:9px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);overflow-wrap:anywhere}
+      .t05d-err{color:var(--dsw-alias-state-error-primary)}
+      .t05d-log{margin:0;max-height:250px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:11px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-secondary);font:11px/1.55 ui-monospace,Consolas,monospace;tab-size:2}
+      .t05d-report{margin:0;max-height:260px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:11px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font:12.5px/1.55 var(--dsw-font-family,"Segoe UI",system-ui,sans-serif)}
+      @media (prefers-reduced-motion:reduce){.t05d-live .t05d-dot{animation:none}.t05d-fill{transition:none}}
+    `;
+    // Polished, persistent card. This is the live client-half UI only; it talks to
+    // the Host over the same state/message/cancel endpoints as the original dock.
+    function Tier05DockV2() {
+      const [payload, setPayload] = useState(null);
+      const [logOpen, setLogOpen] = useState(false);
+      const [hidden, setHidden] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [now, setNow] = useState(Date.now());
+      const [draft, setDraft] = useState('');
+      const [sending, setSending] = useState(false);
+      const [sendError, setSendError] = useState('');
+      const load = useCallback(() => { fetch(TIER05_ENDPOINT, { cache: 'no-store' }).then((r) => (r.ok ? r.json() : null)).then((j) => setPayload(j)).catch(() => {}); }, []);
+      useEffect(() => { load(); const timer = setInterval(load, 750); return () => clearInterval(timer); }, [load]);
+      useEffect(() => { const timer = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(timer); }, []);
+      const act = payload && payload.activation ? payload.activation : null;
+      const state = act ? act.state : '';
+      const id = act ? act.id : '';
+      useEffect(() => { if (state !== 'completed') return undefined; const timer = setTimeout(() => setHidden(id), 20000); return () => clearTimeout(timer); }, [id, state]);
+      if (!act || !payload.active || hidden === act.id) return h('div', { className: 't05d t05d-idle', 'data-agnostic-harness-tier05': 'ready', role: 'status' },
+        h('style', null, TIER05_DOCK_CSS),
+        h('span', { className: 't05d-dot', 'aria-hidden': true, style: { color: 'var(--dsw-alias-state-success-primary)' } }),
+        h('strong', null, 'Tier 0.5 ready'), h('span', null, 'Opus 5.6 · Extra high · type /fixme in the main composer to summon it here'));
+      const running = state === 'running' || state === 'starting';
+      const good = state === 'completed';
+      const secs = Math.max(0, Math.floor(((act.endedAt || now) - act.startedAt) / 1000));
+      const clock = `${String(Math.floor(secs / 60)).padStart(2, '0')}:${String(secs % 60).padStart(2, '0')}`;
+      const used = Number(act.tokens.input || 0) + Number(act.tokens.output || 0);
+      const fmt = (n) => Number(n || 0).toLocaleString('en-US');
+      const stepPct = Math.max(running ? 4 : 100, Math.min(100, Math.round((Number(act.steps || 0) / Math.max(1, Number(act.maxSteps || 12))) * 100)));
+      const usedPct = Math.max(1, Math.min(100, Math.round((used / Math.max(1, Number(act.budget?.total || 300000))) * 100)));
+      const rawLog = String(act.logTail || '');
+      const interims = rawLog.split(/\r?\n/).map((line) => { const m = /^\[claude-agent\] interim text: (.*)$/.exec(line); return m ? m[1] : ''; }).filter(Boolean);
+      const activity = interims.length ? interims.slice(-2) : ['Starting the controller and reading the real state on disk…'];
+      const messages = Array.isArray(act.messages) ? act.messages : [];
+      const cancel = () => { if (busy) return; setBusy(true); fetch(TIER05_CANCEL_ENDPOINT, { method: 'POST' }).then((r) => r.json()).then((j) => setPayload(j)).catch(() => {}).finally(() => setBusy(false)); };
+      const sendMessage = (event) => {
+        if (event && event.preventDefault) event.preventDefault();
+        const text = draft.trim(); if (!text || sending || !act.canMessage) return;
+        setSending(true); setSendError('');
+        fetch(TIER05_MESSAGE_ENDPOINT, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ text }) })
+          .then(async (r) => ({ ok: r.ok, body: await r.json() }))
+          .then(({ ok, body }) => { if (ok) { setPayload(body); setDraft(''); } else setSendError(body.text || 'Message was not delivered.'); })
+          .catch((error) => setSendError(String(error?.message || error))).finally(() => setSending(false));
+      };
+      const statusLabel = running ? (state === 'starting' ? 'STARTING' : 'IN CONTROL') : good ? 'COMPLETE' : state === 'cancelled' ? 'STOPPED' : state === 'budget-stopped' ? 'BUDGET STOP' : state === 'ui-lost' ? 'INTERRUPTED' : 'NEEDS ATTENTION';
+      const title = running ? 'Tier 0.5 is working on the problem' : good ? 'Tier 0.5 finished its pass' : state === 'ui-lost' ? 'Tier 0.5 lost its connection' : state === 'cancelled' ? 'Tier 0.5 was stopped' : 'Tier 0.5 hit an error';
+      const stateClass = running ? 't05d-live' : good ? 't05d-good' : 't05d-bad';
+      return h('section', { className: `t05d ${stateClass}`, 'data-agnostic-harness-tier05': state, 'aria-label': 'Tier 0.5 controller' },
+        h('style', null, TIER05_DOCK_CSS),
+        h('div', { className: 't05d-head' },
+          h('div', null,
+            h('div', { className: 't05d-kicker' }, h('span', { className: 't05d-dot' }), 'TIER 0.5 · RED ALERT CONTROLLER'),
+            h('div', { className: 't05d-title' }, title),
+            h('div', { className: 't05d-meta' }, `Opus 5.6 · Extra high (xhigh) · direct Anthropic API · ${clock}`)),
+          h('div', { className: 't05d-headright' },
+            h('span', { className: 't05d-pill' }, statusLabel, running ? ` ${act.steps}/${act.maxSteps}` : ''),
+            running ? h('button', { type: 'button', className: 't05d-ghost', onClick: cancel, disabled: busy, title: 'Emergency brake only. Your message box is how to steer it.' }, busy ? 'Stopping…' : 'Stop worker') : h('button', { type: 'button', className: 't05d-ghost', onClick: () => setHidden(act.id) }, 'Dismiss'))),
+        running ? h('div', { className: 't05d-bars' },
+          h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, `Steps · ${act.steps} of ${act.maxSteps}`), h('span', null, `${stepPct}%`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Controller steps', 'aria-valuemin': 0, 'aria-valuemax': act.maxSteps, 'aria-valuenow': act.steps }, h('div', { className: 't05d-fill', style: { width: `${stepPct}%` } }))),
+          h('div', { className: 't05d-meter' }, h('div', { className: 't05d-meterlabel' }, h('span', null, 'Tokens processed vs hard budget'), h('span', null, `${fmt(used)} / ${fmt(act.budget?.total)}`)), h('div', { className: 't05d-track', role: 'progressbar', 'aria-label': 'Token budget', 'aria-valuemin': 0, 'aria-valuemax': act.budget?.total || 300000, 'aria-valuenow': used }, h('div', { className: 't05d-fill', style: { width: `${usedPct}%` } })))) : null,
+        running ? h('div', { className: 't05d-convo', 'aria-live': 'polite' },
+          messages.slice(-6).map((m, i) => h('div', { className: 't05d-you', key: `h-${m.at}-${i}` }, h('strong', { className: 't05d-wholabel' }, 'You · delivered to controller'), m.text)),
+          activity.map((line, i) => h('div', { className: 't05d-from', key: `a-${i}` }, h('strong', { className: 't05d-wholabel' }, 'Opus 5.6 · latest update'), line))) : null,
+        running ? h('form', { className: 't05d-composer', onSubmit: sendMessage },
+          h('input', { className: 't05d-input', type: 'text', value: draft, onChange: (e) => setDraft(e.target.value), disabled: sending || !act.canMessage, maxLength: 16000, 'aria-label': 'Talk to the Tier 0.5 controller while it works', placeholder: 'Talk to Opus 5.6 while it works… it receives your message at its next step' }),
+          h('button', { type: 'submit', className: 't05d-send', disabled: sending || !draft.trim() || !act.canMessage }, sending ? 'Sending…' : 'Send')) : null,
+        sendError ? h('div', { className: 't05d-note t05d-err', role: 'alert' }, `Message not delivered: ${sendError}`) : null,
+        running ? h('div', { className: 't05d-foot' }, h('span', null, 'Keep using DSH normally. Written messages are steering, not commands to stop. Stop worker is only an emergency brake.'), h('button', { type: 'button', className: 't05d-ghost', 'aria-expanded': logOpen, onClick: () => setLogOpen((v) => !v) }, logOpen ? 'Hide technical log' : 'View technical log')) : null,
+        !running ? h('div', { className: `t05d-note ${good ? '' : 't05d-err'}` }, good ? `Finished in ${clock}. ${fmt(act.tokens.input)} input · ${fmt(act.tokens.output)} output processed.` : `Ended after ${clock}: ${act.error || act.why || state}`) : null,
+        !running && logOpen ? h('pre', { className: 't05d-log', tabIndex: 0 }, rawLog.trim() || 'No technical log was captured.') : null,
+        !running && good && act.report ? h('pre', { className: 't05d-report', tabIndex: 0 }, act.report) : null,
+        !running && good && !act.report ? h('div', { className: 't05d-note' }, 'Completed without a final report.') : null,
+        running && logOpen ? h('pre', { className: 't05d-log', tabIndex: 0 }, rawLog.trim() || 'Waiting for the controller to begin…') : null);
+    }
     function Tier05Dock() {
       const [payload, setPayload] = useState(null);
       const [open, setOpen] = useState(false);
@@ -876,11 +989,11 @@ window.__ModuleLoader__.load({
         // Tier 0.5 is a normal in-flow dock strip with an always-visible Cancel.
         ctx.slots.inject('conversation.composer.dock', () => ctx.slots.register({
           name: 'conversation.composer.dock', id: 'agnostic-harness-tier05', order: 15, label: 'Tier 0.5 controller',
-        }, Tier05Dock));
+        }, Tier05DockV2));
       },
     };
     Object.defineProperty(api, '__internals', {
-      value: { dictionaries, deriveTiers, defaultTier, shortId, normalizeRoster, normalizeNamed, AgentsMenu, HarnessAgents, HarnessDock, Tier05Overlay, Tier05Dock, AGENTS_CSS, TIER05_CSS },
+      value: { dictionaries, deriveTiers, defaultTier, shortId, normalizeRoster, normalizeNamed, AgentsMenu, HarnessAgents, HarnessDock, Tier05Overlay, Tier05Dock, Tier05DockV2, AGENTS_CSS, TIER05_CSS, TIER05_DOCK_CSS },
     });
     return api;
   },

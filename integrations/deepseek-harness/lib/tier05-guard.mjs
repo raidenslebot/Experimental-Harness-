@@ -78,6 +78,7 @@ export function createTier05Safe(ctx, options = {}) {
       append(chunk); partial += chunk;
       const lines = partial.split(/\r?\n/); partial = lines.pop() || '';
       for (const line of lines) {
+        if (/^Anthropic \d+:/.test(line)) a.error = line.slice(0, 1000);
         const m = /^\[claude-agent\] step (\d+)\/\d+/.exec(line);
         if (m) {
           const field = (name) => { const hit = new RegExp(`(?:^| )${name}=(\\d+)`).exec(line); return hit ? Number(hit[1]) : 0; };
